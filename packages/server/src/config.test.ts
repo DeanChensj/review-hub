@@ -33,6 +33,7 @@ describe('config', () => {
     const cfg = await loadConfig(tmpHome);
     expect(cfg).toEqual({
       linkedRepos: {},
+      watchedRepos: [],
       customAcpHarnesses: [],
       rubricGlobs: ['AGENTS.md', 'CLAUDE.md', '.github/review*.md'],
     });
@@ -43,6 +44,7 @@ describe('config', () => {
       {
         defaultHarness: 'agy',
         linkedRepos: { 'acme/core': '/Users/dev/core' },
+        watchedRepos: ['octocat/hello-world'],
         customAcpHarnesses: [
           { id: 'custom-acp', label: 'Custom ACP', command: 'my-agent', args: ['--acp'] },
         ],
@@ -63,6 +65,7 @@ describe('config', () => {
       saveConfig(
         {
           linkedRepos: {},
+          watchedRepos: [],
           customAcpHarnesses: [{ id: '', label: 'Bad', command: 'x', args: [] }],
           rubricGlobs: [],
         },

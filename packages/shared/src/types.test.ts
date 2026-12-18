@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  InboxScopeSchema,
   makePrId,
   parsePrId,
   ReviewActionPlanSchema,
@@ -46,12 +47,17 @@ describe('shared schemas & PR ID helpers', () => {
   it('validates ReviewHubConfigSchema defaults and StreamEventSchema union', () => {
     const cfg = ReviewHubConfigSchema.parse({});
     expect(cfg.linkedRepos).toEqual({});
+    expect(cfg.watchedRepos).toEqual([]);
     expect(cfg.customAcpHarnesses).toEqual([]);
     expect(cfg.rubricGlobs).toEqual([
       'AGENTS.md',
       'CLAUDE.md',
       '.github/review*.md',
     ]);
+
+    expect(InboxScopeSchema.parse('all')).toBe('all');
+    expect(InboxScopeSchema.parse('my_repos')).toBe('my_repos');
+    expect(() => InboxScopeSchema.parse('invalid')).toThrow();
 
     const ev = StreamEventSchema.parse({
       type: 'text_delta',

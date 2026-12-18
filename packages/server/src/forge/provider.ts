@@ -1,6 +1,7 @@
 import {
   CommentSide,
   DiffFile,
+  InboxScope,
   PullRequestDetail,
   PullRequestDiff,
   PullRequestSummary,
@@ -18,6 +19,8 @@ export interface ForgeAuthStatus {
 
 export interface ListReviewRequestsOptions {
   limit?: number;
+  scope?: InboxScope;
+  watchedRepos?: string[];
 }
 
 export interface DraftThreadInput {

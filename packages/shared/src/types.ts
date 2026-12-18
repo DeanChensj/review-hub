@@ -11,6 +11,14 @@ export const InboxVerdictFilterSchema = z.enum([
 ]);
 export type InboxVerdictFilter = z.infer<typeof InboxVerdictFilterSchema>;
 
+export const InboxScopeSchema = z.enum([
+  'all',
+  'requested',
+  'my_repos',
+  'authored',
+]);
+export type InboxScope = z.infer<typeof InboxScopeSchema>;
+
 export const RiskLevelSchema = z.enum(['Low', 'Medium', 'High']);
 export type RiskLevel = z.infer<typeof RiskLevelSchema>;
 
@@ -368,6 +376,7 @@ export type CustomAcpHarnessConfig = z.infer<typeof CustomAcpHarnessConfigSchema
 export const ReviewHubConfigSchema = z.object({
   defaultHarness: z.string().optional(),
   linkedRepos: z.record(z.string(), z.string()).default({}),
+  watchedRepos: z.array(z.string()).default([]),
   customAcpHarnesses: z.array(CustomAcpHarnessConfigSchema).default([]),
   rubricGlobs: z
     .array(z.string())

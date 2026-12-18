@@ -2,6 +2,7 @@ import type {
   DraftComment,
   HarnessInfo,
   HarnessPrecisionStats,
+  InboxScope,
   PrLocalState,
   PublishReviewAction,
   PublishReviewResult,
@@ -107,8 +108,37 @@ export function fetchHealth(): Promise<HealthResponse> {
   return apiRequest<HealthResponse>('/api/health');
 }
 
-export function fetchInbox(limit = 30): Promise<{ prs: InboxPullRequest[] }> {
-  return apiRequest<{ prs: InboxPullRequest[] }>(`/api/inbox?limit=${limit}`);
+export function fetchInbox(
+  limit = 30,
+  scope: InboxScope = 'all',
+): Promise<{
+  prs: InboxPullRequest[];
+  scope?: InboxScope;
+  watchedRepos?: string[];
+}> {
+  return apiRequest(
+    `/api/inbox?limit=${limit}&scope=${encodeURIComponent(scope)}`,
+  );
+}
+
+export function addWatchedRepo(ref: string): Promise<{
+  added: string;
+  watchedRepos: string[];
+}> {
+  return apiRequest('/api/inbox/watched-repos', {
+    method: 'POST',
+    body: JSON.stringify({ ref }),
+  });
+}
+
+export function removeWatchedRepo(
+  owner: string,
+  repo: string,
+): Promise<{ removed: string; watchedRepos: string[] }> {
+  return apiRequest(
+    `/api/inbox/watched-repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+    { method: 'DELETE' },
+  );
 }
 
 export function resolvePrRef(ref: string): Promise<{

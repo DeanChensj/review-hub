@@ -188,6 +188,7 @@ describe('ReviewRunner', () => {
       harnesses,
       config: {
         linkedRepos: { 'acme/demo': localRepo },
+        watchedRepos: [],
         customAcpHarnesses: [],
         rubricGlobs: ['AGENTS.md'],
       },
@@ -325,6 +326,7 @@ describe('ReviewRunner', () => {
       harnesses,
       config: {
         linkedRepos: { 'acme/demo': localRepo },
+        watchedRepos: [],
         customAcpHarnesses: [],
         rubricGlobs: ['AGENTS.md'],
       },
@@ -526,6 +528,7 @@ describe('ReviewRunner', () => {
       harnesses,
       config: {
         linkedRepos: { 'acme/demo': localRepo },
+        watchedRepos: [],
         customAcpHarnesses: [],
         rubricGlobs: ['AGENTS.md'],
       },

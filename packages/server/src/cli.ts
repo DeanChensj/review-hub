@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
+import { InboxScopeSchema } from '@review-hub/shared';
 import { loadConfig } from './config.js';
 import { DeltaVerifier } from './core/delta.js';
 import { ReviewRunner } from './core/review-runner.js';
@@ -17,7 +18,7 @@ function printUsage(): void {
       'Usage:',
       '  review-hub [serve] [--port <n>] [--no-open]',
       '  review-hub doctor',
-      '  review-hub inbox [--limit <n>]',
+      '  review-hub inbox [--limit <n>] [--scope <all|requested|my_repos|authored>]',
       '  review-hub pr <url|owner/repo#num> [--harness <id>] [--model <id>]',
       '  review-hub verify <url|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>]',
       '  review-hub stats',
@@ -84,18 +85,29 @@ async function runDoctor(): Promise<number> {
 async function runInbox(args: string[]): Promise<number> {
   const limitRaw = getFlagValue(args, '--limit');
   const limit = limitRaw ? Number(limitRaw) : 20;
+  const scopeRaw = getFlagValue(args, '--scope') ?? 'all';
+  const scopeParsed = InboxScopeSchema.safeParse(scopeRaw);
+  if (!scopeParsed.success) {
+    console.error(
+      `Invalid --scope "${scopeRaw}". Expected: all, requested, my_repos, or authored.`,
+    );
+    return 1;
+  }
+  const config = await loadConfig();
   const forge = new GitHubForgeProvider();
   const store = new ReviewHubStore();
 
   try {
     const prs = await forge.listReviewRequests({
       limit: Number.isFinite(limit) && limit > 0 ? limit : 20,
+      scope: scopeParsed.data,
+      watchedRepos: config.watchedRepos,
     });
     const states = store.listPrStates(prs.map((p) => p.id));
     const stateMap = new Map(states.map((s) => [s.prId, s]));
 
     if (prs.length === 0) {
-      console.log('No open PRs currently requesting your review.');
+      console.log('No open PRs in your inbox.');
       return 0;
     }
 

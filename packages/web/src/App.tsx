@@ -4,6 +4,7 @@ import type {
   CrossCheckResult,
   DraftComment,
   HarnessInfo,
+  InboxScope,
 } from '@review-hub/shared';
 import {
   BarChart3,
@@ -25,6 +26,7 @@ import { ReviewReportView } from './components/ReviewReportView.js';
 import { SettingsMenu, ThemePreference } from './components/SettingsMenu.js';
 import { SplitView } from './components/SplitView.js';
 import {
+  addWatchedRepo,
   cancelJob,
   cancelSession,
   createHumanDraft,
@@ -37,6 +39,7 @@ import {
   InboxPullRequest,
   publishReview,
   PullRequestBundleResponse,
+  removeWatchedRepo,
   resolvePrRef,
   savePendingReview,
   sendSessionFollowUp,
@@ -79,6 +82,19 @@ export function App() {
   const [sseState, setSseState] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
 
   const [inbox, setInbox] = useState<InboxPullRequest[]>([]);
+  const [inboxScope, setInboxScope] = useState<InboxScope>(() => {
+    const saved = localStorage.getItem('rh-inbox-scope');
+    if (
+      saved === 'all' ||
+      saved === 'requested' ||
+      saved === 'my_repos' ||
+      saved === 'authored'
+    ) {
+      return saved;
+    }
+    return 'all';
+  });
+  const [watchedRepos, setWatchedRepos] = useState<string[]>([]);
   const [inboxLoading, setInboxLoading] = useState(false);
   const [batchRunning, setBatchRunning] = useState(false);
 
@@ -165,26 +181,33 @@ export function App() {
     }
   }, []);
 
-  const loadInbox = useCallback(async () => {
-    setInboxLoading(true);
-    try {
-      const res = await fetchInbox(30);
-      setInbox(res.prs);
-      if (!selectedRefCurrent.current && res.prs[0]) {
-        const first = res.prs[0];
-        setSelectedRef({
-          owner: first.owner,
-          repo: first.repo,
-          number: first.number,
-          prId: first.id,
-        });
+  const loadInbox = useCallback(
+    async (scopeOverride?: InboxScope) => {
+      const effectiveScope = scopeOverride ?? inboxScope;
+      setInboxLoading(true);
+      try {
+        const res = await fetchInbox(30, effectiveScope);
+        setInbox(res.prs);
+        if (Array.isArray(res.watchedRepos)) {
+          setWatchedRepos(res.watchedRepos);
+        }
+        if (!selectedRefCurrent.current && res.prs[0]) {
+          const first = res.prs[0];
+          setSelectedRef({
+            owner: first.owner,
+            repo: first.repo,
+            number: first.number,
+            prId: first.id,
+          });
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+      } finally {
+        setInboxLoading(false);
       }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setInboxLoading(false);
-    }
-  }, [showToast]);
+    },
+    [inboxScope, showToast],
+  );
 
   const loadBundle = useCallback(
     async (owner: string, repo: string, number: number) => {
@@ -209,6 +232,10 @@ export function App() {
   );
 
   useEffect(() => {
+    localStorage.setItem('rh-inbox-scope', inboxScope);
+  }, [inboxScope]);
+
+  useEffect(() => {
     void (async () => {
       try {
         const h = await fetchHealth();
@@ -223,8 +250,11 @@ export function App() {
         showToast(err instanceof Error ? err.message : String(err));
       }
     })();
+  }, [showToast]);
+
+  useEffect(() => {
     void loadInbox();
-  }, [loadInbox, showToast]);
+  }, [loadInbox]);
 
   useEffect(() => {
     setIsReviewRunning(false);
@@ -518,6 +548,26 @@ export function App() {
     });
   };
 
+  const handleAddWatchedRepo = async (ref: string) => {
+    const res = await addWatchedRepo(ref);
+    setWatchedRepos(res.watchedRepos);
+    showToast(`Watching ${res.added}`);
+    await loadInbox();
+  };
+
+  const handleRemoveWatchedRepo = async (slug: string) => {
+    const [owner, repo] = slug.split('/');
+    if (!owner || !repo) return;
+    try {
+      const res = await removeWatchedRepo(owner, repo);
+      setWatchedRepos(res.watchedRepos);
+      showToast(`Removed ${slug}`);
+      await loadInbox();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleBatchReviewTopN = async (prsToReview: InboxPullRequest[]) => {
     setBatchRunning(true);
     try {
@@ -706,6 +756,11 @@ export function App() {
             selectedPrId={selectedRef?.prId ?? null}
             loading={inboxLoading}
             batchRunning={batchRunning}
+            scope={inboxScope}
+            onChangeScope={(next) => setInboxScope(next)}
+            watchedRepos={watchedRepos}
+            onAddWatchedRepo={handleAddWatchedRepo}
+            onRemoveWatchedRepo={handleRemoveWatchedRepo}
             onSelectPr={(pr) =>
               setSelectedRef({
                 owner: pr.owner,

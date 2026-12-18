@@ -47,6 +47,7 @@ describe('HarnessRegistry', () => {
   it('registers built-in and custom ACP harnesses from config', () => {
     const registry = createDefaultHarnessRegistry({
       linkedRepos: {},
+      watchedRepos: [],
       customAcpHarnesses: [
         {
           id: 'my-acp',

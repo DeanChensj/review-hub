@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GitHubForgeProvider } from './github.js';
+import { GitHubForgeProvider, parseRepoRef } from './github.js';
 
 interface RecordedGqlCall {
   query: string;
@@ -545,5 +545,150 @@ describe('GitHubForgeProvider', () => {
     await expect(
       provider.getPullRequest('../evil', 'core', 1),
     ).rejects.toThrow(/Invalid owner/);
+  });
+
+  it('merges requested, owned repos, and watchedRepos in scope=all and routes explicit scopes', async () => {
+    const queries: string[] = [];
+    const makeNode = (
+      owner: string,
+      repo: string,
+      number: number,
+      updatedAt: string,
+    ) => ({
+      id: `PR_${owner}_${repo}_${number}`,
+      number,
+      title: `PR ${owner}/${repo}#${number}`,
+      url: `https://github.com/${owner}/${repo}/pull/${number}`,
+      state: 'OPEN',
+      isDraft: false,
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt,
+      baseRefName: 'main',
+      headRefName: `feat/${number}`,
+      baseRefOid: 'aaaa111',
+      headRefOid: 'bbbb222',
+      additions: 10,
+      deletions: 2,
+      changedFiles: 1,
+      author: { login: 'alice' },
+      repository: { name: repo, owner: { login: owner } },
+      labels: { nodes: [] },
+      latestReviews: { nodes: [] },
+      pendingReviews: { nodes: [] },
+      commits: { nodes: [] },
+    });
+
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+        const q = String(body.variables.query ?? '');
+        queries.push(q);
+
+        if (q.includes('review-requested:@me')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'deanchen' },
+                search: {
+                  nodes: [makeNode('org', 'shared', 10, '2026-12-17T10:00:00Z')],
+                },
+              },
+            }),
+          );
+        }
+        if (q.includes('user:@me')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'deanchen' },
+                search: {
+                  nodes: [
+                    // Duplicate overlapping PR + unrequested personal repo PR
+                    makeNode('org', 'shared', 10, '2026-12-17T10:00:00Z'),
+                    makeNode('deanchen', 'side-project', 3, '2026-12-18T12:00:00Z'),
+                  ],
+                },
+              },
+            }),
+          );
+        }
+        if (q.includes('repo:oss/upstream')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'deanchen' },
+                search: {
+                  nodes: [makeNode('oss', 'upstream', 88, '2026-12-18T09:00:00Z')],
+                },
+              },
+            }),
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              viewer: { login: 'deanchen' },
+              search: { nodes: [] },
+            },
+          }),
+        );
+      }),
+    });
+
+    const allPrs = await provider.listReviewRequests({
+      scope: 'all',
+      watchedRepos: ['oss/upstream', 'https://github.com/oss/upstream'],
+      limit: 10,
+    });
+    expect(queries).toEqual([
+      'is:pr is:open review-requested:@me archived:false sort:updated-desc',
+      'is:pr is:open user:@me archived:false sort:updated-desc',
+      'is:pr is:open repo:oss/upstream archived:false sort:updated-desc',
+    ]);
+    // Deduplicated (3 unique PRs) and sorted newest updatedAt first
+    expect(allPrs.map((p) => p.id)).toEqual([
+      'github:deanchen/side-project#3',
+      'github:oss/upstream#88',
+      'github:org/shared#10',
+    ]);
+
+    queries.length = 0;
+    await provider.listReviewRequests({ scope: 'requested' });
+    await provider.listReviewRequests({ scope: 'my_repos' });
+    await provider.listReviewRequests({ scope: 'authored' });
+    expect(queries).toEqual([
+      'is:pr is:open review-requested:@me archived:false sort:updated-desc',
+      'is:pr is:open user:@me archived:false sort:updated-desc',
+      'is:pr is:open author:@me archived:false sort:updated-desc',
+    ]);
+  });
+
+  it('parses repo refs and URLs while rejecting PR refs and invalid slugs', () => {
+    expect(parseRepoRef('acme/core')).toEqual({
+      owner: 'acme',
+      repo: 'core',
+      slug: 'acme/core',
+    });
+    expect(parseRepoRef('acme/core.git')).toEqual({
+      owner: 'acme',
+      repo: 'core',
+      slug: 'acme/core',
+    });
+    expect(parseRepoRef('https://github.com/acme/core/pulls')).toEqual({
+      owner: 'acme',
+      repo: 'core',
+      slug: 'acme/core',
+    });
+    expect(parseRepoRef('https://github.com/acme/core')).toEqual({
+      owner: 'acme',
+      repo: 'core',
+      slug: 'acme/core',
+    });
+
+    expect(parseRepoRef('acme/core#12')).toBeNull();
+    expect(parseRepoRef('https://github.com/acme/core/pull/12')).toBeNull();
+    expect(parseRepoRef('../evil/core')).toBeNull();
+    expect(parseRepoRef('just-a-word')).toBeNull();
   });
 });
