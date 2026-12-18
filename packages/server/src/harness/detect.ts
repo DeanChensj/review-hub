@@ -1,0 +1,124 @@
+import os from 'node:os';
+import path from 'node:path';
+import { ExecFileFn } from '../forge/github.js';
+
+const VERSION_NOISE_REGEX =
+  /^(?:WARNING|WARN|Warning|DeprecationWarning|\(node:\d+\)|\(Use `node --trace-warnings)/i;
+const SEMVER_REGEX = /\d+\.\d+(?:\.\d+)?/;
+
+export function extractVersionLine(stdout: string, stderr: string): string {
+  const source = stdout.trim() ? stdout : stderr;
+  const lines = source
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  if (lines.length === 0) {
+    return 'available';
+  }
+
+  const nonNoise = lines.filter((line) => !VERSION_NOISE_REGEX.test(line));
+  const pool = nonNoise.length > 0 ? nonNoise : lines;
+  return pool.find((line) => SEMVER_REGEX.test(line)) ?? pool[0] ?? 'available';
+}
+
+export function defaultFallbackCommands(
+  kind: 'agy' | 'claude' | 'codex',
+  platform: NodeJS.Platform = process.platform,
+  homeDir: string = os.homedir(),
+): string[] {
+  if (kind === 'codex') {
+    return [
+      path.join(homeDir, '.local', 'bin', 'codex'),
+      ...(platform === 'darwin'
+        ? [
+            '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
+            '/opt/homebrew/bin/codex',
+            '/usr/local/bin/codex',
+          ]
+        : []),
+    ];
+  }
+
+  if (kind === 'claude') {
+    return [
+      path.join(homeDir, '.claude', 'local', 'claude'),
+      path.join(homeDir, '.local', 'bin', 'claude'),
+      ...(platform === 'darwin'
+        ? ['/opt/homebrew/bin/claude', '/usr/local/bin/claude']
+        : []),
+    ];
+  }
+
+  return [
+    path.join(homeDir, '.local', 'bin', 'agy'),
+    path.join(homeDir, '.gemini', 'antigravity', 'bin', 'agy'),
+    ...(platform === 'darwin'
+      ? [
+          path.join(
+            homeDir,
+            'Library',
+            'Application Support',
+            'Antigravity',
+            'bin',
+            'agy',
+          ),
+        ]
+      : []),
+  ];
+}
+
+export function resolveExecutableCandidates(
+  primary: string,
+  fallbackCommands: string[],
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of [primary, ...fallbackCommands]) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) {
+      continue;
+    }
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export type ProbeCommandVersionResult =
+  | { ok: true; command: string; version: string }
+  | { ok: false; reason: string };
+
+export async function probeCommandVersion(opts: {
+  candidates: string[];
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  execFileFn: ExecFileFn;
+}): Promise<ProbeCommandVersionResult> {
+  const primary = opts.candidates[0] ?? '';
+  for (const candidate of opts.candidates) {
+    try {
+      const { stdout, stderr } = await opts.execFileFn(candidate, opts.args, {
+        env: opts.env,
+      });
+      return {
+        ok: true,
+        command: candidate,
+        version: extractVersionLine(stdout, stderr),
+      };
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      if (e.code === 'ENOENT') {
+        continue;
+      }
+      return {
+        ok: false,
+        reason: e.message,
+      };
+    }
+  }
+  return {
+    ok: false,
+    reason: `Command '${primary}' not found in PATH`,
+  };
+}

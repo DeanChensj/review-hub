@@ -156,26 +156,41 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
                   Engines
                 </div>
                 <div className="space-y-1.5">
-                  {harnesses.map((h) => (
-                    <div
-                      key={h.id}
-                      className="flex items-center justify-between gap-2 text-[11px]"
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            h.available ? 'bg-emerald-500' : 'bg-[var(--rh-muted)]'
-                          }`}
-                        />
-                        <span className="font-mono font-medium text-[var(--rh-text)]">
-                          {h.id}
+                  {harnesses.map((h) => {
+                    const needsAuth = !h.available && h.authenticated === false;
+                    return (
+                      <div
+                        key={h.id}
+                        title={
+                          h.reason ??
+                          (h.available ? h.version ?? 'available' : 'unavailable')
+                        }
+                        className="flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              h.available
+                                ? 'bg-emerald-500'
+                                : needsAuth
+                                  ? 'bg-amber-500'
+                                  : 'bg-[var(--rh-muted)]'
+                            }`}
+                          />
+                          <span className="font-mono font-medium text-[var(--rh-text)]">
+                            {h.id}
+                          </span>
                         </span>
-                      </span>
-                      <span className="truncate font-mono text-[10px] tabular-nums text-[var(--rh-muted)]">
-                        {h.available ? h.version ?? 'available' : 'unavailable'}
-                      </span>
-                    </div>
-                  ))}
+                        <span className="truncate font-mono text-[10px] tabular-nums text-[var(--rh-muted)]">
+                          {h.available
+                            ? h.version ?? 'available'
+                            : needsAuth
+                              ? 'not signed in'
+                              : 'unavailable'}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </>

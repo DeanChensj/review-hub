@@ -7,6 +7,11 @@ import { promisify } from 'node:util';
 import { ExecFileFn } from '../forge/github.js';
 import { AsyncEventQueue, SpawnFn, summarizeToolInput } from './acp.js';
 import {
+  defaultFallbackCommands,
+  probeCommandVersion,
+  resolveExecutableCandidates,
+} from './detect.js';
+import {
   HarnessDetectResult,
   HarnessDriver,
   HarnessEvent,
@@ -18,6 +23,7 @@ const execFileAsync = promisify(nodeExecFile);
 
 export interface ClaudeHarnessDriverOptions {
   command?: string;
+  fallbackCommands?: string[];
   env?: NodeJS.ProcessEnv;
   spawnFn?: SpawnFn;
   execFileFn?: ExecFileFn;
@@ -28,12 +34,18 @@ export class ClaudeHarnessDriver implements HarnessDriver {
   readonly label = 'Claude Code CLI';
   readonly kind = 'claude' as const;
   private readonly command: string;
+  private resolvedCommand: string;
+  private readonly fallbackCommands: string[];
   private readonly env?: NodeJS.ProcessEnv;
   private readonly spawnFn: SpawnFn;
   private readonly execFileFn: ExecFileFn;
 
   constructor(opts: ClaudeHarnessDriverOptions = {}) {
     this.command = opts.command ?? 'claude';
+    this.resolvedCommand = this.command;
+    this.fallbackCommands =
+      opts.fallbackCommands ??
+      (!opts.command ? defaultFallbackCommands('claude') : []);
     this.env = opts.env;
     this.spawnFn =
       opts.spawnFn ??
@@ -55,27 +67,28 @@ export class ClaudeHarnessDriver implements HarnessDriver {
   }
 
   async detect(): Promise<HarnessDetectResult> {
-    try {
-      const { stdout, stderr } = await this.execFileFn(
-        this.command,
-        ['--version'],
-        { env: { ...process.env, ...(this.env ?? {}) } },
-      );
-      const line = (stdout || stderr).trim().split(/\r?\n/)[0]?.trim();
-      return {
-        available: true,
-        version: line || 'available',
-      };
-    } catch (err) {
-      const e = err as NodeJS.ErrnoException;
+    const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...(this.env ?? {}) };
+    const candidates = resolveExecutableCandidates(
+      this.command,
+      this.fallbackCommands,
+    );
+    const probe = await probeCommandVersion({
+      candidates,
+      args: ['--version'],
+      env: mergedEnv,
+      execFileFn: this.execFileFn,
+    });
+    if (!probe.ok) {
       return {
         available: false,
-        reason:
-          e.code === 'ENOENT'
-            ? `Command '${this.command}' not found in PATH`
-            : e.message,
+        reason: probe.reason,
       };
     }
+    this.resolvedCommand = probe.command;
+    return {
+      available: true,
+      version: probe.version,
+    };
   }
 
   startSession(opts: HarnessStartSessionOptions): AsyncIterable<HarnessEvent> {
@@ -138,7 +151,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       return;
     }
 
-    const proc = this.spawnFn(this.command, args, {
+    const proc = this.spawnFn(this.resolvedCommand, args, {
       cwd,
       env: { ...process.env, ...(this.env ?? {}) },
       stdio: ['pipe', 'pipe', 'pipe'],

@@ -7,6 +7,11 @@ import { promisify } from 'node:util';
 import { ExecFileFn } from '../forge/github.js';
 import { AsyncEventQueue, SpawnFn, summarizeToolInput } from './acp.js';
 import {
+  defaultFallbackCommands,
+  probeCommandVersion,
+  resolveExecutableCandidates,
+} from './detect.js';
+import {
   HarnessDetectResult,
   HarnessDriver,
   HarnessEvent,
@@ -16,9 +21,9 @@ import {
 
 const execFileAsync = promisify(nodeExecFile);
 
-const DEFAULT_MACOS_CODEX_PATHS = [
-  '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
-];
+const CODEX_LOGGED_OUT_REGEX =
+  /not logged in|logged out|no active session|login required/i;
+const CODEX_LOGGED_IN_REGEX = /logged in/i;
 
 export interface CodexHarnessDriverOptions {
   command?: string;
@@ -44,9 +49,7 @@ export class CodexHarnessDriver implements HarnessDriver {
     this.resolvedCommand = this.command;
     this.fallbackCommands =
       opts.fallbackCommands ??
-      (!opts.command && process.platform === 'darwin'
-        ? DEFAULT_MACOS_CODEX_PATHS
-        : []);
+      (!opts.command ? defaultFallbackCommands('codex') : []);
     this.env = opts.env;
     this.spawnFn =
       opts.spawnFn ??
@@ -68,35 +71,83 @@ export class CodexHarnessDriver implements HarnessDriver {
   }
 
   async detect(): Promise<HarnessDetectResult> {
-    const candidates = [this.command, ...this.fallbackCommands];
-    for (const candidate of candidates) {
-      try {
-        const { stdout, stderr } = await this.execFileFn(
-          candidate,
-          ['--version'],
-          { env: { ...process.env, ...(this.env ?? {}) } },
-        );
-        this.resolvedCommand = candidate;
-        const line = (stdout || stderr).trim().split(/\r?\n/)[0]?.trim();
-        return {
-          available: true,
-          version: line || 'available',
-        };
-      } catch (err) {
-        const e = err as NodeJS.ErrnoException;
-        if (e.code === 'ENOENT') {
-          continue;
-        }
+    const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...(this.env ?? {}) };
+    const candidates = resolveExecutableCandidates(
+      this.command,
+      this.fallbackCommands,
+    );
+    const probe = await probeCommandVersion({
+      candidates,
+      args: ['--version'],
+      env: mergedEnv,
+      execFileFn: this.execFileFn,
+    });
+    if (!probe.ok) {
+      return {
+        available: false,
+        reason: probe.reason,
+      };
+    }
+
+    this.resolvedCommand = probe.command;
+
+    if (mergedEnv.OPENAI_API_KEY?.trim()) {
+      return {
+        available: true,
+        authenticated: true,
+        version: probe.version,
+      };
+    }
+
+    try {
+      const { stdout, stderr } = await this.execFileFn(
+        probe.command,
+        ['login', 'status'],
+        { env: mergedEnv },
+      );
+      const combined = `${stdout}\n${stderr}`;
+      if (CODEX_LOGGED_OUT_REGEX.test(combined)) {
         return {
           available: false,
-          reason: e.message,
+          authenticated: false,
+          version: probe.version,
+          reason:
+            "Not signed in — run 'codex login' (or set OPENAI_API_KEY)",
         };
       }
+      if (CODEX_LOGGED_IN_REGEX.test(combined)) {
+        return {
+          available: true,
+          authenticated: true,
+          version: probe.version,
+        };
+      }
+      // Fail-open when login status output is unrecognized (e.g., older CLI or simple mocks).
+      return {
+        available: true,
+        version: probe.version,
+      };
+    } catch (err) {
+      const e = err as {
+        stdout?: string;
+        stderr?: string;
+        message?: string;
+      };
+      const combined = `${e.stdout ?? ''}\n${e.stderr ?? ''}\n${e.message ?? ''}`;
+      if (CODEX_LOGGED_OUT_REGEX.test(combined)) {
+        return {
+          available: false,
+          authenticated: false,
+          version: probe.version,
+          reason:
+            "Not signed in — run 'codex login' (or set OPENAI_API_KEY)",
+        };
+      }
+      return {
+        available: true,
+        version: probe.version,
+      };
     }
-    return {
-      available: false,
-      reason: `Command '${this.command}' not found in PATH`,
-    };
   }
 
   startSession(opts: HarnessStartSessionOptions): AsyncIterable<HarnessEvent> {

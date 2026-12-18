@@ -15,6 +15,7 @@ export type HarnessEvent =
 
 export interface HarnessDetectResult {
   available: boolean;
+  authenticated?: boolean;
   version?: string;
   reason?: string;
 }
@@ -73,6 +74,7 @@ export class HarnessRegistry {
           label: driver.label,
           kind: driver.kind,
           available: res.available,
+          authenticated: res.authenticated,
           version: res.version,
           reason: res.reason,
         };

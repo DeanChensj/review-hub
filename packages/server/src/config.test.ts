@@ -43,6 +43,7 @@ describe('config', () => {
     const saved = await saveConfig(
       {
         defaultHarness: 'agy',
+        harnessCommands: { codex: '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex' },
         linkedRepos: { 'acme/core': '/Users/dev/core' },
         watchedRepos: ['octocat/hello-world'],
         customAcpHarnesses: [
@@ -72,6 +73,12 @@ describe('config', () => {
         tmpHome,
       ),
     ).rejects.toThrow();
+
+    await fs.writeFile(
+      path.join(tmpHome, 'config.json'),
+      JSON.stringify({ harnessCommands: { codex: '' } }),
+    );
+    await expect(loadConfig(tmpHome)).rejects.toThrow();
 
     await fs.writeFile(
       path.join(tmpHome, 'config.json'),

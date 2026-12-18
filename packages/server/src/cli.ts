@@ -73,7 +73,13 @@ async function runDoctor(): Promise<number> {
   console.log('\nDetected Coding Agent Harnesses:');
   for (const h of harnesses) {
     if (h.available) {
-      console.log(`  ✓ ${h.id} (${h.label}) — ${h.version ?? 'available'}`);
+      console.log(
+        `  ✓ ${h.id} (${h.label}) — ${h.version ?? 'available'}${h.authenticated === true ? ', signed in' : ''}`,
+      );
+    } else if (h.authenticated === false) {
+      console.log(
+        `  ! ${h.id} (${h.label}) — ${h.version ?? 'installed'} (${h.reason ?? 'not signed in'})`,
+      );
     } else {
       console.log(`  - ${h.id} (${h.label}) — unavailable (${h.reason ?? 'not installed'})`);
     }

@@ -140,4 +140,41 @@ process.stdin.on('end', () => {
       stopReason: 'success',
     });
   });
+
+  it('falls back to configured fallbackCommands when claude is not in PATH', async () => {
+    const spawnedCommands: string[] = [];
+    const driver = new ClaudeHarnessDriver({
+      fallbackCommands: ['/Users/dev/.claude/local/claude'],
+      spawnFn: (cmd, args, opts) => {
+        spawnedCommands.push(cmd);
+        return spawn(process.execPath, [mockScript, ...args], opts);
+      },
+      execFileFn: async (file) => {
+        if (file === 'claude') {
+          const err = new Error('ENOENT') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }
+        if (file === '/Users/dev/.claude/local/claude') {
+          return { stdout: '2.1.0 (Claude Code)\n', stderr: '' };
+        }
+        throw new Error(`Unexpected command: ${file}`);
+      },
+    });
+
+    expect(await driver.detect()).toEqual({
+      available: true,
+      version: '2.1.0 (Claude Code)',
+    });
+
+    for await (const _ of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Check',
+      readOnly: true,
+    })) {
+      // consume
+    }
+
+    expect(spawnedCommands).toEqual(['/Users/dev/.claude/local/claude']);
+  });
 });

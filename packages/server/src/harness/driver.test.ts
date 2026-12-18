@@ -66,4 +66,33 @@ describe('HarnessRegistry', () => {
       'my-acp',
     ]);
   });
+
+  it('applies config.harnessCommands and env overrides with env taking precedence', () => {
+    const registry = createDefaultHarnessRegistry(
+      {
+        linkedRepos: {},
+        watchedRepos: [],
+        customAcpHarnesses: [],
+        harnessCommands: {
+          agy: '/cfg/agy',
+          claude: '/cfg/claude',
+          codex: '/cfg/codex',
+        },
+        rubricGlobs: ['AGENTS.md'],
+      },
+      {
+        REVIEW_HUB_CODEX_BIN: '/env/codex',
+      },
+    );
+
+    expect(
+      (registry.get('agy') as unknown as { command: string }).command,
+    ).toBe('/cfg/agy');
+    expect(
+      (registry.get('claude') as unknown as { command: string }).command,
+    ).toBe('/cfg/claude');
+    expect(
+      (registry.get('codex') as unknown as { command: string }).command,
+    ).toBe('/env/codex');
+  });
 });
