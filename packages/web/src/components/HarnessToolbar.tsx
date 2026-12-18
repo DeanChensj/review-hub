@@ -6,6 +6,7 @@ import type {
 import {
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   FileCode2,
   FileText,
   GitCompareArrows,
@@ -88,6 +89,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   onRunCrossCheck,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
   const [pickedHarnesses, setPickedHarnesses] = useState<string[]>([]);
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
@@ -100,17 +102,11 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   );
 
   useEffect(() => {
-    if (!menuOpen) return;
-    const defaults = new Set<string>();
-    if (selectedHarnessAvailable) {
-      defaults.add(selectedHarnessId);
+    if (!menuOpen) {
+      setCompareOpen(false);
+      setPickedHarnesses([]);
     }
-    for (const h of availableHarnesses) {
-      if (defaults.size >= 2) break;
-      defaults.add(h.id);
-    }
-    setPickedHarnesses(Array.from(defaults));
-  }, [menuOpen, selectedHarnessId, selectedHarnessAvailable, availableHarnesses]);
+  }, [menuOpen]);
 
   useEffect(() => {
     if (!menuOpen || !selectedHarnessAvailable) return;
@@ -340,69 +336,97 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                 <div className="my-3 border-t border-[var(--rh-border)]" />
 
                 <div>
-                  <div className="mb-1 flex items-center justify-between">
+                  <button
+                    type="button"
+                    aria-expanded={compareOpen}
+                    onClick={() => setCompareOpen((open) => !open)}
+                    className="flex w-full items-center justify-between rounded-md px-1 py-1 text-left transition hover:bg-[var(--rh-surface-2)]"
+                  >
                     <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--rh-text)]">
+                      {compareOpen ? (
+                        <ChevronDown className="h-3.5 w-3.5 text-[var(--rh-muted)]" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 text-[var(--rh-muted)]" />
+                      )}
                       <GitCompareArrows className="h-3.5 w-3.5 text-[var(--rh-accent)]" />
                       Compare (Cross-Check)
                     </span>
-                    <span className="rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--rh-accent)]">
-                      Consensus
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                        compareOpen && pickedHarnesses.length >= 2
+                          ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
+                          : 'bg-[var(--rh-surface-2)] text-[var(--rh-muted)]'
+                      }`}
+                    >
+                      {compareOpen
+                        ? pickedHarnesses.length > 0
+                          ? `${pickedHarnesses.length} selected`
+                          : 'Select 2+'
+                        : 'Optional'}
                     </span>
-                  </div>
-                  <p className="mb-2 text-[11px] leading-snug text-[var(--rh-muted)]">
-                    Run 2+ engines in parallel and highlight overlapping findings.
-                  </p>
-
-                  <div className="space-y-1">
-                    {harnesses.map((h) => {
-                      const checked = pickedHarnesses.includes(h.id);
-                      return (
-                        <label
-                          key={h.id}
-                          className={`flex items-center justify-between rounded-md border px-2.5 py-1 transition ${
-                            h.available
-                              ? 'cursor-pointer border-[var(--rh-border)] bg-[var(--rh-bg)] hover:border-[var(--rh-border-strong)]'
-                              : 'cursor-not-allowed border-[var(--rh-border)] opacity-45'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2">
-                            <input
-                              type="checkbox"
-                              disabled={!h.available}
-                              checked={checked}
-                              onChange={() => togglePicked(h.id)}
-                              className="h-3.5 w-3.5 accent-[var(--rh-accent)]"
-                            />
-                            <span className="font-mono font-medium text-[var(--rh-text)]">
-                              {h.id}
-                            </span>
-                          </span>
-                          <span className="truncate pl-2 text-[10px] text-[var(--rh-muted)]">
-                            {h.available ? h.label : h.reason ?? 'unavailable'}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-
-                  {availableHarnesses.length < 2 && (
-                    <p className="mt-1.5 text-[11px] text-amber-600 dark:text-amber-400">
-                      Install at least 2 engines to run Compare.
-                    </p>
-                  )}
-
-                  <button
-                    type="button"
-                    disabled={pickedHarnesses.length < 2}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      void onRunCrossCheck(pickedHarnesses);
-                    }}
-                    className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface-2)] px-2.5 py-1.5 text-xs font-medium tabular-nums text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-active)] disabled:opacity-40"
-                  >
-                    <GitCompareArrows className="h-3.5 w-3.5" />
-                    Run Compare ({pickedHarnesses.length})
                   </button>
+
+                  {compareOpen && (
+                    <div className="mt-2">
+                      <p className="mb-2 text-[11px] leading-snug text-[var(--rh-muted)]">
+                        Run 2+ engines in parallel and highlight overlapping findings.
+                      </p>
+
+                      <div className="space-y-1">
+                        {harnesses.map((h) => {
+                          const checked = pickedHarnesses.includes(h.id);
+                          return (
+                            <label
+                              key={h.id}
+                              className={`flex items-center justify-between rounded-md border px-2.5 py-1 transition ${
+                                h.available
+                                  ? 'cursor-pointer border-[var(--rh-border)] bg-[var(--rh-bg)] hover:border-[var(--rh-border-strong)]'
+                                  : 'cursor-not-allowed border-[var(--rh-border)] opacity-45'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  disabled={!h.available}
+                                  checked={checked}
+                                  onChange={() => togglePicked(h.id)}
+                                  className="h-3.5 w-3.5 accent-[var(--rh-accent)]"
+                                />
+                                <span className="font-mono font-medium text-[var(--rh-text)]">
+                                  {h.id}
+                                </span>
+                              </span>
+                              <span className="truncate pl-2 text-[10px] text-[var(--rh-muted)]">
+                                {h.available ? h.label : h.reason ?? 'unavailable'}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+
+                      {availableHarnesses.length < 2 && (
+                        <p className="mt-1.5 text-[11px] text-amber-600 dark:text-amber-400">
+                          Install at least 2 engines to run Compare.
+                        </p>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={pickedHarnesses.length < 2}
+                        onClick={() => {
+                          const chosen = [...pickedHarnesses];
+                          setCompareOpen(false);
+                          setPickedHarnesses([]);
+                          setMenuOpen(false);
+                          void onRunCrossCheck(chosen);
+                        }}
+                        className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface-2)] px-2.5 py-1.5 text-xs font-medium tabular-nums text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-active)] disabled:opacity-40"
+                      >
+                        <GitCompareArrows className="h-3.5 w-3.5" />
+                        Run Compare ({pickedHarnesses.length})
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

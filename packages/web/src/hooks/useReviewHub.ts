@@ -778,6 +778,7 @@ export function useReviewHub() {
     setIsReviewRunning(true);
     setPendingChatAnswer(null);
     setCrossCheckResult(null);
+    setCrossCheckProgress({});
     setStreamingText('');
     streamingTextRef.current = '';
     setLiveActivity([]);
@@ -804,6 +805,7 @@ export function useReviewHub() {
     setIsReviewRunning(true);
     setPendingChatAnswer(null);
     setCrossCheckResult(null);
+    setCrossCheckProgress({});
     setStreamingText('');
     streamingTextRef.current = '';
     setLiveActivity([]);
