@@ -1,0 +1,100 @@
+import { describe, expect, it } from 'vitest';
+import {
+  defaultFallbackCommands,
+  extractVersionLine,
+  probeCommandVersion,
+  resolveExecutableCandidates,
+} from './detect.js';
+
+describe('harness detection helpers', () => {
+  it('filters warning noise and prefers semver lines in extractVersionLine', () => {
+    expect(
+      extractVersionLine(
+        'WARNING: proceeding, even though we could not create PATH aliases\ncodex-cli 0.169.0-alpha.11.1\n',
+        '',
+      ),
+    ).toBe('codex-cli 0.169.0-alpha.11.1');
+
+    expect(
+      extractVersionLine(
+        '',
+        '(node:123) ExperimentalWarning: SQLite\n1.5.17\n',
+      ),
+    ).toBe('1.5.17');
+
+    expect(
+      extractVersionLine(
+        'WARNING: proceeding, even though we could not create PATH aliases\n',
+        'codex-cli 0.169.0-alpha.11.1\n',
+      ),
+    ).toBe('codex-cli 0.169.0-alpha.11.1');
+
+    expect(extractVersionLine('   \n', '   ')).toBe('available');
+  });
+
+  it('builds deduplicated executable candidates and platform fallback lists', () => {
+    expect(
+      resolveExecutableCandidates('codex', ['codex', ' /opt/bin/codex ', '', '/opt/bin/codex']),
+    ).toEqual(['codex', '/opt/bin/codex']);
+
+    const macCodex = defaultFallbackCommands('codex', 'darwin', '/Users/test');
+    expect(macCodex).toContain(
+      '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
+    );
+    expect(macCodex).toContain('/Users/test/.local/bin/codex');
+
+    const macClaude = defaultFallbackCommands('claude', 'darwin', '/Users/test');
+    expect(macClaude).toContain('/Users/test/.claude/local/claude');
+  });
+
+  it('falls back on ENOENT but stops immediately on non-ENOENT errors', async () => {
+    const okRes = await probeCommandVersion({
+      candidates: ['missing-cli', '/fallback/cli'],
+      args: ['--version'],
+      env: {},
+      execFileFn: async (cmd) => {
+        if (cmd === 'missing-cli') {
+          const err = new Error('ENOENT') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }
+        return { stdout: '2.0.1\n', stderr: '' };
+      },
+    });
+    expect(okRes).toEqual({
+      ok: true,
+      command: '/fallback/cli',
+      version: '2.0.1',
+    });
+
+    const errRes = await probeCommandVersion({
+      candidates: ['/broken/cli', '/fallback/cli'],
+      args: ['--version'],
+      env: {},
+      execFileFn: async () => {
+        const err = new Error('permission denied') as NodeJS.ErrnoException;
+        err.code = 'EACCES';
+        throw err;
+      },
+    });
+    expect(errRes).toEqual({
+      ok: false,
+      reason: 'permission denied',
+    });
+
+    const missingPathRes = await probeCommandVersion({
+      candidates: ['/bad/path/codex'],
+      args: ['--version'],
+      env: {},
+      execFileFn: async () => {
+        const err = new Error('ENOENT') as NodeJS.ErrnoException;
+        err.code = 'ENOENT';
+        throw err;
+      },
+    });
+    expect(missingPathRes).toEqual({
+      ok: false,
+      reason: "Command '/bad/path/codex' not found",
+    });
+  });
+});

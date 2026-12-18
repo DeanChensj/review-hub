@@ -105,18 +105,25 @@ process.stdin.on('end', () => {
     const spawnedCommands: string[] = [];
     const driver = new CodexHarnessDriver({
       fallbackCommands: ['/mock/chatgpt/codex'],
+      env: { OPENAI_API_KEY: '' },
       spawnFn: (cmd, args, opts) => {
         spawnedCommands.push(cmd);
         return spawn(process.execPath, [mockScript, ...args], opts);
       },
-      execFileFn: async (file) => {
+      execFileFn: async (file, args) => {
         if (file === 'codex') {
           const err = new Error('spawn codex ENOENT') as NodeJS.ErrnoException;
           err.code = 'ENOENT';
           throw err;
         }
-        if (file === '/mock/chatgpt/codex') {
-          return { stdout: 'codex-cli 0.169.0\n', stderr: '' };
+        if (file === '/mock/chatgpt/codex' && args[0] === '--version') {
+          return {
+            stdout: 'WARNING: alias exists\ncodex-cli 0.169.0\n',
+            stderr: '',
+          };
+        }
+        if (file === '/mock/chatgpt/codex' && args[0] === 'login') {
+          return { stdout: 'Logged in using ChatGPT\n', stderr: '' };
         }
         throw new Error(`Unexpected command: ${file}`);
       },
@@ -124,6 +131,7 @@ process.stdin.on('end', () => {
 
     expect(await driver.detect()).toEqual({
       available: true,
+      authenticated: true,
       version: 'codex-cli 0.169.0',
     });
 
@@ -136,5 +144,62 @@ process.stdin.on('end', () => {
     }
 
     expect(spawnedCommands).toEqual(['/mock/chatgpt/codex']);
+  });
+
+  it('reports unavailable with authenticated=false when codex is not logged in', async () => {
+    const driver = new CodexHarnessDriver({
+      env: { OPENAI_API_KEY: '' },
+      execFileFn: async (_file, args) => {
+        if (args[0] === '--version') {
+          return { stdout: 'codex-cli 0.169.0\n', stderr: '' };
+        }
+        const err = new Error('Not logged in') as NodeJS.ErrnoException & {
+          stdout?: string;
+          stderr?: string;
+        };
+        err.stdout = 'Not logged in\n';
+        err.stderr = '';
+        throw err;
+      },
+    });
+
+    expect(await driver.detect()).toEqual({
+      available: false,
+      authenticated: false,
+      version: 'codex-cli 0.169.0',
+      reason:
+        "Not signed in — sign in via ChatGPT / 'codex login' (or set OPENAI_API_KEY)",
+    });
+  });
+
+  it('treats OPENAI_API_KEY as authenticated and fails open when login status is unrecognized', async () => {
+    const apiKeyDriver = new CodexHarnessDriver({
+      env: { OPENAI_API_KEY: 'sk-test-key' },
+      execFileFn: async (_file, args) => {
+        if (args[0] === '--version') {
+          return { stdout: 'codex-cli 0.169.0\n', stderr: '' };
+        }
+        throw new Error('login status should not be called when OPENAI_API_KEY is set');
+      },
+    });
+    expect(await apiKeyDriver.detect()).toEqual({
+      available: true,
+      authenticated: true,
+      version: 'codex-cli 0.169.0',
+    });
+
+    const olderCliDriver = new CodexHarnessDriver({
+      env: { OPENAI_API_KEY: '' },
+      execFileFn: async (_file, args) => {
+        if (args[0] === '--version') {
+          return { stdout: 'codex-cli 0.25.0\n', stderr: '' };
+        }
+        throw new Error('unknown subcommand: login');
+      },
+    });
+    expect(await olderCliDriver.detect()).toEqual({
+      available: true,
+      version: 'codex-cli 0.25.0',
+    });
   });
 });

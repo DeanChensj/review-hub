@@ -7,6 +7,11 @@ import readline from 'node:readline';
 import { promisify } from 'node:util';
 import { ExecFileFn } from '../forge/github.js';
 import {
+  defaultFallbackCommands,
+  probeCommandVersion,
+  resolveExecutableCandidates,
+} from './detect.js';
+import {
   HarnessDetectResult,
   HarnessDriver,
   HarnessEvent,
@@ -26,6 +31,7 @@ export interface AcpHarnessDriverOptions {
   id: string;
   label: string;
   command: string;
+  fallbackCommands?: string[];
   args: string[];
   detectArgs?: string[];
   env?: NodeJS.ProcessEnv;
@@ -345,6 +351,8 @@ export class AcpHarnessDriver implements HarnessDriver {
   readonly label: string;
   readonly kind = 'acp' as const;
   private readonly command: string;
+  private resolvedCommand: string;
+  private readonly fallbackCommands: string[];
   private readonly args: string[];
   private readonly detectArgs: string[];
   private readonly env?: NodeJS.ProcessEnv;
@@ -355,6 +363,8 @@ export class AcpHarnessDriver implements HarnessDriver {
     this.id = opts.id;
     this.label = opts.label;
     this.command = opts.command;
+    this.resolvedCommand = this.command;
+    this.fallbackCommands = opts.fallbackCommands ?? [];
     this.args = opts.args;
     this.detectArgs = opts.detectArgs ?? ['--version'];
     this.env = opts.env;
@@ -378,28 +388,28 @@ export class AcpHarnessDriver implements HarnessDriver {
   }
 
   async detect(): Promise<HarnessDetectResult> {
-    try {
-      const { stdout, stderr } = await this.execFileFn(
-        this.command,
-        this.detectArgs,
-        { env: { ...process.env, ...(this.env ?? {}) } },
-      );
-      const raw = (stdout || stderr).trim();
-      const firstLine = raw.split(/\r?\n/)[0]?.trim();
-      return {
-        available: true,
-        version: firstLine || 'available',
-      };
-    } catch (err) {
-      const e = err as NodeJS.ErrnoException;
+    const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...(this.env ?? {}) };
+    const candidates = resolveExecutableCandidates(
+      this.command,
+      this.fallbackCommands,
+    );
+    const probe = await probeCommandVersion({
+      candidates,
+      args: this.detectArgs,
+      env: mergedEnv,
+      execFileFn: this.execFileFn,
+    });
+    if (!probe.ok) {
       return {
         available: false,
-        reason:
-          e.code === 'ENOENT'
-            ? `Command '${this.command}' not found in PATH`
-            : e.message,
+        reason: probe.reason,
       };
     }
+    this.resolvedCommand = probe.command;
+    return {
+      available: true,
+      version: probe.version,
+    };
   }
 
   startSession(opts: HarnessStartSessionOptions): AsyncIterable<HarnessEvent> {
@@ -455,7 +465,7 @@ export class AcpHarnessDriver implements HarnessDriver {
       return;
     }
 
-    const proc = this.spawnFn(this.command, this.args, {
+    const proc = this.spawnFn(this.resolvedCommand, this.args, {
       cwd: params.cwd,
       env: { ...process.env, ...(this.env ?? {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -753,13 +763,19 @@ export class AcpHarnessDriver implements HarnessDriver {
 
 export function createAgyHarnessDriver(
   opts: Partial<
-    Pick<AcpHarnessDriverOptions, 'spawnFn' | 'execFileFn' | 'env'>
+    Pick<
+      AcpHarnessDriverOptions,
+      'command' | 'fallbackCommands' | 'spawnFn' | 'execFileFn' | 'env'
+    >
   > = {},
 ): AcpHarnessDriver {
   return new AcpHarnessDriver({
     id: 'agy',
     label: 'Antigravity CLI (ACP)',
-    command: 'agy',
+    command: opts.command ?? 'agy',
+    fallbackCommands:
+      opts.fallbackCommands ??
+      (!opts.command ? defaultFallbackCommands('agy') : []),
     args: ['acp', '--stdio', '--disable-telemetry', '--sandbox'],
     detectArgs: ['--version'],
     env: opts.env,

@@ -175,6 +175,7 @@ export const HarnessInfoSchema = z.object({
   label: z.string(),
   kind: z.enum(['acp', 'claude', 'codex']),
   available: z.boolean(),
+  authenticated: z.boolean().optional(),
   version: z.string().optional(),
   reason: z.string().optional(),
 });
@@ -375,6 +376,7 @@ export type CustomAcpHarnessConfig = z.infer<typeof CustomAcpHarnessConfigSchema
 
 export const ReviewHubConfigSchema = z.object({
   defaultHarness: z.string().optional(),
+  harnessCommands: z.record(z.string(), z.string().trim().min(1)).optional(),
   linkedRepos: z.record(z.string(), z.string()).default({}),
   watchedRepos: z.array(z.string()).default([]),
   customAcpHarnesses: z.array(CustomAcpHarnessConfigSchema).default([]),

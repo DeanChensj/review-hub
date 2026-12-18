@@ -32,10 +32,11 @@ packages/
 │   │   └── diff-parser.ts      # Unified diff parser + comment line/hunk validator
 │   ├── harness/
 │   │   ├── driver.ts           # Unified HarnessDriver interface & HarnessRegistry
+│   │   ├── detect.ts           # Fallback path probing, warning-safe version parsing
 │   │   ├── acp.ts              # Generic ACP JSON-RPC 2.0 over stdio (`agy acp` + custom presets)
 │   │   ├── claude.ts           # Claude Code CLI driver (`--permission-mode plan`)
-│   │   ├── codex.ts            # OpenAI Codex CLI driver (`--sandbox read-only`)
-│   │   └── registry.ts         # Built-in + config-defined harness registration
+│   │   ├── codex.ts            # OpenAI Codex CLI driver (`--sandbox read-only` + auth check)
+│   │   └── registry.ts         # Built-in, override (`harnessCommands` / `REVIEW_HUB_*_BIN`), & custom ACP registration
 │   ├── core/
 │   │   ├── worktree.ts         # Detached read-only git worktree pool (`~/.review-hub/worktrees`) & bare repo cache
 │   │   ├── rules.ts            # Repo review rules discovery (`AGENTS.md`, `CLAUDE.md`, `.github/review*.md`)
@@ -107,9 +108,10 @@ flowchart LR
 
 ### Unified `HarnessDriver` & Read-Only Enforcement
 All agent integrations implement `HarnessDriver` (`startSession` + optional `sendFollowUp`):
+- **Discovery & Overrides (`detect.ts`, `registry.ts`)**: Built-in drivers (`agy`, `claude`, `codex`) probe `PATH` plus common OS install locations (such as ChatGPT Desktop's bundled `codex`, `~/.claude/local/claude`, and `~/.local/bin/*`), strip noisy warning lines from `--version` output, and accept explicit binary overrides via `harnessCommands` in `~/.review-hub/config.json` or `REVIEW_HUB_AGY_BIN` / `REVIEW_HUB_CLAUDE_BIN` / `REVIEW_HUB_CODEX_BIN`.
 - **`acp` (`acp.ts`)**: JSON-RPC 2.0 over stdio (`initialize`, `session/new`, `session/load`, `session/prompt`, `session/request_permission`). Presets include Antigravity (`agy acp`), and custom ACP commands can be added via `~/.review-hub/config.json`. File-write and destructive shell permission requests are automatically rejected by default.
 - **`claude` (`claude.ts`)**: Invokes Claude Code CLI with `--permission-mode plan` and restricted read-only tools.
-- **`codex` (`codex.ts`)**: Invokes Codex CLI with `--sandbox read-only`.
+- **`codex` (`codex.ts`)**: Invokes Codex CLI with `--sandbox read-only` (and `exec --sandbox read-only resume` for follow-ups), and checks `OPENAI_API_KEY` or `codex login status` during detection so unauthenticated installs surface clearly in `review-hub doctor` and `SettingsMenu`.
 
 ### Multi-Harness Cross-Check
 `ReviewRunner.crossCheckPullRequest` launches 2+ harnesses concurrently on the same isolated worktree:

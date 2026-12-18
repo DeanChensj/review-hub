@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  HarnessInfoSchema,
   InboxScopeSchema,
   makePrId,
   parsePrId,
@@ -65,5 +66,29 @@ describe('shared schemas & PR ID helpers', () => {
       delta: 'Checking callers...',
     });
     expect(ev.type).toBe('text_delta');
+
+    const harness = HarnessInfoSchema.parse({
+      id: 'codex',
+      label: 'OpenAI Codex CLI',
+      kind: 'codex',
+      available: false,
+      authenticated: false,
+      version: 'codex-cli 0.169.0',
+      reason: 'Not signed in',
+    });
+    expect(harness.authenticated).toBe(false);
+
+    const cfgWithCommands = ReviewHubConfigSchema.parse({
+      harnessCommands: { codex: '  /custom/bin/codex  ' },
+    });
+    expect(cfgWithCommands.harnessCommands).toEqual({
+      codex: '/custom/bin/codex',
+    });
+    expect(() =>
+      ReviewHubConfigSchema.parse({ harnessCommands: { codex: '' } }),
+    ).toThrow();
+    expect(() =>
+      ReviewHubConfigSchema.parse({ harnessCommands: { codex: '   ' } }),
+    ).toThrow();
   });
 });
