@@ -81,7 +81,7 @@ packages/
         ├── ReviewReportView.tsx# Verdict/risk/Delta cards, Cross-Check consensus, single tool trace, Action Plan
         ├── SplitView.tsx       # Diff viewport container
         ├── DiffViewer.tsx      # Unified & Split diff orchestrator with `#1/#2` line quoting
-        ├── diff/               # `DiffToolbar`, `DiffHunkTable`, `DiffInlineComposer`, `DiffThreadBox`
+        ├── diff/               # `DiffToolbar`, `DiffHunkTable`, `DiffThreadBox`
         ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, `Quote`, `nit:` toggle, delete
         ├── ChatPane.tsx        # Single persistent bottom AI bar + `#1/#2` Quote Tray + upward conversation panel
         ├── PrivateStickyBar.tsx# Explicit local-to-GitHub action bar

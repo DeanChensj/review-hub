@@ -49,7 +49,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   };
 
   return (
-    <div>
+    <div className="group/model">
       <div className="mb-1 flex items-center justify-between">
         <label
           htmlFor={`rh-model-select-${harnessId}`}
@@ -63,7 +63,11 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           disabled={loading || disabled}
           title="Refresh available models"
           aria-label="Refresh available models"
-          className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-40"
+          className={`inline-flex h-5 w-5 items-center justify-center rounded text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-40 ${
+            loading
+              ? 'opacity-100'
+              : 'opacity-0 group-hover/model:opacity-100 focus-visible:opacity-100'
+          }`}
         >
           <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
         </button>

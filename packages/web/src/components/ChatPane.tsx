@@ -43,8 +43,17 @@ interface ChatPaneProps {
   onUpdateQuoteQuestion?: (quoteId: string, question: string) => void;
   onRemoveQuote?: (quoteId: string) => void;
   onClearQuotes?: () => void;
+  inlineAction?: React.ReactNode;
   onSendMessage: (question: string) => Promise<void>;
   onCancel?: () => Promise<void>;
+}
+
+function formatCompactQuoteLocation(q: DiffQuote): string {
+  const base = q.file.split('/').pop() ?? q.file;
+  const start = Math.min(q.startLine, q.endLine);
+  const end = Math.max(q.startLine, q.endLine);
+  const lineRange = start === end ? `L${start}` : `L${start}-${end}`;
+  return `${base}:${lineRange}`;
 }
 
 export const ChatPane: React.FC<ChatPaneProps> = ({
@@ -65,11 +74,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onUpdateQuoteQuestion,
   onRemoveQuote,
   onClearQuotes,
+  inlineAction,
   onSendMessage,
   onCancel,
 }) => {
   const [question, setQuestion] = useState('');
   const [sending, setSending] = useState(false);
+  const questionRef = useRef(question);
+  questionRef.current = question;
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const localInputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -86,8 +98,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   useEffect(() => {
     const el = localInputRef.current;
     if (!el) return;
+    if (!question) {
+      el.style.height = '32px';
+      return;
+    }
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+    el.style.height = `${Math.max(32, Math.min(el.scrollHeight, 112))}px`;
   }, [question]);
 
   const chatMessages = useMemo(() => {
@@ -145,6 +161,39 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const inputDisabled = isChatRunning || disabled || sending;
   const canSend = question.trim().length > 0 || quotes.length > 0;
 
+  const insertQuoteRef = useCallback((idx: number) => {
+    const token = `#${idx + 1} `;
+    const el = localInputRef.current;
+    const cur = questionRef.current;
+    let nextValue: string;
+    let nextCaret: number;
+
+    if (el && document.activeElement === el) {
+      const start = el.selectionStart ?? cur.length;
+      const end = el.selectionEnd ?? cur.length;
+      const before = cur.slice(0, start);
+      const after = cur.slice(end);
+      const needsLeadingSpace = before.length > 0 && !/\s$/.test(before);
+      const inserted = `${needsLeadingSpace ? ' ' : ''}${token}`;
+      nextValue = `${before}${inserted}${after}`;
+      nextCaret = before.length + inserted.length;
+    } else {
+      const sep = cur.length > 0 && !/\s$/.test(cur) ? ' ' : '';
+      nextValue = `${cur}${sep}${token}`;
+      nextCaret = nextValue.length;
+    }
+
+    questionRef.current = nextValue;
+    setQuestion(nextValue);
+
+    if (el) {
+      requestAnimationFrame(() => {
+        el.focus();
+        el.setSelectionRange(nextCaret, nextCaret);
+      });
+    }
+  }, []);
+
   const handleSubmit = async () => {
     if (!canSend || inputDisabled) return;
     const composed = composeQuotedPrompt(quotes, question);
@@ -167,8 +216,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
 
   return (
     <div className="relative shrink-0 border-t border-[var(--rh-border)] bg-[var(--rh-surface)]">
-      {/* Upward Expandable Conversation Panel */}
-      {expanded && (
+      {/* Upward Expandable Conversation Panel — never shown when empty */}
+      {expanded && hasThreadContent && (
         <section
           aria-label="AI conversation panel"
           className="absolute inset-x-0 bottom-full z-30 flex max-h-[42vh] flex-col border-t border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] shadow-[0_-10px_30px_rgba(0,0,0,0.14)]"
@@ -265,75 +314,77 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   </div>
                 )
               )}
-
-              {!hasThreadContent && (
-                <p className="py-2 text-center text-xs text-[var(--rh-muted)]">
-                  Ask anything about this PR directly — no full review required.
-                </p>
-              )}
             </div>
           </div>
         </section>
       )}
 
-      {/* Numbered #1/#2 Diff Quote Tray */}
+      {/* Compact Numbered #1/#2 Diff Quote Tray */}
       {quotes.length > 0 && (
         <div
           aria-label="Quoted diff context"
-          className="border-b border-[var(--rh-border)] bg-[var(--rh-surface-2)]/65 px-3 py-2"
+          className="border-b border-[var(--rh-border)] bg-[var(--rh-surface-2)]/65 px-3 py-1.5"
         >
-          <div className="mx-auto max-w-[920px] space-y-1.5">
+          <div className={inlineAction ? 'w-full space-y-1' : 'mx-auto max-w-[920px] space-y-1'}>
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--rh-text-secondary)]">
+              <span className="inline-flex items-center gap-1.5 text-[10.5px] font-medium text-[var(--rh-text-secondary)]">
                 <Quote className="h-3 w-3 text-[var(--rh-accent)]" />
-                Quoted for AI ({quotes.length})
+                Quoted ({quotes.length}) · click #N to insert
               </span>
               {onClearQuotes && (
                 <button
                   type="button"
                   onClick={onClearQuotes}
-                  className="text-[11px] text-[var(--rh-muted)] transition hover:text-[var(--rh-text)]"
+                  className="text-[10.5px] text-[var(--rh-muted)] transition hover:text-[var(--rh-text)]"
                 >
                   Clear all
                 </button>
               )}
             </div>
-            <div className="max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
-              {quotes.map((q, idx) => (
-                <div
-                  key={q.id}
-                  className="flex items-start gap-2 rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-xs"
-                >
-                  <span className="mt-0.5 shrink-0 rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--rh-accent)]">
-                    #{idx + 1}
-                  </span>
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate font-mono text-[11px] font-medium text-[var(--rh-text)]">
-                        {formatQuoteLocation(q)}
+            <div className="max-h-36 space-y-1 overflow-y-auto pr-0.5">
+              {quotes.map((q, idx) => {
+                const fullLoc = formatQuoteLocation(q);
+                const snippetPreview = q.snippet.trim();
+                const tooltip = [
+                  fullLoc,
+                  snippetPreview ? snippetPreview.slice(0, 280) : '',
+                  q.draftBody ? `Draft: ${q.draftBody}` : '',
+                ]
+                  .filter(Boolean)
+                  .join('\n');
+                return (
+                  <div
+                    key={q.id}
+                    className="flex items-center gap-1.5 rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-xs"
+                  >
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => insertQuoteRef(idx)}
+                      title={`Insert #${idx + 1} into message`}
+                      className="shrink-0 rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--rh-accent)] transition hover:bg-[var(--rh-accent)] hover:text-white"
+                    >
+                      #{idx + 1}
+                    </button>
+                    <span
+                      title={tooltip}
+                      className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] font-medium text-[var(--rh-text)]"
+                    >
+                      <span className="max-w-44 truncate">
+                        {formatCompactQuoteLocation(q)}
                       </span>
                       {q.side === 'LEFT' && (
-                        <span className="rounded bg-rose-500/12 px-1 py-0.2 font-mono text-[9px] font-semibold uppercase text-rose-600 dark:text-rose-400">
-                          Deleted
+                        <span className="rounded bg-rose-500/12 px-1 font-mono text-[9px] font-semibold text-rose-600 dark:text-rose-400">
+                          (-)
                         </span>
                       )}
                       {q.draftBody && (
-                        <span className="rounded bg-amber-500/12 px-1 py-0.2 font-mono text-[9px] font-semibold uppercase text-amber-700 dark:text-amber-400">
+                        <span className="rounded bg-amber-500/12 px-1 font-mono text-[9px] font-semibold uppercase text-amber-700 dark:text-amber-400">
                           Draft
                         </span>
                       )}
-                    </div>
-                    {q.snippet.trim() && (
-                      <pre className="line-clamp-2 overflow-hidden whitespace-pre-wrap rounded bg-[var(--rh-surface-2)]/70 px-1.5 py-0.5 font-mono text-[10.5px] leading-4 text-[var(--rh-text-secondary)]">
-                        {q.snippet}
-                      </pre>
-                    )}
-                    {q.draftBody && (
-                      <p className="line-clamp-1 text-[11px] text-[var(--rh-muted)]">
-                        Draft: {q.draftBody}
-                      </p>
-                    )}
-                    {onUpdateQuoteQuestion && (
+                    </span>
+                    {onUpdateQuoteQuestion ? (
                       <input
                         type="text"
                         value={q.question}
@@ -350,60 +401,70 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                             void handleSubmit();
                           }
                         }}
-                        placeholder={`Ask about #${idx + 1}…`}
-                        className="w-full rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] px-2 py-0.5 text-[11px] text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)] focus:outline-none disabled:opacity-50"
+                        placeholder={`Question for #${idx + 1} (optional)…`}
+                        className="min-w-0 flex-1 bg-transparent px-1.5 py-0.5 text-[11px] text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:outline-none disabled:opacity-50"
                       />
+                    ) : (
+                      <span className="min-w-0 flex-1" />
+                    )}
+                    {onRemoveQuote && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveQuote(q.id)}
+                        title={`Remove quote #${idx + 1}`}
+                        aria-label={`Remove quote #${idx + 1}`}
+                        className="shrink-0 rounded p-0.5 text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
                     )}
                   </div>
-                  {onRemoveQuote && (
-                    <button
-                      type="button"
-                      onClick={() => onRemoveQuote(q.id)}
-                      title={`Remove quote #${idx + 1}`}
-                      aria-label={`Remove quote #${idx + 1}`}
-                      className="mt-0.5 shrink-0 rounded p-0.5 text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
       )}
 
       {/* Always-Visible Single-Row Bottom Input Bar */}
-      <div className="px-3 py-2">
-        <div className="mx-auto flex max-w-[920px] items-end gap-2">
-          <button
-            type="button"
-            onClick={onToggleExpanded}
-            title={expanded ? 'Collapse conversation (Esc)' : 'Expand conversation'}
-            aria-label={expanded ? 'Collapse conversation' : 'Expand conversation'}
-            aria-expanded={expanded}
-            className={`inline-flex h-[34px] shrink-0 items-center gap-1 rounded-md border px-2 text-xs font-medium transition ${
-              expanded
-                ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
-                : 'border-[var(--rh-border-strong)] bg-[var(--rh-bg)] text-[var(--rh-muted)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
-            }`}
-          >
-            {isChatRunning ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--rh-accent)]" />
-            ) : (
-              <MessageSquare className="h-3.5 w-3.5" />
-            )}
-            {chatMessages.length > 0 && (
-              <span className="font-mono text-[10px] tabular-nums">
-                {chatMessages.length}
-              </span>
-            )}
-            {expanded ? (
-              <ChevronDown className="h-3 w-3" />
-            ) : (
-              <ChevronUp className="h-3 w-3" />
-            )}
-          </button>
+      <div className="px-3 py-1.5">
+        <div
+          className={
+            inlineAction
+              ? 'flex w-full items-end gap-2'
+              : 'mx-auto flex max-w-[920px] items-end gap-2'
+          }
+        >
+          {hasThreadContent && (
+            <button
+              type="button"
+              onClick={onToggleExpanded}
+              title={expanded ? 'Collapse conversation (Esc)' : 'Expand conversation'}
+              aria-label={expanded ? 'Collapse conversation' : 'Expand conversation'}
+              aria-expanded={expanded}
+              className={`inline-flex h-[32px] shrink-0 items-center gap-1 rounded-md border px-2 text-xs font-medium transition ${
+                expanded
+                  ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
+                  : 'border-[var(--rh-border-strong)] bg-[var(--rh-bg)] text-[var(--rh-muted)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
+              }`}
+            >
+              {isChatRunning ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--rh-accent)]" />
+              ) : (
+                <MessageSquare className="h-3.5 w-3.5" />
+              )}
+              {chatMessages.length > 0 && (
+                <span className="font-mono text-[10px] tabular-nums">
+                  {chatMessages.length}
+                </span>
+              )}
+              {expanded ? (
+                <ChevronDown className="h-3 w-3" />
+              ) : (
+                <ChevronUp className="h-3 w-3" />
+              )}
+            </button>
+          )}
 
           <textarea
             ref={setTextareaRef}
@@ -411,7 +472,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             onChange={(e) => setQuestion(e.target.value)}
             rows={1}
             disabled={inputDisabled}
-            placeholder="Ask AI about this PR, verify an edge case, or refine drafts… (Enter to send)"
+            placeholder="Ask AI about this PR… (Enter to send)"
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.currentTarget.blur();
@@ -426,14 +487,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                 void handleSubmit();
               }
             }}
-            className="max-h-28 min-h-[34px] flex-1 resize-none rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] px-3 py-1.5 text-xs leading-5 text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)] disabled:opacity-50"
+            className={`max-h-28 min-h-[32px] flex-1 resize-none rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] px-3 py-1 text-xs leading-5 text-[var(--rh-text)] placeholder:truncate placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)] disabled:opacity-50 ${
+              question ? 'overflow-y-auto' : 'overflow-hidden whitespace-nowrap'
+            }`}
           />
 
           {isChatRunning && onCancel ? (
             <button
               type="button"
               onClick={() => void onCancel()}
-              className="inline-flex h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-rose-600 px-3 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition hover:bg-rose-700 active:translate-y-[0.5px]"
+              className="inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-rose-600 px-3 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition hover:bg-rose-700 active:translate-y-[0.5px]"
             >
               <Square className="h-3 w-3" />
               Stop
@@ -443,11 +506,18 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               type="button"
               disabled={inputDisabled || !canSend}
               onClick={() => void handleSubmit()}
-              className="inline-flex h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-[var(--rh-btn-primary-bg)] px-3 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px] disabled:bg-[var(--rh-surface-2)] disabled:text-[var(--rh-muted)]"
+              className="inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-[var(--rh-btn-primary-bg)] px-3 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px] disabled:bg-[var(--rh-surface-2)] disabled:text-[var(--rh-muted)]"
             >
               <Send className="h-3 w-3" />
               Send
             </button>
+          )}
+
+          {inlineAction && (
+            <>
+              <div className="mx-0.5 my-auto h-5 w-px shrink-0 bg-[var(--rh-border)]" />
+              <div className="flex shrink-0 items-center">{inlineAction}</div>
+            </>
           )}
         </div>
       </div>

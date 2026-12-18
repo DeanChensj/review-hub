@@ -18,7 +18,7 @@ import type {
 import { WatchedReposPanel } from './WatchedReposPanel.js';
 
 const SCOPE_OPTIONS: Array<{ value: InboxScope; label: string }> = [
-  { value: 'all', label: 'Scope: All' },
+  { value: 'all', label: 'All' },
   { value: 'requested', label: 'Requested' },
   { value: 'my_repos', label: 'My Repos' },
   { value: 'authored', label: 'My PRs' },
@@ -71,8 +71,6 @@ interface InboxControlsProps {
   onRemoveWatchedRepo: (slug: string) => Promise<void>;
   unreviewedFilteredCount: number;
   unreviewedTop: InboxPullRequest[];
-  topN: number;
-  onChangeTopN: (n: number) => void;
   batchRunning: boolean;
   onBatchReviewTopN: (prs: InboxPullRequest[]) => Promise<void>;
 }
@@ -111,14 +109,12 @@ export const InboxControls: React.FC<InboxControlsProps> = ({
   onRemoveWatchedRepo,
   unreviewedFilteredCount,
   unreviewedTop,
-  topN,
-  onChangeTopN,
   batchRunning,
   onBatchReviewTopN,
 }) => {
-  const [openDropdown, setOpenDropdown] = useState<
-    'scope' | 'status' | 'view' | null
-  >(null);
+  const [openDropdown, setOpenDropdown] = useState<'status' | 'view' | null>(
+    null,
+  );
   const dropdownBarRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -145,12 +141,12 @@ export const InboxControls: React.FC<InboxControlsProps> = ({
     };
   }, [openDropdown]);
 
-  const activeScopeLabel =
-    SCOPE_OPTIONS.find((opt) => opt.value === scope)?.label ?? 'Scope: All';
   const activeFilterLabel =
-    filter === 'Starred'
-      ? `★ Deep Dive (${filterCounts[filter]})`
-      : `${filter} (${filterCounts[filter]})`;
+    filter === 'All'
+      ? `All PRs (${filterCounts.All})`
+      : filter === 'Starred'
+        ? `★ Deep Dive (${filterCounts.Starred})`
+        : `${filter} (${filterCounts[filter]})`;
 
   return (
     <div className="space-y-2 border-b border-[var(--rh-border)] p-2.5">
@@ -210,57 +206,6 @@ export const InboxControls: React.FC<InboxControlsProps> = ({
           <button
             type="button"
             onClick={() =>
-              setOpenDropdown((cur) => (cur === 'scope' ? null : 'scope'))
-            }
-            aria-label="Inbox repository scope"
-            aria-haspopup="listbox"
-            aria-expanded={openDropdown === 'scope'}
-            className={`flex w-full items-center justify-between gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
-              openDropdown === 'scope'
-                ? 'border-[var(--rh-accent-border)] bg-[var(--rh-surface)] text-[var(--rh-text)]'
-                : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
-            }`}
-          >
-            <span className="truncate">{activeScopeLabel}</span>
-            <ChevronDown className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
-          </button>
-          {openDropdown === 'scope' && (
-            <div
-              role="listbox"
-              aria-label="Inbox repository scope"
-              className="rh-popover-in absolute left-0 top-full z-30 mt-1 w-40 rounded-lg border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-1 text-xs shadow-[var(--rh-shadow-popover)]"
-            >
-              {SCOPE_OPTIONS.map((opt) => {
-                const active = scope === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    role="option"
-                    aria-selected={active}
-                    onClick={() => {
-                      onChangeScope(opt.value);
-                      setOpenDropdown(null);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-[11px] transition ${
-                      active
-                        ? 'bg-[var(--rh-accent-soft)] font-medium text-[var(--rh-accent)]'
-                        : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
-                    }`}
-                  >
-                    <span>{opt.label}</span>
-                    {active && <Check className="h-3 w-3 shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        <div className="relative min-w-0 flex-1">
-          <button
-            type="button"
-            onClick={() =>
               setOpenDropdown((cur) => (cur === 'status' ? null : 'status'))
             }
             aria-label="Filter PRs by review status"
@@ -279,7 +224,7 @@ export const InboxControls: React.FC<InboxControlsProps> = ({
             <div
               role="listbox"
               aria-label="Filter PRs by review status"
-              className="rh-popover-in absolute right-0 top-full z-30 mt-1 w-48 rounded-lg border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-1 text-xs shadow-[var(--rh-shadow-popover)]"
+              className="rh-popover-in absolute left-0 top-full z-30 mt-1 w-48 rounded-lg border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-1 text-xs shadow-[var(--rh-shadow-popover)]"
             >
               {availableFilters.map((f) => {
                 const active = filter === f;
@@ -300,7 +245,11 @@ export const InboxControls: React.FC<InboxControlsProps> = ({
                     }`}
                   >
                     <span className="truncate">
-                      {f === 'Starred' ? '★ Deep Dive' : f}
+                      {f === 'All'
+                        ? 'All PRs'
+                        : f === 'Starred'
+                          ? '★ Deep Dive'
+                          : f}
                     </span>
                     <span className="inline-flex items-center gap-1.5 font-mono text-[10px] tabular-nums text-[var(--rh-muted)]">
                       <span>{filterCounts[f]}</span>
@@ -315,14 +264,29 @@ export const InboxControls: React.FC<InboxControlsProps> = ({
           )}
         </div>
 
+        {unreviewedFilteredCount > 1 && (
+          <button
+            type="button"
+            disabled={batchRunning}
+            onClick={() => void onBatchReviewTopN(unreviewedTop)}
+            title={`AI review top ${unreviewedTop.length} unreviewed PRs`}
+            className="inline-flex h-[26px] shrink-0 items-center gap-1 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface-2)] px-2 text-[11px] font-medium tabular-nums text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-active)] active:translate-y-[0.5px] disabled:opacity-40"
+          >
+            <Play className="h-2.5 w-2.5 text-[var(--rh-muted)]" />
+            <span>
+              {batchRunning ? 'Running...' : `Review ${unreviewedTop.length}`}
+            </span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() =>
             setOpenDropdown((cur) => (cur === 'view' ? null : 'view'))
           }
-          aria-label="Sort, filter, and group options"
+          aria-label="Scope, sort, filter, and group options"
           aria-expanded={openDropdown === 'view'}
-          title="Sort, filter, and group options"
+          title="Scope, sort, filter, and group options"
           className={`relative inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-md border transition ${
             openDropdown === 'view' || hasCustomView
               ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
@@ -341,6 +305,28 @@ export const InboxControls: React.FC<InboxControlsProps> = ({
         {openDropdown === 'view' && (
           <div className="rh-popover-in absolute right-0 top-full z-30 mt-1.5 w-60 rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-3 text-xs shadow-[var(--rh-shadow-popover)]">
             <div className="space-y-3">
+              <div>
+                <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
+                  Scope
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {SCOPE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => onChangeScope(opt.value)}
+                      className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                        scope === opt.value
+                          ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
+                          : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div>
                 <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
                   Group by
@@ -465,44 +451,19 @@ export const InboxControls: React.FC<InboxControlsProps> = ({
       <WatchedReposPanel
         watchedRepos={watchedRepos}
         hasCustomView={hasCustomView}
+        scope={scope}
         effectiveRepoFilter={effectiveRepoFilter}
         repoLabelBySlug={repoLabelBySlug}
         hideDrafts={hideDrafts}
         sortBy={sortBy}
         groupBy={groupBy}
         onRemoveWatchedRepo={onRemoveWatchedRepo}
+        onResetScope={() => onChangeScope('all')}
         onClearRepoFilter={() => onChangeRepoFilter(null)}
         onClearHideDrafts={() => onChangeHideDrafts(false)}
         onResetSort={() => onChangeSortBy('updated')}
         onResetGroup={() => onChangeGroupBy('repo')}
       />
-
-      {unreviewedFilteredCount > 1 && (
-        <div className="flex items-center justify-between gap-2 pt-0.5">
-          <div className="flex items-center gap-1 text-[11px] text-[var(--rh-muted)]">
-            <span>Top</span>
-            <input
-              type="number"
-              min={1}
-              max={10}
-              value={topN}
-              onChange={(e) => onChangeTopN(Number(e.target.value) || 3)}
-              className="w-10 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-1 py-0.5 text-center font-mono text-[11px]"
-            />
-          </div>
-          <button
-            type="button"
-            disabled={batchRunning}
-            onClick={() => void onBatchReviewTopN(unreviewedTop)}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface-2)] px-2.5 py-1 text-xs font-medium tabular-nums text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-active)] active:translate-y-[0.5px] disabled:opacity-40"
-          >
-            <Play className="h-3 w-3 text-[var(--rh-muted)]" />
-            {batchRunning
-              ? 'Batch Running...'
-              : `AI Review Top ${unreviewedTop.length}`}
-          </button>
-        </div>
-      )}
     </div>
   );
 };

@@ -1,3 +1,5 @@
+import type { DiffFile } from '@review-hub/shared';
+
 export type DiffLineType = 'context' | 'add' | 'del';
 
 export interface ParsedDiffLine {
@@ -236,4 +238,53 @@ export function buildSplitRows(lines: ParsedDiffLine[]): SplitDiffRow[] {
   }
 
   return rows;
+}
+
+/**
+ * Stably sorts diff files so files with active draft comments appear first,
+ * preserving relative order within drafted and non-drafted groups.
+ */
+export function sortDiffFilesByDrafts(
+  files: readonly DiffFile[],
+  draftCountByFile: ReadonlyMap<string, number>,
+): DiffFile[] {
+  const drafted: DiffFile[] = [];
+  const rest: DiffFile[] = [];
+  for (const file of files) {
+    if ((draftCountByFile.get(file.path) ?? 0) > 0) {
+      drafted.push(file);
+    } else {
+      rest.push(file);
+    }
+  }
+  return [...drafted, ...rest];
+}
+
+/**
+ * Computes default collapsed state per file card:
+ * - When any file has drafts: drafted files expanded, others collapsed.
+ * - When there are 0 drafts: expand all if <= 4 files, else expand only the first.
+ */
+export function computeDefaultCollapsedFiles(
+  sortedFiles: readonly DiffFile[],
+  draftCountByFile: ReadonlyMap<string, number>,
+): Record<string, boolean> {
+  const hasAnyDrafts = sortedFiles.some(
+    (f) => (draftCountByFile.get(f.path) ?? 0) > 0,
+  );
+  const result: Record<string, boolean> = {};
+  if (hasAnyDrafts) {
+    for (const file of sortedFiles) {
+      result[file.path] = (draftCountByFile.get(file.path) ?? 0) === 0;
+    }
+  } else if (sortedFiles.length <= 4) {
+    for (const file of sortedFiles) {
+      result[file.path] = false;
+    }
+  } else {
+    sortedFiles.forEach((file, idx) => {
+      result[file.path] = idx > 0;
+    });
+  }
+  return result;
 }
