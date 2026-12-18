@@ -89,6 +89,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   onRunCrossCheck,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [unavailableOpen, setUnavailableOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [pickedHarnesses, setPickedHarnesses] = useState<string[]>([]);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -97,12 +98,17 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
     () => harnesses.filter((h) => h.available),
     [harnesses],
   );
+  const unavailableHarnesses = useMemo(
+    () => harnesses.filter((h) => !h.available),
+    [harnesses],
+  );
   const selectedHarnessAvailable = harnesses.some(
     (h) => h.id === selectedHarnessId && h.available,
   );
 
   useEffect(() => {
     if (!menuOpen) {
+      setUnavailableOpen(false);
       setCompareOpen(false);
       setPickedHarnesses([]);
     }
@@ -282,44 +288,92 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                     <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
                       Engine
                     </div>
-                    <div className="space-y-1">
-                      {harnesses.map((h) => {
-                        const active = h.id === selectedHarnessId;
-                        return (
-                          <button
-                            key={h.id}
-                            type="button"
-                            disabled={!h.available}
-                            onClick={() => onSelectHarnessId(h.id)}
-                            className={`flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left transition ${
-                              !h.available
-                                ? 'cursor-not-allowed border-[var(--rh-border)] opacity-45'
-                                : active
+                    {availableHarnesses.length > 0 ? (
+                      <div className="space-y-1">
+                        {availableHarnesses.map((h) => {
+                          const active = h.id === selectedHarnessId;
+                          return (
+                            <button
+                              key={h.id}
+                              type="button"
+                              onClick={() => onSelectHarnessId(h.id)}
+                              className={`flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left transition ${
+                                active
                                   ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-text)]'
                                   : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
-                            }`}
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <span
-                                className={`h-2 w-2 shrink-0 rounded-full ${
-                                  !h.available
-                                    ? 'bg-[var(--rh-muted)]'
-                                    : active
-                                      ? 'bg-[var(--rh-accent)]'
-                                      : 'bg-emerald-500/80'
-                                }`}
-                              />
-                              <span className="font-mono text-[11px] font-medium">
-                                {h.id}
+                              }`}
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                <span
+                                  className={`h-2 w-2 shrink-0 rounded-full ${
+                                    active ? 'bg-[var(--rh-accent)]' : 'bg-emerald-500/80'
+                                  }`}
+                                />
+                                <span className="font-mono text-[11px] font-medium">
+                                  {h.id}
+                                </span>
                               </span>
-                            </span>
-                            <span className="truncate pl-2 font-mono text-[10px] text-[var(--rh-muted)]">
-                              {h.available ? h.version ?? h.label : h.reason ?? 'unavailable'}
-                            </span>
+                              <span className="truncate pl-2 font-mono text-[10px] text-[var(--rh-muted)]">
+                                {h.version ?? h.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="rounded-md border border-dashed border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-2 text-[11px] text-[var(--rh-muted)]">
+                        No agent CLIs detected. Run <code>review-hub doctor</code>.
+                      </div>
+                    )}
+
+                    {unavailableHarnesses.length > 0 && (() => {
+                      const hasNeedsAuth = unavailableHarnesses.some(
+                        (h) => h.authenticated === false,
+                      );
+                      const count = unavailableHarnesses.length;
+                      const ids = unavailableHarnesses.map((h) => h.id).join(', ');
+                      const summaryText = hasNeedsAuth
+                        ? `${count} ${count === 1 ? 'CLI' : 'CLIs'} unavailable (${ids})`
+                        : `${count} ${count === 1 ? 'CLI' : 'CLIs'} not installed (${ids})`;
+                      return (
+                        <div className="mt-1.5">
+                          <button
+                            type="button"
+                            aria-expanded={unavailableOpen}
+                            onClick={() => setUnavailableOpen((o) => !o)}
+                            title={summaryText}
+                            className="flex w-full items-center justify-between gap-1.5 rounded px-1 py-0.5 text-[10.5px] text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-2)] hover:text-[var(--rh-text-secondary)]"
+                          >
+                            <span className="min-w-0 truncate">{summaryText}</span>
+                            {unavailableOpen ? (
+                              <ChevronDown className="h-3 w-3 shrink-0" />
+                            ) : (
+                              <ChevronRight className="h-3 w-3 shrink-0" />
+                            )}
                           </button>
-                        );
-                      })}
-                    </div>
+                          {unavailableOpen && (
+                            <div className="mt-1 space-y-0.5 rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)]/70 px-2 py-1.5">
+                              {unavailableHarnesses.map((h) => {
+                                const statusLabel =
+                                  h.authenticated === false
+                                    ? 'not signed in'
+                                    : 'not installed';
+                                return (
+                                  <div
+                                    key={h.id}
+                                    title={h.reason ?? statusLabel}
+                                    className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--rh-muted)]"
+                                  >
+                                    <span className="font-mono">{h.id}</span>
+                                    <span className="shrink-0">{statusLabel}</span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <ModelSelector
@@ -373,21 +427,16 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                       </p>
 
                       <div className="space-y-1">
-                        {harnesses.map((h) => {
+                        {availableHarnesses.map((h) => {
                           const checked = pickedHarnesses.includes(h.id);
                           return (
                             <label
                               key={h.id}
-                              className={`flex items-center justify-between rounded-md border px-2.5 py-1 transition ${
-                                h.available
-                                  ? 'cursor-pointer border-[var(--rh-border)] bg-[var(--rh-bg)] hover:border-[var(--rh-border-strong)]'
-                                  : 'cursor-not-allowed border-[var(--rh-border)] opacity-45'
-                              }`}
+                              className="flex cursor-pointer items-center justify-between rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1 transition hover:border-[var(--rh-border-strong)]"
                             >
                               <span className="flex items-center gap-2">
                                 <input
                                   type="checkbox"
-                                  disabled={!h.available}
                                   checked={checked}
                                   onChange={() => togglePicked(h.id)}
                                   className="h-3.5 w-3.5 accent-[var(--rh-accent)]"
@@ -397,7 +446,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                                 </span>
                               </span>
                               <span className="truncate pl-2 text-[10px] text-[var(--rh-muted)]">
-                                {h.available ? h.label : h.reason ?? 'unavailable'}
+                                {h.label}
                               </span>
                             </label>
                           );

@@ -154,7 +154,6 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   const [prRefInput, setPrRefInput] = useState('');
   const [resolvingRef, setResolvingRef] = useState(false);
   const [refError, setRefError] = useState<string | null>(null);
-  const [topN, setTopN] = useState(3);
 
   useEffect(() => {
     setRepoFilter(null);
@@ -240,11 +239,20 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
     groupBy === 'repo' && groups.length > 0 && groups[0]?.key !== '__flat__';
   const showRepoEyebrow = !isRepoGrouped && repoOptions.length > 1;
   const hasCustomView =
-    groupBy !== 'repo' || sortBy !== 'updated' || hideDrafts || effectiveRepoFilter !== null;
+    scope !== 'all' ||
+    groupBy !== 'repo' ||
+    sortBy !== 'updated' ||
+    hideDrafts ||
+    effectiveRepoFilter !== null;
   const hasAnyFilter =
-    Boolean(search.trim()) || filter !== 'All' || hideDrafts || effectiveRepoFilter !== null;
+    scope !== 'all' ||
+    Boolean(search.trim()) ||
+    filter !== 'All' ||
+    hideDrafts ||
+    effectiveRepoFilter !== null;
 
   const resetView = () => {
+    onChangeScope('all');
     setGroupBy('repo');
     setSortBy('updated');
     setHideDrafts(false);
@@ -252,6 +260,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   };
 
   const resetAllFilters = () => {
+    onChangeScope('all');
     setSearch('');
     setFilter('All');
     setHideDrafts(false);
@@ -272,8 +281,8 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
     [filteredSorted],
   );
   const unreviewedTop = useMemo(
-    () => unreviewedFiltered.slice(0, Math.max(1, topN)),
-    [unreviewedFiltered, topN],
+    () => unreviewedFiltered.slice(0, 3),
+    [unreviewedFiltered],
   );
 
   const inputRefKind = classifyRef(prRefInput);
@@ -454,8 +463,6 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
         onRemoveWatchedRepo={onRemoveWatchedRepo}
         unreviewedFilteredCount={unreviewedFiltered.length}
         unreviewedTop={unreviewedTop}
-        topN={topN}
-        onChangeTopN={setTopN}
         batchRunning={batchRunning}
         onBatchReviewTopN={onBatchReviewTopN}
       />
