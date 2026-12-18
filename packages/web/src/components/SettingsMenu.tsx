@@ -72,23 +72,24 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
         onClick={() => setOpen((v) => !v)}
         title="Settings & About"
         aria-label="Settings & About"
-        className={`rounded p-1.5 transition ${
+        aria-expanded={open}
+        className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
           open
-            ? 'bg-[var(--rh-accent)]/15 text-[var(--rh-accent)]'
-            : 'text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)] hover:text-[var(--rh-text)]'
+            ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
+            : 'text-[var(--rh-muted)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
         }`}
       >
         <Settings className="h-4 w-4" />
       </button>
 
       {open && (
-        <div className="absolute right-0 top-full z-50 mt-1.5 w-80 rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface)] p-3 text-xs shadow-xl">
+        <div className="rh-popover-in absolute right-0 top-full z-50 mt-1.5 w-80 rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-3.5 text-xs shadow-[var(--rh-shadow-popover)]">
           {/* 1. Appearance */}
           <div>
-            <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
+            <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
               Appearance
             </div>
-            <div className="grid grid-cols-3 gap-1 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-0.5">
+            <div className="grid grid-cols-3 gap-1 rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] p-0.5">
               {THEME_OPTIONS.map(({ id, label, Icon }) => {
                 const active = themePreference === id;
                 return (
@@ -96,9 +97,9 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
                     key={id}
                     type="button"
                     onClick={() => onChangeThemePreference(id)}
-                    className={`inline-flex items-center justify-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
+                    className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
                       active
-                        ? 'bg-[var(--rh-accent)] text-white'
+                        ? 'bg-[var(--rh-surface)] text-[var(--rh-text)] shadow-xs'
                         : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
                     }`}
                   >
@@ -110,11 +111,11 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
             </div>
           </div>
 
-          <div className="my-2.5 border-t border-[var(--rh-border)]" />
+          <div className="my-3 border-t border-[var(--rh-border)]" />
 
           {/* 2. Environment & Account */}
           <div className="space-y-1.5">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
+            <div className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
               Environment
             </div>
             <div className="flex items-center justify-between">
@@ -134,7 +135,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
                       ? 'bg-emerald-500'
                       : sseState === 'disconnected'
                         ? 'bg-amber-500'
-                        : 'bg-slate-400'
+                        : 'bg-[var(--rh-muted)]'
                   }`}
                 />
                 {sseState === 'connected'
@@ -149,12 +150,12 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
           {/* 3. Detected Engines */}
           {harnesses.length > 0 && (
             <>
-              <div className="my-2.5 border-t border-[var(--rh-border)]" />
+              <div className="my-3 border-t border-[var(--rh-border)]" />
               <div className="space-y-1.5">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
+                <div className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
                   Engines
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   {harnesses.map((h) => (
                     <div
                       key={h.id}
@@ -163,14 +164,14 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
                       <span className="flex min-w-0 items-center gap-1.5">
                         <span
                           className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            h.available ? 'bg-emerald-500' : 'bg-slate-400'
+                            h.available ? 'bg-emerald-500' : 'bg-[var(--rh-muted)]'
                           }`}
                         />
                         <span className="font-mono font-medium text-[var(--rh-text)]">
                           {h.id}
                         </span>
                       </span>
-                      <span className="truncate font-mono text-[10px] text-[var(--rh-muted)]">
+                      <span className="truncate font-mono text-[10px] tabular-nums text-[var(--rh-muted)]">
                         {h.available ? h.version ?? 'available' : 'unavailable'}
                       </span>
                     </div>
@@ -180,10 +181,10 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
             </>
           )}
 
-          <div className="my-2.5 border-t border-[var(--rh-border)]" />
+          <div className="my-3 border-t border-[var(--rh-border)]" />
 
           {/* 4. Shortcuts & About */}
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             {onOpenStats && (
               <button
                 type="button"
@@ -191,7 +192,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
                   setOpen(false);
                   onOpenStats();
                 }}
-                className="flex w-full items-center justify-between rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--rh-text)] hover:border-[var(--rh-accent)]"
+                className="flex w-full items-center justify-between rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--rh-text)] transition hover:border-[var(--rh-border-strong)] hover:bg-[var(--rh-surface-hover)]"
               >
                 <span className="inline-flex items-center gap-1.5">
                   <BarChart3 className="h-3.5 w-3.5 text-[var(--rh-muted)]" />
@@ -208,24 +209,22 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
                 setOpen(false);
                 onOpenShortcuts();
               }}
-              className="flex w-full items-center justify-between rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--rh-text)] hover:border-[var(--rh-accent)]"
+              className="flex w-full items-center justify-between rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--rh-text)] transition hover:border-[var(--rh-border-strong)] hover:bg-[var(--rh-surface-hover)]"
             >
               <span className="inline-flex items-center gap-1.5">
                 <Keyboard className="h-3.5 w-3.5 text-[var(--rh-muted)]" />
                 Keyboard Shortcuts
               </span>
-              <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
-                ?
-              </kbd>
+              <kbd className="rh-kbd">?</kbd>
             </button>
 
-            <div className="flex items-center justify-between text-[11px] text-[var(--rh-muted)]">
-              <span className="font-mono">Review Hub v{version}</span>
+            <div className="flex items-center justify-between pt-1 text-[11px] text-[var(--rh-muted)]">
+              <span className="font-mono tabular-nums">Review Hub v{version}</span>
               <a
                 href="https://github.com/DeanChensj/review-hub"
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 hover:text-[var(--rh-accent)]"
+                className="inline-flex items-center gap-1 transition hover:text-[var(--rh-accent)]"
               >
                 <span>GitHub</span>
                 <ExternalLink className="h-3 w-3" />

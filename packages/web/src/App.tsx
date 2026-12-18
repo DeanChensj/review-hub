@@ -8,6 +8,7 @@ import type {
 } from '@review-hub/shared';
 import {
   ExternalLink,
+  GitPullRequest,
   Maximize2,
   Minimize2,
   PanelLeftOpen,
@@ -499,6 +500,30 @@ export function App() {
     return liveActivity;
   }, [activeSession, isReviewRunning, runningSessionId, liveActivity]);
 
+  const handleRunReview = useCallback(async () => {
+    if (!selectedRef) return;
+    setIsReviewRunning(true);
+    setCrossCheckResult(null);
+    setStreamingText('');
+    setLiveActivity([]);
+    try {
+      const started = await triggerPrReview(
+        selectedRef.owner,
+        selectedRef.repo,
+        selectedRef.number,
+        {
+          harnessId: selectedHarnessId,
+          model: modelInput.trim() || undefined,
+        },
+      );
+      setRunningJobId(started.jobId);
+    } catch (err) {
+      setIsReviewRunning(false);
+      setRunningJobId(null);
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  }, [selectedRef, selectedHarnessId, modelInput, showToast]);
+
   const handleVerifyFixes = useCallback(async () => {
     if (!selectedRef) return;
     setIsReviewRunning(true);
@@ -657,47 +682,71 @@ export function App() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--rh-bg)] text-[var(--rh-text)]">
-      {/* Slim Global Bar: Logo + PR Title + Focus/Theme (+ alert only on disconnect) */}
-      <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3">
-        <div className="flex items-center gap-2">
+      {/* Slim Global Bar: Brand + PR Breadcrumb + Utility Controls */}
+      <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3">
+        <div className="flex shrink-0 items-center gap-2">
           {!sidebarOpen && !focusDiff && (
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
               title="Show Review Inbox"
-              className="rounded p-1 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)] hover:text-[var(--rh-text)]"
+              aria-label="Show Review Inbox"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
             >
               <PanelLeftOpen className="h-4 w-4" />
             </button>
           )}
-          <span className="text-sm font-bold tracking-tight">Review Hub</span>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-[var(--rh-surface-2)] text-[var(--rh-text)] ring-1 ring-inset ring-[var(--rh-border-strong)]">
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                className="h-3.5 w-3.5"
+                aria-hidden="true"
+              >
+                <path
+                  d="M4.5 3.25v9.5M4.5 5.25h4.25a2.25 2.25 0 0 1 0 4.5H4.5M9 9.75l2.75 3"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </span>
+            <span className="text-[13px] font-semibold tracking-[-0.02em] text-[var(--rh-text)]">
+              Review Hub
+            </span>
+          </div>
         </div>
 
         {bundle && (
           <div className="hidden min-w-0 items-center gap-2 md:flex">
-            <span className="truncate font-mono text-xs text-[var(--rh-muted)]">
-              {bundle.pr.owner}/{bundle.pr.repo}#{bundle.pr.number}
+            <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--rh-muted)]">
+              {bundle.pr.owner}/{bundle.pr.repo}
+              <span className="text-[var(--rh-text-secondary)]">#{bundle.pr.number}</span>
             </span>
-            <span className="max-w-lg truncate text-xs font-medium">
+            <span className="text-[var(--rh-border-strong)]">/</span>
+            <span className="max-w-lg truncate text-[12px] font-medium tracking-[-0.01em] text-[var(--rh-text)]">
               {bundle.pr.title}
             </span>
             <a
               href={bundle.pr.url}
               target="_blank"
               rel="noreferrer"
-              className="text-[var(--rh-muted)] hover:text-[var(--rh-accent)]"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
               title="Open on GitHub"
+              aria-label="Open PR on GitHub"
             >
               <ExternalLink className="h-3.5 w-3.5" />
             </a>
           </div>
         )}
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           {sseState === 'disconnected' && (
             <span
               title="Live event stream reconnecting"
-              className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+              className="mr-1 inline-flex items-center gap-1 rounded-md bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
             >
               <WifiOff className="h-3 w-3" />
               Reconnecting
@@ -717,8 +766,11 @@ export function App() {
               })
             }
             title="Toggle Diff Focus Mode (d)"
-            className={`rounded p-1.5 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)] ${
-              focusDiff ? 'text-[var(--rh-accent)]' : ''
+            aria-label="Toggle Diff Focus Mode"
+            className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+              focusDiff
+                ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
+                : 'text-[var(--rh-muted)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
             }`}
           >
             {focusDiff ? (
@@ -791,29 +843,7 @@ export function App() {
               onVerifyFixes={handleVerifyFixes}
               chatDrawerOpen={chatDrawerOpen}
               onToggleChatDrawer={() => setChatDrawerOpen((o) => !o)}
-              onRunReview={async () => {
-                if (!selectedRef) return;
-                setIsReviewRunning(true);
-                setCrossCheckResult(null);
-                setStreamingText('');
-                setLiveActivity([]);
-                try {
-                  const started = await triggerPrReview(
-                    selectedRef.owner,
-                    selectedRef.repo,
-                    selectedRef.number,
-                    {
-                      harnessId: selectedHarnessId,
-                      model: modelInput.trim() || undefined,
-                    },
-                  );
-                  setRunningJobId(started.jobId);
-                } catch (err) {
-                  setIsReviewRunning(false);
-                  setRunningJobId(null);
-                  showToast(err instanceof Error ? err.message : String(err));
-                }
-              }}
+              onRunReview={handleRunReview}
               onCancelReview={async () => {
                 try {
                   if (runningJobId) {
@@ -869,6 +899,7 @@ export function App() {
                   crossCheckRunning={crossCheckRunning}
                   showEngineBadges={showEngineBadges}
                   deltaInfo={bundle.deltaInfo ?? null}
+                  onRunReview={handleRunReview}
                   onVerifyFixes={handleVerifyFixes}
                   streamingText={streamingText}
                   traceItems={combinedTraceItems}
@@ -939,10 +970,36 @@ export function App() {
             />
           </div>
         ) : (
-          <div className="flex flex-1 items-center justify-center text-xs text-[var(--rh-muted)]">
-            {bundleLoading
-              ? 'Loading pull request diff & threads...'
-              : 'Select a PR from the Review Inbox or open a PR URL on the left.'}
+          <div className="flex flex-1 items-center justify-center p-6">
+            {bundleLoading ? (
+              <div className="flex items-center gap-2.5 text-xs text-[var(--rh-muted)]">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--rh-accent)]" />
+                <span>Loading pull request diff &amp; threads...</span>
+              </div>
+            ) : (
+              <div className="max-w-sm rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] p-6 text-center">
+                <div className="mx-auto mb-3 inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--rh-surface-2)] text-[var(--rh-muted)]">
+                  <GitPullRequest className="h-4 w-4" />
+                </div>
+                <div className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
+                  Select a pull request to review
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-[var(--rh-muted)]">
+                  Choose a PR from the Review Inbox or paste a GitHub PR URL to analyze locally in a read-only worktree.
+                </p>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-3 text-[11px] text-[var(--rh-muted)]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <kbd className="rh-kbd">j</kbd>
+                    <kbd className="rh-kbd">k</kbd>
+                    <span>navigate</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <kbd className="rh-kbd">?</kbd>
+                    <span>shortcuts</span>
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </main>
@@ -992,42 +1049,53 @@ export function App() {
 
       {showShortcuts && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
           onClick={() => setShowShortcuts(false)}
         >
           <div
-            className="w-80 rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface)] p-4 text-xs shadow-xl"
+            className="rh-popover-in w-80 rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-4 text-xs shadow-[var(--rh-shadow-modal)]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-2 font-semibold">Keyboard Shortcuts</div>
-            <ul className="space-y-1.5 text-[var(--rh-muted)]">
-              <li className="flex justify-between">
+            <div className="mb-3 flex items-center justify-between border-b border-[var(--rh-border)] pb-2">
+              <span className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
+                Keyboard Shortcuts
+              </span>
+              <kbd className="rh-kbd">?</kbd>
+            </div>
+            <ul className="space-y-2 text-[var(--rh-muted)]">
+              <li className="flex items-center justify-between">
                 <span>Next / Prev PR</span>
-                <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">j / k</kbd>
+                <span className="flex items-center gap-1">
+                  <kbd className="rh-kbd">j</kbd>
+                  <kbd className="rh-kbd">k</kbd>
+                </span>
               </li>
-              <li className="flex justify-between">
+              <li className="flex items-center justify-between">
                 <span>Switch Tabs (Report / Files)</span>
-                <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">1 / 2</kbd>
+                <span className="flex items-center gap-1">
+                  <kbd className="rh-kbd">1</kbd>
+                  <kbd className="rh-kbd">2</kbd>
+                </span>
               </li>
-              <li className="flex justify-between">
+              <li className="flex items-center justify-between">
                 <span>Toggle Ask AI Drawer</span>
-                <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">c</kbd>
+                <kbd className="rh-kbd">c</kbd>
               </li>
-              <li className="flex justify-between">
+              <li className="flex items-center justify-between">
                 <span>Star Deep Dive</span>
-                <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">s</kbd>
+                <kbd className="rh-kbd">s</kbd>
               </li>
-              <li className="flex justify-between">
+              <li className="flex items-center justify-between">
                 <span>Focus Diff</span>
-                <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">d</kbd>
+                <kbd className="rh-kbd">d</kbd>
               </li>
-              <li className="flex justify-between">
+              <li className="flex items-center justify-between">
                 <span>Save edit / Send chat</span>
-                <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">Cmd/Ctrl+Enter</kbd>
+                <kbd className="rh-kbd">⌘ / Ctrl + ↵</kbd>
               </li>
-              <li className="flex justify-between">
+              <li className="flex items-center justify-between">
                 <span>Close modal / drawer</span>
-                <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">Esc</kbd>
+                <kbd className="rh-kbd">Esc</kbd>
               </li>
             </ul>
           </div>
@@ -1035,7 +1103,7 @@ export function App() {
       )}
 
       {toast && (
-        <div className="fixed bottom-16 right-4 z-50 max-w-sm rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] px-3 py-2 text-xs shadow-lg">
+        <div className="rh-popover-in fixed bottom-16 right-4 z-50 max-w-sm rounded-lg border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] px-3.5 py-2 text-xs text-[var(--rh-text)] shadow-[var(--rh-shadow-popover)]">
           {toast}
         </div>
       )}

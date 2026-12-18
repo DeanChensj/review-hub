@@ -52,18 +52,18 @@ export const PrecisionStatsPanel: React.FC<PrecisionStatsPanelProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] shadow-2xl"
+        className="rh-popover-in w-full max-w-2xl rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] shadow-[var(--rh-shadow-modal)]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-[var(--rh-border)] px-5 py-3.5">
           <div className="flex items-center gap-2.5">
             <BarChart3 className="h-4 w-4 text-[var(--rh-accent)]" />
             <div>
-              <h2 className="text-sm font-semibold">
+              <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
                 Local Harness Precision Telemetry
               </h2>
               <p className="text-[11px] text-[var(--rh-muted)]">
@@ -73,17 +73,18 @@ export const PrecisionStatsPanel: React.FC<PrecisionStatsPanelProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-              <ShieldCheck className="h-3 w-3" />
-              100% Local Only · Zero External Telemetry
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+              <ShieldCheck className="h-3 w-3 shrink-0" />
+              100% Local Only
             </span>
             <button
               type="button"
               onClick={() => void load()}
               disabled={loading}
               title="Refresh stats"
-              className="rounded p-1 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)] disabled:opacity-50"
+              aria-label="Refresh stats"
+              className="rounded-md p-1 text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-50"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
@@ -93,14 +94,15 @@ export const PrecisionStatsPanel: React.FC<PrecisionStatsPanelProps> = ({
               type="button"
               onClick={onClose}
               title="Close (Esc)"
-              className="rounded p-1 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)]"
+              aria-label="Close precision stats"
+              className="rounded-md p-1 text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        <div className="max-h-[75vh] overflow-y-auto p-5 space-y-4">
+        <div className="max-h-[75vh] space-y-4 overflow-y-auto p-5">
           {error && (
             <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
               {error}
@@ -114,7 +116,7 @@ export const PrecisionStatsPanel: React.FC<PrecisionStatsPanelProps> = ({
               </p>
             </div>
           ) : !error && stats.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-[var(--rh-border)] bg-[var(--rh-bg)] px-4 py-8 text-center">
+            <div className="rounded-lg border border-dashed border-[var(--rh-border-strong)] bg-[var(--rh-bg)] px-4 py-8 text-center">
               <p className="text-xs font-medium text-[var(--rh-text)]">
                 No precision telemetry recorded yet
               </p>
@@ -128,42 +130,42 @@ export const PrecisionStatsPanel: React.FC<PrecisionStatsPanelProps> = ({
               {/* Overall Summary Tiles */}
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
                 <div className="rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] p-3">
-                  <div className="text-[10px] uppercase tracking-wide text-[var(--rh-muted)]">
+                  <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-[var(--rh-muted)]">
                     Total Drafts
                   </div>
-                  <div className="mt-1 font-mono text-lg font-semibold">
+                  <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[var(--rh-text)]">
                     {totals.totalDrafts}
                   </div>
                 </div>
                 <div className="rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] p-3">
-                  <div className="text-[10px] uppercase tracking-wide text-[var(--rh-muted)]">
+                  <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-[var(--rh-muted)]">
                     Acceptance
                   </div>
-                  <div className="mt-1 font-mono text-lg font-semibold text-emerald-600 dark:text-emerald-400">
+                  <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
                     {overallAcceptance}%
                   </div>
                 </div>
                 <div className="rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] p-3">
-                  <div className="text-[10px] uppercase tracking-wide text-[var(--rh-muted)]">
+                  <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-[var(--rh-muted)]">
                     Kept Verbatim
                   </div>
-                  <div className="mt-1 font-mono text-lg font-semibold text-emerald-600 dark:text-emerald-400">
+                  <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
                     {totals.keptVerbatim}
                   </div>
                 </div>
                 <div className="rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] p-3">
-                  <div className="text-[10px] uppercase tracking-wide text-[var(--rh-muted)]">
+                  <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-[var(--rh-muted)]">
                     Edited
                   </div>
-                  <div className="mt-1 font-mono text-lg font-semibold text-amber-600 dark:text-amber-400">
+                  <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-amber-600 dark:text-amber-400">
                     {totals.edited}
                   </div>
                 </div>
                 <div className="rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] p-3">
-                  <div className="text-[10px] uppercase tracking-wide text-[var(--rh-muted)]">
+                  <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-[var(--rh-muted)]">
                     Dropped
                   </div>
-                  <div className="mt-1 font-mono text-lg font-semibold text-rose-600 dark:text-rose-400">
+                  <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-rose-600 dark:text-rose-400">
                     {totals.dropped}
                   </div>
                 </div>
@@ -172,7 +174,7 @@ export const PrecisionStatsPanel: React.FC<PrecisionStatsPanelProps> = ({
               {/* Per-Harness Breakdown */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between text-[11px] text-[var(--rh-muted)]">
-                  <span className="font-medium uppercase tracking-wide">
+                  <span className="text-[10px] font-semibold uppercase tracking-[0.06em]">
                     Per-Harness Breakdown
                   </span>
                   <div className="flex items-center gap-3">
@@ -201,18 +203,18 @@ export const PrecisionStatsPanel: React.FC<PrecisionStatsPanelProps> = ({
                   return (
                     <div
                       key={row.harnessId}
-                      className="rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] p-3 space-y-2"
+                      className="space-y-2 rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] p-3"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs font-semibold">
+                          <span className="font-mono text-xs font-semibold text-[var(--rh-text)]">
                             {row.harnessId}
                           </span>
-                          <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
+                          <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--rh-muted)]">
                             {row.totalDrafts} drafts
                           </span>
                         </div>
-                        <div className="flex items-center gap-3 font-mono text-[11px]">
+                        <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums">
                           <span className="text-emerald-600 dark:text-emerald-400">
                             {row.keptVerbatim} kept
                           </span>
@@ -222,13 +224,13 @@ export const PrecisionStatsPanel: React.FC<PrecisionStatsPanelProps> = ({
                           <span className="text-rose-600 dark:text-rose-400">
                             {row.dropped} dropped
                           </span>
-                          <span className="rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] px-1.5 py-0.5 font-semibold">
+                          <span className="rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] px-1.5 py-0.5 font-semibold text-[var(--rh-text)]">
                             {accPct}% kept
                           </span>
                         </div>
                       </div>
 
-                      <div className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--rh-surface-2)]">
+                      <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--rh-surface-2)]">
                         {verbatimPct > 0 && (
                           <div
                             className="bg-emerald-500 transition-all"

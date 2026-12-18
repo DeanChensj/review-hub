@@ -1,5 +1,6 @@
 import type { InboxScope } from '@review-hub/shared';
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -69,16 +70,28 @@ function classifyRef(input: string): 'pr' | 'repo' | null {
   return null;
 }
 
-function verdictBadgeClass(verdict: string | null | undefined): string {
+function verdictBadgeStyle(verdict: string | null | undefined): {
+  pillClass: string;
+  dotClass: string;
+} | null {
   switch (verdict) {
     case 'LGTM':
-      return 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30';
+      return {
+        pillClass: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400',
+        dotClass: 'bg-emerald-500',
+      };
     case 'LGTM with Nits':
-      return 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30';
+      return {
+        pillClass: 'bg-amber-500/12 text-amber-700 dark:text-amber-400',
+        dotClass: 'bg-amber-500',
+      };
     case 'Needs Work':
-      return 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30';
+      return {
+        pillClass: 'bg-rose-500/12 text-rose-700 dark:text-rose-400',
+        dotClass: 'bg-rose-500',
+      };
     default:
-      return 'bg-slate-500/10 text-[var(--rh-muted)] border-[var(--rh-border)]';
+      return null;
   }
 }
 
@@ -209,8 +222,8 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
     () => new Set(readStoredStringArray('rh-inbox-collapsed-groups')),
   );
-  const [viewMenuOpen, setViewMenuOpen] = useState(false);
-  const viewMenuRef = useRef<HTMLDivElement | null>(null);
+  const [openDropdown, setOpenDropdown] = useState<'scope' | 'status' | 'view' | null>(null);
+  const dropdownBarRef = useRef<HTMLDivElement | null>(null);
 
   const [openBoxVisible, setOpenBoxVisible] = useState(false);
   const [prRefInput, setPrRefInput] = useState('');
@@ -242,19 +255,19 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   }, [collapsedGroups]);
 
   useEffect(() => {
-    if (!viewMenuOpen) return;
+    if (!openDropdown) return;
     const onPointerDown = (e: PointerEvent) => {
       if (
-        viewMenuRef.current &&
+        dropdownBarRef.current &&
         e.target instanceof Node &&
-        !viewMenuRef.current.contains(e.target)
+        !dropdownBarRef.current.contains(e.target)
       ) {
-        setViewMenuOpen(false);
+        setOpenDropdown(null);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setViewMenuOpen(false);
+        setOpenDropdown(null);
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
@@ -263,7 +276,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [viewMenuOpen]);
+  }, [openDropdown]);
 
   const repoOptions = useMemo(() => listRepoOptions(prs), [prs]);
   const repoLabelBySlug = useMemo(
@@ -427,19 +440,27 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
     }
   };
 
+  const activeScopeLabel =
+    SCOPE_OPTIONS.find((opt) => opt.value === scope)?.label ?? 'Scope: All';
+
+  const activeFilterLabel =
+    filter === 'Starred'
+      ? `★ Deep Dive (${filterCounts[filter]})`
+      : `${filter} (${filterCounts[filter]})`;
+
   return (
-    <aside className="flex h-full w-72 shrink-0 flex-col border-r border-[var(--rh-border)] bg-[var(--rh-surface)]">
+    <aside className="flex h-full w-[292px] shrink-0 flex-col border-r border-[var(--rh-border)] bg-[var(--rh-surface)]">
       {/* Header with + Open PR toggle, Refresh, Collapse */}
-      <div className="flex items-center justify-between border-b border-[var(--rh-border)] px-3 py-2">
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--rh-border)] px-3">
         <div className="flex items-center gap-2">
-          <span className="text-xs font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
+          <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
             Review Inbox
           </span>
-          <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--rh-muted)]">
+          <span className="rounded-md bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[var(--rh-muted)]">
             {prs.length}
           </span>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={() => {
@@ -447,10 +468,11 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
               setOpenBoxVisible((v) => !v);
             }}
             title="Open PR or watch repository"
-            className={`rounded p-1 transition ${
+            aria-label="Open PR or watch repository"
+            className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
               openBoxVisible
-                ? 'bg-[var(--rh-accent)]/15 text-[var(--rh-accent)]'
-                : 'text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)] hover:text-[var(--rh-text)]'
+                ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
+                : 'text-[var(--rh-muted)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
             }`}
           >
             <Plus className="h-3.5 w-3.5" />
@@ -460,7 +482,8 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
             onClick={onRefresh}
             disabled={loading}
             title="Refresh Review Inbox"
-            className="rounded p-1 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)] hover:text-[var(--rh-text)] disabled:opacity-50"
+            aria-label="Refresh Review Inbox"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -469,7 +492,8 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
               type="button"
               onClick={onCollapse}
               title="Collapse PR Queue"
-              className="rounded p-1 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)] hover:text-[var(--rh-text)]"
+              aria-label="Collapse PR Queue"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
             >
               <PanelLeftClose className="h-3.5 w-3.5" />
             </button>
@@ -484,7 +508,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
             e.preventDefault();
             void submitRef(prRefInput);
           }}
-          className="border-b border-[var(--rh-border)] bg-[var(--rh-surface-2)]/40 p-2"
+          className="border-b border-[var(--rh-border)] bg-[var(--rh-surface-2)]/60 p-2"
         >
           <div className="flex gap-1">
             <input
@@ -500,12 +524,12 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                 }
               }}
               placeholder="owner/repo#123, owner/repo, or URL..."
-              className="min-w-0 flex-1 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-xs outline-none focus:border-[var(--rh-accent)]"
+              className="min-w-0 flex-1 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-2 py-1 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)]"
             />
             <button
               type="submit"
               disabled={resolvingRef || !prRefInput.trim()}
-              className="rounded bg-[var(--rh-accent)] px-2 py-1 text-xs font-medium text-white disabled:opacity-40"
+              className="rounded-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] disabled:opacity-40"
             >
               {inputRefKind === 'repo' ? 'Watch' : 'Open'}
             </button>
@@ -515,7 +539,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                 setOpenBoxVisible(false);
                 setRefError(null);
               }}
-              className="rounded p-1 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)]"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
               title="Close"
             >
               <X className="h-3.5 w-3.5" />
@@ -527,11 +551,11 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
         </form>
       )}
 
-      {/* Unified Search + Compact Filter Dropdown + Conditional Batch */}
-      <div className="space-y-1.5 border-b border-[var(--rh-border)] p-2">
+      {/* Unified Search + Custom Hairline Dropdowns + Conditional Batch */}
+      <div className="space-y-2 border-b border-[var(--rh-border)] p-2.5">
         <div className="flex items-center gap-1">
           <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute left-2 top-1.5 h-3.5 w-3.5 text-[var(--rh-muted)]" />
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--rh-muted)]" />
             <input
               type="text"
               value={search}
@@ -552,8 +576,20 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                 }
               }}
               placeholder="Filter, PR URL, or owner/repo..."
-              className="w-full rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] py-1 pl-7 pr-2 text-xs outline-none focus:border-[var(--rh-accent)]"
+              className={`w-full rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] py-1 pl-8 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] transition focus:border-[var(--rh-accent)] focus:bg-[var(--rh-surface)] ${
+                search ? 'pr-7' : 'pr-2.5'
+              }`}
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                aria-label="Clear search"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
           </div>
           {(searchRefKind === 'pr' ||
             (searchRefKind === 'repo' && !searchAlreadyWatched)) && (
@@ -561,7 +597,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
               type="button"
               disabled={resolvingRef}
               onClick={() => void submitRef(search, true)}
-              className="shrink-0 rounded bg-[var(--rh-accent)] px-2 py-1 text-xs font-medium text-white disabled:opacity-40"
+              className="shrink-0 rounded-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] disabled:opacity-40"
             >
               {searchRefKind === 'repo' ? 'Watch' : 'Open'}
             </button>
@@ -571,43 +607,132 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
           <p className="truncate text-[11px] text-rose-500">{refError}</p>
         )}
 
-        <div ref={viewMenuRef} className="relative flex items-center gap-1.5">
-          <select
-            value={scope}
-            onChange={(e) => onChangeScope(e.target.value as InboxScope)}
-            aria-label="Inbox repository scope"
-            className="min-w-0 flex-1 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-[11px] text-[var(--rh-text)] outline-none focus:border-[var(--rh-accent)]"
-          >
-            {SCOPE_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-          <select
-            value={filter}
-            onChange={(e) => setFilter(e.target.value as InboxFilter)}
-            aria-label="Filter PRs by review status"
-            className="min-w-0 flex-1 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-[11px] text-[var(--rh-text)] outline-none focus:border-[var(--rh-accent)]"
-          >
-            {availableFilters.map((f) => (
-              <option key={f} value={f}>
-                {f === 'Starred'
-                  ? `★ Deep Dive (${filterCounts[f]})`
-                  : `${f} (${filterCounts[f]})`}
-              </option>
-            ))}
-          </select>
+        <div ref={dropdownBarRef} className="relative flex items-center gap-1.5">
+          {/* Custom Scope Dropdown */}
+          <div className="relative min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() =>
+                setOpenDropdown((cur) => (cur === 'scope' ? null : 'scope'))
+              }
+              aria-label="Inbox repository scope"
+              aria-haspopup="listbox"
+              aria-expanded={openDropdown === 'scope'}
+              className={`flex w-full items-center justify-between gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                openDropdown === 'scope'
+                  ? 'border-[var(--rh-accent-border)] bg-[var(--rh-surface)] text-[var(--rh-text)]'
+                  : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
+              }`}
+            >
+              <span className="truncate">{activeScopeLabel}</span>
+              <ChevronDown className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
+            </button>
+
+            {openDropdown === 'scope' && (
+              <div
+                role="listbox"
+                aria-label="Inbox repository scope"
+                className="rh-popover-in absolute left-0 top-full z-30 mt-1 w-40 rounded-lg border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-1 text-xs shadow-[var(--rh-shadow-popover)]"
+              >
+                {SCOPE_OPTIONS.map((opt) => {
+                  const active = scope === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onClick={() => {
+                        onChangeScope(opt.value);
+                        setOpenDropdown(null);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-[11px] transition ${
+                        active
+                          ? 'bg-[var(--rh-accent-soft)] font-medium text-[var(--rh-accent)]'
+                          : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {active && <Check className="h-3 w-3 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Custom Status Filter Dropdown */}
+          <div className="relative min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() =>
+                setOpenDropdown((cur) => (cur === 'status' ? null : 'status'))
+              }
+              aria-label="Filter PRs by review status"
+              aria-haspopup="listbox"
+              aria-expanded={openDropdown === 'status'}
+              className={`flex w-full items-center justify-between gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                openDropdown === 'status'
+                  ? 'border-[var(--rh-accent-border)] bg-[var(--rh-surface)] text-[var(--rh-text)]'
+                  : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
+              }`}
+            >
+              <span className="truncate tabular-nums">{activeFilterLabel}</span>
+              <ChevronDown className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
+            </button>
+
+            {openDropdown === 'status' && (
+              <div
+                role="listbox"
+                aria-label="Filter PRs by review status"
+                className="rh-popover-in absolute right-0 top-full z-30 mt-1 w-48 rounded-lg border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-1 text-xs shadow-[var(--rh-shadow-popover)]"
+              >
+                {availableFilters.map((f) => {
+                  const active = filter === f;
+                  return (
+                    <button
+                      key={f}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onClick={() => {
+                        setFilter(f);
+                        setOpenDropdown(null);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] transition ${
+                        active
+                          ? 'bg-[var(--rh-accent-soft)] font-medium text-[var(--rh-accent)]'
+                          : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
+                      }`}
+                    >
+                      <span className="truncate">
+                        {f === 'Starred' ? '★ Deep Dive' : f}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 font-mono text-[10px] tabular-nums text-[var(--rh-muted)]">
+                        <span>{filterCounts[f]}</span>
+                        {active && (
+                          <Check className="h-3 w-3 shrink-0 text-[var(--rh-accent)]" />
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
-            onClick={() => setViewMenuOpen((o) => !o)}
+            onClick={() =>
+              setOpenDropdown((cur) => (cur === 'view' ? null : 'view'))
+            }
             aria-label="Sort, filter, and group options"
-            aria-expanded={viewMenuOpen}
+            aria-expanded={openDropdown === 'view'}
             title="Sort, filter, and group options"
-            className={`relative shrink-0 rounded border p-1 transition ${
-              viewMenuOpen || hasCustomView
-                ? 'border-[var(--rh-accent)]/50 bg-[var(--rh-accent)]/10 text-[var(--rh-accent)]'
-                : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
+            className={`relative inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-md border transition ${
+              openDropdown === 'view' || hasCustomView
+                ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
+                : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-muted)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
             }`}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -619,23 +744,23 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
             )}
           </button>
 
-          {viewMenuOpen && (
-            <div className="absolute right-0 top-full z-30 mt-1 w-60 rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface)] p-2.5 text-xs shadow-lg">
-              <div className="space-y-2.5">
+          {openDropdown === 'view' && (
+            <div className="rh-popover-in absolute right-0 top-full z-30 mt-1.5 w-60 rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-3 text-xs shadow-[var(--rh-shadow-popover)]">
+              <div className="space-y-3">
                 <div>
-                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
+                  <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
                     Group by
                   </div>
-                  <div className="grid grid-cols-3 gap-1">
+                  <div className="grid grid-cols-3 gap-1 rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] p-0.5">
                     {GROUP_OPTIONS.map((opt) => (
                       <button
                         key={opt.value}
                         type="button"
                         onClick={() => setGroupBy(opt.value)}
-                        className={`rounded border px-2 py-1 text-[11px] font-medium transition ${
+                        className={`rounded px-2 py-1 text-[11px] font-medium transition ${
                           groupBy === opt.value
-                            ? 'border-[var(--rh-accent)] bg-[var(--rh-accent)]/15 text-[var(--rh-accent)]'
-                            : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
+                            ? 'bg-[var(--rh-surface)] text-[var(--rh-text)] shadow-xs'
+                            : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
                         }`}
                       >
                         {opt.label}
@@ -645,7 +770,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                 </div>
 
                 <div>
-                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
+                  <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
                     Sort by
                   </div>
                   <div className="grid grid-cols-2 gap-1">
@@ -654,9 +779,9 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                         key={opt.value}
                         type="button"
                         onClick={() => setSortBy(opt.value)}
-                        className={`rounded border px-2 py-1 text-[11px] font-medium transition ${
+                        className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
                           sortBy === opt.value
-                            ? 'border-[var(--rh-accent)] bg-[var(--rh-accent)]/15 text-[var(--rh-accent)]'
+                            ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
                             : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
                         }`}
                       >
@@ -668,31 +793,58 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
 
                 {repoOptions.length > 1 && (
                   <div>
-                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
+                    <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
                       Repository
                     </div>
-                    <select
-                      value={effectiveRepoFilter ?? ''}
-                      onChange={(e) =>
-                        setRepoFilter(e.target.value ? e.target.value : null)
-                      }
-                      aria-label="Filter by repository"
-                      className="w-full rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-[11px] text-[var(--rh-text)] outline-none focus:border-[var(--rh-accent)]"
-                    >
-                      <option value="">All repos ({prs.length})</option>
-                      {repoOptions.map((opt) => (
-                        <option key={opt.slug} value={opt.slug}>
-                          {opt.label} ({opt.count})
-                        </option>
-                      ))}
-                    </select>
+                    <div className="max-h-32 space-y-0.5 overflow-y-auto rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] p-1">
+                      <button
+                        type="button"
+                        onClick={() => setRepoFilter(null)}
+                        className={`flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] transition ${
+                          effectiveRepoFilter === null
+                            ? 'bg-[var(--rh-accent-soft)] font-medium text-[var(--rh-accent)]'
+                            : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)]'
+                        }`}
+                      >
+                        <span>All repos</span>
+                        <span className="font-mono text-[10px] tabular-nums text-[var(--rh-muted)]">
+                          {prs.length}
+                        </span>
+                      </button>
+                      {repoOptions.map((opt) => {
+                        const active =
+                          effectiveRepoFilter?.toLowerCase() ===
+                          opt.slug.toLowerCase();
+                        return (
+                          <button
+                            key={opt.slug}
+                            type="button"
+                            onClick={() => setRepoFilter(opt.slug)}
+                            className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-[11px] transition ${
+                              active
+                                ? 'bg-[var(--rh-accent-soft)] font-medium text-[var(--rh-accent)]'
+                                : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)]'
+                            }`}
+                          >
+                            <span className="truncate">{opt.label}</span>
+                            <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--rh-muted)]">
+                              {opt.count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
-                <label className="flex cursor-pointer items-center justify-between gap-2 pt-0.5 text-[11px] text-[var(--rh-text)]">
+                <label className="flex cursor-pointer items-center justify-between gap-2 pt-0.5 text-[11px] text-[var(--rh-text-secondary)]">
                   <span>
                     Hide draft PRs
-                    {draftCount > 0 ? ` (${draftCount})` : ''}
+                    {draftCount > 0 ? (
+                      <span className="ml-1 font-mono tabular-nums text-[var(--rh-muted)]">
+                        ({draftCount})
+                      </span>
+                    ) : null}
                   </span>
                   <input
                     type="checkbox"
@@ -706,7 +858,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                   <button
                     type="button"
                     onClick={resetView}
-                    className="w-full rounded border border-[var(--rh-border)] py-1 text-[11px] text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)] hover:text-[var(--rh-text)]"
+                    className="w-full rounded-md border border-[var(--rh-border)] py-1 text-[11px] font-medium text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
                   >
                     Reset view
                   </button>
@@ -812,9 +964,9 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
               type="button"
               disabled={batchRunning}
               onClick={() => void onBatchReviewTopN(unreviewedTop)}
-              className="inline-flex flex-1 items-center justify-center gap-1 rounded bg-[var(--rh-accent)] px-2 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40"
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface-2)] px-2.5 py-1 text-xs font-medium tabular-nums text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-active)] active:translate-y-[0.5px] disabled:opacity-40"
             >
-              <Play className="h-3 w-3" />
+              <Play className="h-3 w-3 text-[var(--rh-muted)]" />
               {batchRunning
                 ? 'Batch Running...'
                 : `AI Review Top ${unreviewedTop.length}`}
@@ -826,13 +978,13 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
       {/* Grouped / Denoised PR List */}
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--rh-border)]">
         {filteredSorted.length === 0 ? (
-          <div className="space-y-2 p-4 text-center text-xs text-[var(--rh-muted)]">
-            <p>{loading ? 'Loading PR inbox...' : 'No matching PRs.'}</p>
+          <div className="space-y-2 p-5 text-center text-xs text-[var(--rh-muted)]">
+            <p>{loading ? 'Loading PR inbox...' : 'No matching pull requests.'}</p>
             {!loading && hasAnyFilter && (
               <button
                 type="button"
                 onClick={resetAllFilters}
-                className="rounded border border-[var(--rh-border)] px-2 py-1 text-[11px] text-[var(--rh-text)] hover:bg-[var(--rh-surface-2)]"
+                className="rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-hover)]"
               >
                 Reset filters
               </button>
@@ -846,6 +998,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
             const cards = group.prs.map((pr) => {
               const selected = pr.id === selectedPrId;
               const verdict = pr.localState?.latestVerdict ?? null;
+              const verdictStyle = verdictBadgeStyle(verdict);
               const starred = pr.localState?.starred ?? false;
               const repoShortLabel =
                 repoLabelBySlug.get(`${pr.owner}/${pr.repo}`.toLowerCase()) ??
@@ -863,10 +1016,10 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                       onSelectPr(pr);
                     }
                   }}
-                  className={`cursor-pointer px-3 py-2.5 transition ${
+                  className={`relative cursor-pointer px-3 py-2.5 transition ${
                     selected
-                      ? 'bg-[var(--rh-accent)]/10 border-l-2 border-l-[var(--rh-accent)]'
-                      : 'hover:bg-[var(--rh-surface-2)]/70'
+                      ? 'bg-[var(--rh-surface-active)] before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:rounded-r before:bg-[var(--rh-accent)]'
+                      : 'hover:bg-[var(--rh-surface-hover)]'
                   }`}
                 >
                   {showRepoEyebrow && (
@@ -878,9 +1031,9 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                     </div>
                   )}
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1 line-clamp-2 text-xs font-medium leading-snug text-[var(--rh-text)]">
+                    <div className="min-w-0 flex-1 line-clamp-2 text-[12.5px] font-medium leading-[1.35] tracking-[-0.01em] text-[var(--rh-text)]">
                       {pr.isDraft && (
-                        <span className="mr-1 rounded bg-slate-500/20 px-1 py-0.5 text-[10px] font-semibold">
+                        <span className="mr-1.5 rounded bg-[var(--rh-surface-2)] px-1 py-0.5 text-[9.5px] font-semibold tracking-wide text-[var(--rh-muted)]">
                           DRAFT
                         </span>
                       )}
@@ -895,7 +1048,8 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                           onToggleStar(pr, !starred);
                         }}
                         title="Toggle Deep Dive Star (s)"
-                        className="rounded p-0.5 hover:bg-[var(--rh-surface-2)]"
+                        aria-label="Toggle Deep Dive Star"
+                        className="rounded p-0.5 transition hover:bg-[var(--rh-surface-hover)]"
                       >
                         <Star
                           className={`h-3.5 w-3.5 ${
@@ -909,16 +1063,16 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                   </div>
 
                   <div className="mt-1.5 flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-[var(--rh-muted)]">
+                    <div className="flex min-w-0 items-center gap-1.5 text-[11px] tabular-nums text-[var(--rh-muted)]">
                       <span
                         className="shrink-0 font-mono"
                         title={`${pr.owner}/${pr.repo}#${pr.number}`}
                       >
                         #{pr.number}
                       </span>
-                      <span className="shrink-0">·</span>
+                      <span className="shrink-0 opacity-50">·</span>
                       <span className="min-w-0 truncate">@{pr.author.login}</span>
-                      <span className="shrink-0">·</span>
+                      <span className="shrink-0 opacity-50">·</span>
                       <span className="shrink-0 font-mono text-emerald-600 dark:text-emerald-400">
                         +{pr.additions}
                       </span>
@@ -927,20 +1081,29 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1">
+                    <div className="flex shrink-0 items-center gap-1.5">
                       {pr.hasNewCommits && (
                         <span
                           title="New commits pushed since last review"
-                          className="rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300"
+                          className="rounded bg-sky-500/12 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300"
                         >
                           Delta
                         </span>
                       )}
-                      <span
-                        className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${verdictBadgeClass(verdict)}`}
-                      >
-                        {verdict ?? 'Unreviewed'}
-                      </span>
+                      {verdictStyle ? (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${verdictStyle.pillClass}`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${verdictStyle.dotClass}`}
+                          />
+                          {verdict}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-[var(--rh-muted)]">
+                          Unreviewed
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -953,7 +1116,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
 
             return (
               <div key={group.key} className="divide-y divide-[var(--rh-border)]">
-                <div className="group sticky top-0 z-10 flex items-center justify-between gap-1 bg-[var(--rh-surface-2)]/95 px-2.5 py-1.5 backdrop-blur-sm">
+                <div className="group sticky top-0 z-10 flex items-center justify-between gap-1 bg-[var(--rh-surface)]/92 px-2.5 py-1.5 backdrop-blur-md">
                   <button
                     type="button"
                     onClick={() => toggleGroupCollapsed(group.key)}
@@ -968,7 +1131,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                     <span className="truncate font-mono text-[11px] font-semibold text-[var(--rh-text)]">
                       {group.label}
                     </span>
-                    <span className="shrink-0 rounded bg-[var(--rh-bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
+                    <span className="shrink-0 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--rh-muted)]">
                       {group.prs.length}
                     </span>
                   </button>
@@ -992,7 +1155,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                         effectiveRepoFilter?.toLowerCase() ===
                         group.repoSlug.toLowerCase()
                           ? 'text-[var(--rh-accent)]'
-                          : 'text-[var(--rh-muted)] opacity-0 hover:bg-[var(--rh-bg)] hover:text-[var(--rh-text)] focus-visible:opacity-100 group-hover:opacity-100'
+                          : 'text-[var(--rh-muted)] opacity-0 hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] focus-visible:opacity-100 group-hover:opacity-100'
                       }`}
                     >
                       <Filter className="h-3 w-3" />
