@@ -120,20 +120,36 @@ const InlineComposer: React.FC<{
   };
 
   return (
-    <div className="my-1 rounded border border-[var(--rh-accent)] bg-[var(--rh-surface)] p-2.5 font-sans text-xs">
-      <div className="mb-1.5 flex items-center justify-between">
-        <span className="font-mono text-[11px] text-[var(--rh-muted)]">
+    <div className="my-1.5 rounded-lg border border-[var(--rh-accent-border)] bg-[var(--rh-elevated)] p-3 font-sans text-xs shadow-[var(--rh-shadow-popover)]">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span className="font-mono text-[11px] tabular-nums text-[var(--rh-muted)]">
           New private draft at {target.file}:{target.line} ({target.side})
         </span>
-        <select
-          value={severity}
-          onChange={(e) => setSeverity(e.target.value as CommentSeverity)}
-          className="rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-1.5 py-0.5 text-[11px]"
-        >
-          <option value="blocking">blocking</option>
-          <option value="nit">nit</option>
-          <option value="style">style</option>
-        </select>
+        <div className="inline-flex rounded-md border border-[var(--rh-border)] bg-[var(--rh-surface-2)] p-0.5">
+          {(['blocking', 'nit', 'style'] as const).map((opt) => {
+            const active = severity === opt;
+            const activeCls =
+              opt === 'blocking'
+                ? 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
+                : opt === 'style'
+                  ? 'bg-sky-500/15 text-sky-700 dark:text-sky-400'
+                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-400';
+            return (
+              <button
+                key={opt}
+                type="button"
+                onClick={() => setSeverity(opt)}
+                className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide transition ${
+                  active
+                    ? activeCls
+                    : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
+                }`}
+              >
+                {opt}
+              </button>
+            );
+          })}
+        </div>
       </div>
       <textarea
         value={body}
@@ -150,13 +166,13 @@ const InlineComposer: React.FC<{
             onCancel();
           }
         }}
-        className="w-full rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-2 text-xs outline-none focus:border-[var(--rh-accent)]"
+        className="w-full rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] p-2 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)]"
       />
-      <div className="mt-1.5 flex justify-end gap-1.5">
+      <div className="mt-2 flex justify-end gap-1.5">
         <button
           type="button"
           onClick={onCancel}
-          className="rounded border border-[var(--rh-border)] px-2 py-0.5 text-xs hover:bg-[var(--rh-surface-2)]"
+          className="rounded-md border border-[var(--rh-border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--rh-text-secondary)] transition hover:bg-[var(--rh-surface-hover)]"
         >
           Cancel
         </button>
@@ -164,7 +180,7 @@ const InlineComposer: React.FC<{
           type="button"
           disabled={saving || !body.trim()}
           onClick={() => void handleSave()}
-          className="rounded bg-[var(--rh-accent)] px-2.5 py-0.5 text-xs font-medium text-white disabled:opacity-40"
+          className="rounded-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] disabled:opacity-40"
         >
           Add Draft
         </button>
@@ -174,20 +190,20 @@ const InlineComposer: React.FC<{
 };
 
 const ThreadBox: React.FC<{ thread: ReviewThread }> = ({ thread }) => (
-  <div className="my-1 rounded border border-[var(--rh-border)] bg-[var(--rh-surface-2)]/70 px-2.5 py-1.5 font-sans text-xs">
+  <div className="my-1.5 rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface-2)]/70 px-3 py-2 font-sans text-xs">
     <div className="flex items-center justify-between text-[11px] text-[var(--rh-muted)]">
-      <span className="inline-flex items-center gap-1 font-medium">
+      <span className="inline-flex items-center gap-1.5 font-medium text-[var(--rh-text-secondary)]">
         <MessageSquare className="h-3 w-3" />
         GitHub Thread ({thread.isResolved ? 'Resolved' : 'Unresolved'})
       </span>
-      <span className="font-mono">
+      <span className="font-mono tabular-nums">
         L{thread.line ?? thread.originalLine ?? '?'}
       </span>
     </div>
-    <div className="mt-1 space-y-1">
+    <div className="mt-1.5 space-y-1 text-[var(--rh-text-secondary)]">
       {thread.comments.map((c) => (
-        <div key={c.id} className="text-xs">
-          <span className="font-semibold">@{c.author}: </span>
+        <div key={c.id} className="text-xs leading-relaxed">
+          <span className="font-semibold text-[var(--rh-text)]">@{c.author}: </span>
           <span className="whitespace-pre-wrap">{c.body}</span>
         </div>
       ))}
@@ -568,8 +584,8 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   return (
     <div ref={rootRef} className="flex flex-col">
       {/* Single-Row Sticky Diff Bar: File Tabs + ↑ 1/5 ↓ + Split/Unified */}
-      <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3 py-1.5">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+      <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)]/95 px-3 py-1.5 backdrop-blur-md">
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           {files.map((file) => {
             const count = draftCountByFile.get(file.path) ?? 0;
             const active = activeFilePath === file.path;
@@ -580,23 +596,27 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                 type="button"
                 onClick={() => jumpToFile(file.path)}
                 title={file.path}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition ${
                   active
-                    ? 'border-[var(--rh-accent)] bg-[var(--rh-accent)]/12 font-medium text-[var(--rh-accent)]'
-                    : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text)] hover:border-[var(--rh-accent)]/50'
+                    ? 'border-[var(--rh-border-strong)] bg-[var(--rh-surface-2)] font-medium text-[var(--rh-text)]'
+                    : 'border-transparent text-[var(--rh-muted)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
                 }`}
               >
-                <FileCode2 className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
+                <FileCode2
+                  className={`h-3 w-3 shrink-0 ${
+                    active ? 'text-[var(--rh-accent)]' : 'text-[var(--rh-muted)]'
+                  }`}
+                />
                 <span className="max-w-44 truncate font-mono">{fileName}</span>
                 {count > 0 && (
-                  <span className="rounded bg-[var(--rh-accent)]/15 px-1 font-mono text-[10px] font-semibold text-[var(--rh-accent)]">
+                  <span className="rounded bg-[var(--rh-accent-soft)] px-1 font-mono text-[10px] font-semibold tabular-nums text-[var(--rh-accent)]">
                     {count}
                   </span>
                 )}
-                <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                <span className="font-mono text-[10px] tabular-nums text-emerald-600 dark:text-emerald-400">
                   +{file.additions}
                 </span>
-                <span className="font-mono text-[10px] text-rose-600 dark:text-rose-400">
+                <span className="font-mono text-[10px] tabular-nums text-rose-600 dark:text-rose-400">
                   -{file.deletions}
                 </span>
               </button>
@@ -606,13 +626,14 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
 
         <div className="flex shrink-0 items-center gap-2">
           {orderedDrafts.length > 0 && (
-            <div className="inline-flex items-center rounded border border-[var(--rh-accent)]/40 bg-[var(--rh-accent)]/10 text-[11px] font-medium text-[var(--rh-accent)]">
+            <div className="inline-flex items-center rounded-md border border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[11px] font-medium text-[var(--rh-accent)]">
               {orderedDrafts.length > 1 && (
                 <button
                   type="button"
                   onClick={() => stepDraft(-1)}
                   title="Previous finding"
-                  className="border-r border-[var(--rh-accent)]/25 px-1.5 py-0.5 hover:bg-[var(--rh-accent)]/15"
+                  aria-label="Previous finding"
+                  className="border-r border-[var(--rh-accent-border)] px-1.5 py-1 transition hover:bg-[var(--rh-accent)]/15"
                 >
                   <ArrowUp className="h-3 w-3" />
                 </button>
@@ -621,7 +642,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                 type="button"
                 onClick={() => stepDraft(1)}
                 title="Jump to next finding"
-                className="inline-flex items-center gap-1 px-2 py-0.5 font-mono hover:bg-[var(--rh-accent)]/15"
+                className="inline-flex items-center gap-1 px-2 py-1 font-mono tabular-nums transition hover:bg-[var(--rh-accent)]/15"
               >
                 <span>
                   {activeDraftIndex + 1}/{orderedDrafts.length}
@@ -633,13 +654,13 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
 
           {isNarrow && (
             <span
-              className="rounded border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--rh-muted)]"
+              className="rounded-md border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--rh-muted)]"
               title="Viewport narrower than 920px; automatically switched to Unified diff"
             >
               Auto Unified
             </span>
           )}
-          <div className="inline-flex rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-0.5">
+          <div className="inline-flex rounded-md border border-[var(--rh-border)] bg-[var(--rh-surface-2)] p-0.5">
             <button
               type="button"
               disabled={isNarrow}
@@ -649,10 +670,10 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                   ? 'Widen pane (>= 920px) for Split view'
                   : 'Side-by-side Split diff'
               }
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium disabled:opacity-40 ${
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-40 ${
                 viewMode === 'split'
-                  ? 'bg-[var(--rh-accent)] text-white'
-                  : 'text-[var(--rh-muted)]'
+                  ? 'bg-[var(--rh-surface)] text-[var(--rh-text)] shadow-xs'
+                  : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
               }`}
             >
               <Columns2 className="h-3 w-3" /> Split
@@ -660,10 +681,10 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
             <button
               type="button"
               onClick={() => setPreferredMode('unified')}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition ${
                 viewMode === 'unified'
-                  ? 'bg-[var(--rh-accent)] text-white'
-                  : 'text-[var(--rh-muted)]'
+                  ? 'bg-[var(--rh-surface)] text-[var(--rh-text)] shadow-xs'
+                  : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
               }`}
             >
               <Rows3 className="h-3 w-3" /> Unified
@@ -672,7 +693,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
         </div>
       </div>
 
-      <div className="space-y-3 p-3">
+      <div className="space-y-3 p-3.5">
         {parsedFiles.map(({ file, hunks, outOfHunkDrafts }) => {
           const collapsed = !!collapsedFiles[file.path];
           const badge = statusBadge(file.status);
@@ -682,12 +703,12 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
             <section
               key={file.path}
               id={`diff-file-${file.path}`}
-              className="overflow-hidden rounded border border-[var(--rh-border)] bg-[var(--rh-surface)]"
+              className="overflow-hidden rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface)]"
             >
               <button
                 type="button"
                 onClick={() => toggleFile(file.path)}
-                className="flex w-full items-center justify-between border-b border-[var(--rh-border)] bg-[var(--rh-surface-2)]/60 px-3 py-1.5 text-left hover:bg-[var(--rh-surface-2)]"
+                className="flex w-full items-center justify-between border-b border-[var(--rh-border)] bg-[var(--rh-surface-2)]/55 px-3 py-2 text-left transition hover:bg-[var(--rh-surface-2)]"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   {collapsed ? (
@@ -700,16 +721,16 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                   >
                     {badge.label}
                   </span>
-                  <span className="truncate font-mono text-xs font-medium">
+                  <span className="truncate font-mono text-xs font-medium text-[var(--rh-text)]">
                     {file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
                   </span>
                   {fileDraftCount > 0 && (
-                    <span className="rounded bg-[var(--rh-accent)]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--rh-accent)]">
+                    <span className="rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--rh-accent)]">
                       {fileDraftCount} draft{fileDraftCount === 1 ? '' : 's'}
                     </span>
                   )}
                 </div>
-                <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
+                <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
                   <span className="text-emerald-600 dark:text-emerald-400">
                     +{file.additions}
                   </span>
@@ -768,12 +789,12 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                               const targetLine = line.rightLine ?? line.leftLine;
                               const targetSide: CommentSide =
                                 line.type === 'del' ? 'LEFT' : 'RIGHT';
-                              const rowBg =
+                              const rowBgClass =
                                 line.type === 'add'
-                                  ? 'var(--rh-add-bg)'
+                                  ? 'bg-[var(--rh-add-bg)]'
                                   : line.type === 'del'
-                                    ? 'var(--rh-del-bg)'
-                                    : 'transparent';
+                                    ? 'bg-[var(--rh-del-bg)]'
+                                    : 'hover:bg-[var(--rh-row-hover)]';
                               const prefix =
                                 line.type === 'add'
                                   ? '+'
@@ -785,13 +806,12 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                                 <React.Fragment key={lIdx}>
                                   <tr
                                     id={`diff-line-${file.path}:${targetSide}:${targetLine ?? 0}`}
-                                    style={{ backgroundColor: rowBg }}
-                                    className="group hover:brightness-95 dark:hover:brightness-110"
+                                    className={`group transition-colors ${rowBgClass}`}
                                   >
-                                    <td className="w-11 min-w-[2.75rem] select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] text-[var(--rh-muted)]">
+                                    <td className="w-11 min-w-[2.75rem] select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] tabular-nums text-[var(--rh-muted)]">
                                       {line.leftLine ?? ''}
                                     </td>
-                                    <td className="w-11 min-w-[2.75rem] select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] text-[var(--rh-muted)]">
+                                    <td className="w-11 min-w-[2.75rem] select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] tabular-nums text-[var(--rh-muted)]">
                                       {line.rightLine ?? ''}
                                     </td>
                                     <td className="w-6 min-w-[1.5rem] text-center align-middle">
@@ -806,7 +826,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                                             })
                                           }
                                           title="Add private draft on this line"
-                                          className="hidden rounded bg-[var(--rh-accent)] p-0.5 text-white group-hover:inline-flex"
+                                          className="hidden rounded bg-[var(--rh-btn-primary-bg)] p-0.5 text-[var(--rh-btn-primary-text)] group-hover:inline-flex"
                                         >
                                           <Plus className="h-2.5 w-2.5" />
                                         </button>
@@ -832,19 +852,27 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                           </tbody>
                         </table>
                       ) : (
-                        <table className="w-full min-w-full border-collapse font-mono text-[12px] leading-5">
+                        <table className="w-full table-fixed border-collapse font-mono text-[12px] leading-5">
+                          <colgroup>
+                            <col className="w-10" />
+                            <col className="w-5" />
+                            <col className="w-1/2" />
+                            <col className="w-10" />
+                            <col className="w-5" />
+                            <col className="w-1/2" />
+                          </colgroup>
                           <tbody>
                             {splitRows.map((row, rIdx) => {
                               const leftLineNum = row.left?.leftLine ?? null;
                               const rightLineNum = row.right?.rightLine ?? null;
-                              const leftBg =
+                              const leftBgClass =
                                 row.left?.type === 'del'
-                                  ? 'var(--rh-del-bg)'
-                                  : 'transparent';
-                              const rightBg =
+                                  ? 'bg-[var(--rh-del-bg)]'
+                                  : 'group-hover:bg-[var(--rh-row-hover)]';
+                              const rightBgClass =
                                 row.right?.type === 'add'
-                                  ? 'var(--rh-add-bg)'
-                                  : 'transparent';
+                                  ? 'bg-[var(--rh-add-bg)]'
+                                  : 'group-hover:bg-[var(--rh-row-hover)]';
 
                               return (
                                 <React.Fragment key={rIdx}>
@@ -856,14 +884,12 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                                           ? `diff-line-${file.path}:LEFT:${leftLineNum}`
                                           : undefined
                                       }
-                                      style={{ backgroundColor: leftBg }}
-                                      className="w-10 min-w-[2.5rem] select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] text-[var(--rh-muted)]"
+                                      className={`select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] tabular-nums text-[var(--rh-muted)] transition-colors ${leftBgClass}`}
                                     >
                                       {leftLineNum ?? ''}
                                     </td>
                                     <td
-                                      style={{ backgroundColor: leftBg }}
-                                      className="w-5 min-w-[1.25rem] text-center align-middle"
+                                      className={`text-center align-middle transition-colors ${leftBgClass}`}
                                     >
                                       {leftLineNum !== null && (
                                         <button
@@ -876,15 +902,14 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                                             })
                                           }
                                           title="Add draft on LEFT line"
-                                          className="hidden rounded bg-[var(--rh-accent)] p-0.5 text-white group-hover:inline-flex"
+                                          className="hidden rounded bg-[var(--rh-btn-primary-bg)] p-0.5 text-[var(--rh-btn-primary-text)] group-hover:inline-flex"
                                         >
                                           <Plus className="h-2.5 w-2.5" />
                                         </button>
                                       )}
                                     </td>
                                     <td
-                                      style={{ backgroundColor: leftBg }}
-                                      className="w-1/2 whitespace-pre border-r border-[var(--rh-border)] px-2 py-0.5 align-top"
+                                      className={`whitespace-pre-wrap [overflow-wrap:anywhere] border-r border-[var(--rh-border)] px-2 py-0.5 align-top transition-colors ${leftBgClass}`}
                                     >
                                       {row.left
                                         ? renderSegments(
@@ -902,14 +927,12 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                                           ? `diff-line-${file.path}:RIGHT:${rightLineNum}`
                                           : undefined
                                       }
-                                      style={{ backgroundColor: rightBg }}
-                                      className="w-10 min-w-[2.5rem] select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] text-[var(--rh-muted)]"
+                                      className={`select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] tabular-nums text-[var(--rh-muted)] transition-colors ${rightBgClass}`}
                                     >
                                       {rightLineNum ?? ''}
                                     </td>
                                     <td
-                                      style={{ backgroundColor: rightBg }}
-                                      className="w-5 min-w-[1.25rem] text-center align-middle"
+                                      className={`text-center align-middle transition-colors ${rightBgClass}`}
                                     >
                                       {rightLineNum !== null && (
                                         <button
@@ -922,15 +945,14 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                                             })
                                           }
                                           title="Add draft on RIGHT line"
-                                          className="hidden rounded bg-[var(--rh-accent)] p-0.5 text-white group-hover:inline-flex"
+                                          className="hidden rounded bg-[var(--rh-btn-primary-bg)] p-0.5 text-[var(--rh-btn-primary-text)] group-hover:inline-flex"
                                         >
                                           <Plus className="h-2.5 w-2.5" />
                                         </button>
                                       )}
                                     </td>
                                     <td
-                                      style={{ backgroundColor: rightBg }}
-                                      className="w-1/2 whitespace-pre px-2 py-0.5 align-top"
+                                      className={`whitespace-pre-wrap [overflow-wrap:anywhere] px-2 py-0.5 align-top transition-colors ${rightBgClass}`}
                                     >
                                       {row.right
                                         ? renderSegments(
