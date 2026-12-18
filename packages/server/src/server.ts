@@ -109,6 +109,7 @@ const VerifyFixesSchema = z.object({
 const CrossCheckSchema = z.object({
   harnessIds: z.array(z.string().min(1)).min(2).max(4),
   model: z.string().optional(),
+  models: z.record(z.string(), z.string().trim().min(1)).optional(),
 });
 
 const FollowUpSchema = z.object({
@@ -467,6 +468,32 @@ export class ReviewHubServer {
       return;
     }
 
+    const harnessModelsMatch = /^\/api\/harnesses\/([^/]+)\/models$/.exec(
+      pathname,
+    );
+    if (method === 'GET' && harnessModelsMatch?.[1]) {
+      let harnessId: string;
+      try {
+        harnessId = assertValidSlug(
+          decodeURIComponent(harnessModelsMatch[1]),
+          'harnessId',
+        );
+      } catch (err) {
+        throw new HttpError(
+          400,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+      if (!this.harnesses.get(harnessId)) {
+        throw new HttpError(404, `Harness '${harnessId}' not found`);
+      }
+      const refreshParam = urlObj.searchParams.get('refresh');
+      const refresh = refreshParam === '1' || refreshParam === 'true';
+      const models = await this.harnesses.listModels(harnessId, { refresh });
+      sendJson(res, 200, { harnessId, models });
+      return;
+    }
+
     if (method === 'GET' && pathname === '/api/inbox') {
       const limitParam = Number(urlObj.searchParams.get('limit') ?? '30');
       const limit =
@@ -733,6 +760,7 @@ export class ReviewHubServer {
           number,
           harnessIds: body.harnessIds,
           model: body.model,
+          models: body.models,
           signal: controller.signal,
         });
 
@@ -1121,6 +1149,7 @@ export class ReviewHubServer {
       number: number;
       harnessIds: string[];
       model?: string;
+      models?: Record<string, string>;
       signal: AbortSignal;
     },
   ): Promise<boolean> {
@@ -1132,6 +1161,7 @@ export class ReviewHubServer {
         number: opts.number,
         harnessIds: opts.harnessIds,
         model: opts.model,
+        models: opts.models,
         signal: opts.signal,
         onEvent: (ev) => {
           this.broadcast(ev);

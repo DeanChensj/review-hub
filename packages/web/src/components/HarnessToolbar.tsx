@@ -1,4 +1,8 @@
-import type { HarnessInfo, ReviewVerdict } from '@review-hub/shared';
+import type {
+  HarnessInfo,
+  HarnessModelOption,
+  ReviewVerdict,
+} from '@review-hub/shared';
 import {
   CheckCircle2,
   ChevronDown,
@@ -11,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ModelSelector } from './ModelSelector.js';
 
 export type StageTab = 'report' | 'files';
 
@@ -23,8 +28,12 @@ interface HarnessToolbarProps {
   harnesses: HarnessInfo[];
   selectedHarnessId: string;
   onSelectHarnessId: (id: string) => void;
-  modelInput: string;
-  onChangeModelInput: (val: string) => void;
+  selectedModel: string;
+  onSelectModel: (modelId: string) => void;
+  models: HarnessModelOption[];
+  modelsLoading: boolean;
+  modelsError?: string | null;
+  onRefreshModels: () => void;
   isRunning: boolean;
   isChatRunning?: boolean;
   crossCheckRunning: boolean;
@@ -59,8 +68,12 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   harnesses,
   selectedHarnessId,
   onSelectHarnessId,
-  modelInput,
-  onChangeModelInput,
+  selectedModel,
+  onSelectModel,
+  models,
+  modelsLoading,
+  modelsError = null,
+  onRefreshModels,
   isRunning,
   isChatRunning = false,
   crossCheckRunning,
@@ -106,6 +119,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         setMenuOpen(false);
       }
     };
@@ -125,6 +139,13 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
 
   const progressEntries = Object.entries(crossCheckProgress);
   const busy = isRunning || isChatRunning || crossCheckRunning;
+  const selectedModelLabel = useMemo(() => {
+    if (!selectedModel) return '';
+    return models.find((m) => m.id === selectedModel)?.label ?? selectedModel;
+  }, [models, selectedModel]);
+  const runReviewTitle = selectedModelLabel
+    ? `Run review with ${selectedHarnessId} · ${selectedModelLabel}`
+    : `Run review with ${selectedHarnessId}`;
 
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3">
@@ -221,25 +242,45 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
             {isChatRunning ? 'Stop' : 'Stop Review'}
           </button>
         ) : (
-          <div className="relative inline-flex" ref={popoverRef}>
-            <button
-              type="button"
-              onClick={() => void onRunReview()}
-              className="inline-flex items-center gap-1.5 rounded-l-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
-            >
-              <Play className="h-3 w-3" />
-              <span>Run Review</span>
-            </button>
+          <div className="relative flex items-center gap-1.5" ref={popoverRef}>
             <button
               type="button"
               onClick={() => setMenuOpen((o) => !o)}
-              title="Configure engine, model, or multi-agent Compare"
-              aria-label="Configure engine, model, or Compare"
-              aria-expanded={menuOpen}
-              className="inline-flex items-center rounded-r-md border-l border-[var(--rh-btn-primary-divider)] bg-[var(--rh-btn-primary-bg)] px-1.5 py-1 text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
+              title="Switch engine or model"
+              className="hidden max-w-[200px] items-center gap-1.5 rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-[11px] text-[var(--rh-text-secondary)] transition hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)] md:inline-flex"
             >
-              <ChevronDown className="h-3.5 w-3.5" />
+              <span className="shrink-0 font-mono font-medium text-[var(--rh-text)]">
+                {selectedHarnessId}
+              </span>
+              {selectedModelLabel && (
+                <>
+                  <span className="text-[var(--rh-muted)]">·</span>
+                  <span className="truncate">{selectedModelLabel}</span>
+                </>
+              )}
             </button>
+
+            <div className="inline-flex">
+              <button
+                type="button"
+                title={runReviewTitle}
+                onClick={() => void onRunReview()}
+                className="inline-flex items-center gap-1.5 rounded-l-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
+              >
+                <Play className="h-3 w-3" />
+                <span>Run Review</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMenuOpen((o) => !o)}
+                title="Configure engine, model, or multi-agent Compare"
+                aria-label="Configure engine, model, or Compare"
+                aria-expanded={menuOpen}
+                className="inline-flex items-center rounded-r-md border-l border-[var(--rh-btn-primary-divider)] bg-[var(--rh-btn-primary-bg)] px-1.5 py-1 text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
+              >
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+            </div>
 
             {menuOpen && (
               <div className="rh-popover-in absolute right-0 top-full z-40 mt-1.5 w-76 rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-3 text-xs shadow-[var(--rh-shadow-popover)]">
@@ -288,18 +329,15 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                     </div>
                   </div>
 
-                  <div>
-                    <label className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
-                      Model Override (optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={modelInput}
-                      onChange={(e) => onChangeModelInput(e.target.value)}
-                      placeholder="Default model"
-                      className="w-full rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)]"
-                    />
-                  </div>
+                  <ModelSelector
+                    harnessId={selectedHarnessId}
+                    value={selectedModel}
+                    onChange={onSelectModel}
+                    models={models}
+                    loading={modelsLoading}
+                    error={modelsError}
+                    onRefresh={onRefreshModels}
+                  />
                 </div>
 
                 <div className="my-3 border-t border-[var(--rh-border)]" />

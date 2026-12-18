@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CustomAcpHarnessConfigSchema,
   HarnessInfoSchema,
+  HarnessModelOptionSchema,
   InboxScopeSchema,
   makePrId,
   parsePrId,
@@ -89,6 +91,44 @@ describe('shared schemas & PR ID helpers', () => {
     ).toThrow();
     expect(() =>
       ReviewHubConfigSchema.parse({ harnessCommands: { codex: '   ' } }),
+    ).toThrow();
+
+    const modelOption = HarnessModelOptionSchema.parse({
+      id: 'gemini-4-neon-high',
+      label: 'Gemini Neon (High)',
+      description: 'High reasoning depth',
+    });
+    expect(modelOption.id).toBe('gemini-4-neon-high');
+    expect(() => HarnessModelOptionSchema.parse({ id: '', label: 'X' })).toThrow();
+
+    const customAcp = CustomAcpHarnessConfigSchema.parse({
+      id: 'my-acp',
+      label: 'My ACP',
+      command: 'my-acp-bin',
+      models: ['  model-a  ', 'model-b'],
+    });
+    expect(customAcp.models).toEqual(['model-a', 'model-b']);
+    expect(() =>
+      CustomAcpHarnessConfigSchema.parse({
+        id: 'my-acp',
+        label: 'My ACP',
+        command: 'my-acp-bin',
+        models: ['   '],
+      }),
+    ).toThrow();
+
+    const cfgWithModels = ReviewHubConfigSchema.parse({
+      harnessModels: { agy: ['  custom-model  '], codex: ['o3'] },
+    });
+    expect(cfgWithModels.harnessModels).toEqual({
+      agy: ['custom-model'],
+      codex: ['o3'],
+    });
+    expect(() =>
+      ReviewHubConfigSchema.parse({ harnessModels: { agy: [''] } }),
+    ).toThrow();
+    expect(() =>
+      ReviewHubConfigSchema.parse({ harnessModels: { agy: ['   '] } }),
     ).toThrow();
   });
 });

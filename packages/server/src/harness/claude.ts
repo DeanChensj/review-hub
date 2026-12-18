@@ -2,8 +2,12 @@ import {
   execFile as nodeExecFile,
   spawn as nodeSpawn,
 } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import readline from 'node:readline';
 import { promisify } from 'node:util';
+import { HarnessModelOption } from '@review-hub/shared';
 import { ExecFileFn } from '../forge/github.js';
 import { AsyncEventQueue, SpawnFn, summarizeToolInput } from './acp.js';
 import {
@@ -17,13 +21,33 @@ import {
   HarnessEvent,
   HarnessFollowUpOptions,
   HarnessStartSessionOptions,
+  mergeModelOptions,
 } from './driver.js';
 
 const execFileAsync = promisify(nodeExecFile);
 
+export const CLAUDE_DEFAULT_MODELS: HarnessModelOption[] = [
+  {
+    id: 'sonnet',
+    label: 'Claude Sonnet (latest)',
+    description: 'Balanced speed & review depth',
+  },
+  {
+    id: 'opus',
+    label: 'Claude Opus (latest)',
+    description: 'Deepest reasoning for complex PRs',
+  },
+  {
+    id: 'haiku',
+    label: 'Claude Haiku (latest)',
+    description: 'Fastest lightweight checks',
+  },
+];
+
 export interface ClaudeHarnessDriverOptions {
   command?: string;
   fallbackCommands?: string[];
+  claudeHome?: string;
   env?: NodeJS.ProcessEnv;
   spawnFn?: SpawnFn;
   execFileFn?: ExecFileFn;
@@ -36,6 +60,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
   private readonly command: string;
   private resolvedCommand: string;
   private readonly fallbackCommands: string[];
+  private readonly claudeHome?: string;
   private readonly env?: NodeJS.ProcessEnv;
   private readonly spawnFn: SpawnFn;
   private readonly execFileFn: ExecFileFn;
@@ -46,6 +71,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
     this.fallbackCommands =
       opts.fallbackCommands ??
       (!opts.command ? defaultFallbackCommands('claude') : []);
+    this.claudeHome = opts.claudeHome;
     this.env = opts.env;
     this.spawnFn =
       opts.spawnFn ??
@@ -89,6 +115,42 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       available: true,
       version: probe.version,
     };
+  }
+
+  async listModels(): Promise<HarnessModelOption[]> {
+    const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...(this.env ?? {}) };
+    const defaultIds = new Set(CLAUDE_DEFAULT_MODELS.map((m) => m.id));
+    const configured: HarnessModelOption[] = [];
+
+    const fromEnv = mergedEnv.ANTHROPIC_MODEL?.trim();
+    if (fromEnv && !defaultIds.has(fromEnv)) {
+      configured.push({ id: fromEnv, label: `${fromEnv} (configured)` });
+    }
+
+    const claudeHome =
+      this.claudeHome?.trim() ||
+      mergedEnv.CLAUDE_CONFIG_DIR?.trim() ||
+      path.join(os.homedir(), '.claude');
+    try {
+      const raw = await fs.readFile(path.join(claudeHome, 'settings.json'), 'utf8');
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        const settingsModel =
+          typeof (parsed as { model?: unknown }).model === 'string'
+            ? (parsed as { model: string }).model.trim()
+            : '';
+        if (settingsModel && !defaultIds.has(settingsModel)) {
+          configured.push({
+            id: settingsModel,
+            label: `${settingsModel} (configured)`,
+          });
+        }
+      }
+    } catch {
+      // Ignore missing or unreadable Claude settings.json
+    }
+
+    return mergeModelOptions([...configured, ...CLAUDE_DEFAULT_MODELS]);
   }
 
   startSession(opts: HarnessStartSessionOptions): AsyncIterable<HarnessEvent> {

@@ -170,6 +170,13 @@ export const DraftCommentSchema = z.object({
 });
 export type DraftComment = z.infer<typeof DraftCommentSchema>;
 
+export const HarnessModelOptionSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  description: z.string().optional(),
+});
+export type HarnessModelOption = z.infer<typeof HarnessModelOptionSchema>;
+
 export const HarnessInfoSchema = z.object({
   id: z.string(),
   label: z.string(),
@@ -371,12 +378,16 @@ export const CustomAcpHarnessConfigSchema = z.object({
   label: z.string().min(1),
   command: z.string().min(1),
   args: z.array(z.string()).default([]),
+  models: z.array(z.string().trim().min(1)).optional(),
 });
 export type CustomAcpHarnessConfig = z.infer<typeof CustomAcpHarnessConfigSchema>;
 
 export const ReviewHubConfigSchema = z.object({
   defaultHarness: z.string().optional(),
   harnessCommands: z.record(z.string(), z.string().trim().min(1)).optional(),
+  harnessModels: z
+    .record(z.string(), z.array(z.string().trim().min(1)))
+    .optional(),
   linkedRepos: z.record(z.string(), z.string()).default({}),
   watchedRepos: z.array(z.string()).default([]),
   customAcpHarnesses: z.array(CustomAcpHarnessConfigSchema).default([]),

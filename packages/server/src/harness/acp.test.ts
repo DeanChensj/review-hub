@@ -3,7 +3,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { AcpHarnessDriver, isReadOnlyToolCall, summarizeToolInput } from './acp.js';
+import {
+  AcpHarnessDriver,
+  isReadOnlyToolCall,
+  parseAgyModelsOutput,
+  summarizeToolInput,
+} from './acp.js';
 import { HarnessEvent } from './driver.js';
 
 describe('AcpHarnessDriver', () => {
@@ -271,5 +276,69 @@ rl.on('line', (line) => {
 
     expect(spawned).toBe(false);
     expect(events[0]?.type).toBe('error');
+  });
+
+  it('parses agy models output with ANSI codes, spinner frames, warnings, and deduplication', () => {
+    const raw = [
+      '\x1b[2K\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-neon-high\tGemini Neon (High)',
+      'gemini-4-neon-medium    Gemini Neon (Medium)',
+      'WARNING: something noisy',
+      'gemini-4-neon-high\tDuplicate Neon',
+      'invalid line with no separator',
+      'claude-opus-5-5-high\tClaude Opus 5.5 (High)',
+      'solo-model-id',
+      '',
+    ].join('\n');
+
+    expect(parseAgyModelsOutput(raw)).toEqual([
+      { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+      { id: 'gemini-4-neon-medium', label: 'Gemini Neon (Medium)' },
+      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+      { id: 'solo-model-id', label: 'solo-model-id' },
+    ]);
+  });
+
+  it('discovers models via listModelsArgs, merges staticModels, and falls back gracefully on error', async () => {
+    const driver = new AcpHarnessDriver({
+      id: 'agy',
+      label: 'Agy',
+      command: 'agy',
+      args: ['acp'],
+      listModelsArgs: ['models'],
+      staticModels: [{ id: 'static-one', label: 'Static One' }],
+      execFileFn: async (_file, args) => {
+        if (args[0] === '--version') {
+          return { stdout: '1.5.17\n', stderr: '' };
+        }
+        return {
+          stdout: 'gemini-4-neon-high\tGemini Neon (High)\nstatic-one\tOverridden Static\n',
+          stderr: '',
+        };
+      },
+    });
+
+    expect(await driver.listModels()).toEqual([
+      { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+      { id: 'static-one', label: 'Overridden Static' },
+    ]);
+
+    const failingDriver = new AcpHarnessDriver({
+      id: 'agy',
+      label: 'Agy',
+      command: 'agy',
+      args: ['acp'],
+      listModelsArgs: ['models'],
+      staticModels: [{ id: 'fallback-model', label: 'Fallback Model' }],
+      execFileFn: async (_file, args) => {
+        if (args[0] === '--version') {
+          return { stdout: '1.5.17\n', stderr: '' };
+        }
+        throw new Error('network error');
+      },
+    });
+
+    expect(await failingDriver.listModels()).toEqual([
+      { id: 'fallback-model', label: 'Fallback Model' },
+    ]);
   });
 });

@@ -3,7 +3,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CodexHarnessDriver } from './codex.js';
+import {
+  CODEX_FALLBACK_MODELS,
+  CodexHarnessDriver,
+  parseCodexModelsCache,
+} from './codex.js';
 import { HarnessEvent } from './driver.js';
 
 describe('CodexHarnessDriver', () => {
@@ -201,5 +205,79 @@ process.stdin.on('end', () => {
       available: true,
       version: 'codex-cli 0.25.0',
     });
+  });
+
+  it('parses codex models_cache.json filtering hidden models and sorting by priority', () => {
+    const raw = JSON.stringify({
+      models: [
+        {
+          slug: 'gpt-6-sol',
+          display_name: 'GPT-6-Sol',
+          description: 'Balanced model',
+          visibility: 'list',
+          priority: 8,
+          supported_in_api: true,
+        },
+        {
+          slug: 'hidden-model',
+          display_name: 'Hidden',
+          visibility: 'hide',
+          priority: 1,
+          supported_in_api: true,
+        },
+        {
+          slug: 'unsupported-api',
+          display_name: 'Unsupported',
+          visibility: 'list',
+          priority: 2,
+          supported_in_api: false,
+        },
+        {
+          slug: 'gpt-6.3-astra',
+          display_name: 'GPT-6.3-Astra',
+          description: 'Most capable',
+          visibility: 'list',
+          priority: 1,
+          supported_in_api: true,
+        },
+      ],
+    });
+
+    expect(parseCodexModelsCache(raw)).toEqual([
+      {
+        id: 'gpt-6.3-astra',
+        label: 'GPT-6.3-Astra',
+        description: 'Most capable',
+      },
+      {
+        id: 'gpt-6-sol',
+        label: 'GPT-6-Sol',
+        description: 'Balanced model',
+      },
+    ]);
+  });
+
+  it('reads codex models_cache.json from codexHome and falls back when missing', async () => {
+    const codexHome = path.join(tmpDir, 'codex-home');
+    await fs.mkdir(codexHome, { recursive: true });
+    await fs.writeFile(
+      path.join(codexHome, 'models_cache.json'),
+      JSON.stringify({
+        models: [
+          { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra', visibility: 'list', priority: 1 },
+        ],
+      }),
+      'utf8',
+    );
+
+    const driver = new CodexHarnessDriver({ codexHome });
+    expect(await driver.listModels()).toEqual([
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra' },
+    ]);
+
+    const missingDriver = new CodexHarnessDriver({
+      codexHome: path.join(tmpDir, 'nonexistent'),
+    });
+    expect(await missingDriver.listModels()).toEqual(CODEX_FALLBACK_MODELS);
   });
 });

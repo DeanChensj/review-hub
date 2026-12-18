@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ClaudeHarnessDriver } from './claude.js';
+import { CLAUDE_DEFAULT_MODELS, ClaudeHarnessDriver } from './claude.js';
 import { HarnessEvent } from './driver.js';
 
 describe('ClaudeHarnessDriver', () => {
@@ -176,5 +176,35 @@ process.stdin.on('end', () => {
     }
 
     expect(spawnedCommands).toEqual(['/Users/dev/.claude/local/claude']);
+  });
+
+  it('returns default Claude aliases and prepends configured ANTHROPIC_MODEL and settings.json model', async () => {
+    const claudeHome = path.join(tmpDir, 'claude-home');
+    await fs.mkdir(claudeHome, { recursive: true });
+    await fs.writeFile(
+      path.join(claudeHome, 'settings.json'),
+      JSON.stringify({ model: 'claude-sonnet-4-5' }),
+      'utf8',
+    );
+
+    const driver = new ClaudeHarnessDriver({
+      claudeHome,
+      env: { ANTHROPIC_MODEL: 'claude-opus-4-5' },
+    });
+
+    expect(await driver.listModels()).toEqual([
+      { id: 'claude-opus-4-5', label: 'claude-opus-4-5 (configured)' },
+      { id: 'claude-sonnet-4-5', label: 'claude-sonnet-4-5 (configured)' },
+      ...CLAUDE_DEFAULT_MODELS,
+    ]);
+
+    const dedupDriver = new ClaudeHarnessDriver({
+      claudeHome,
+      env: { ANTHROPIC_MODEL: 'sonnet' },
+    });
+    expect(await dedupDriver.listModels()).toEqual([
+      { id: 'claude-sonnet-4-5', label: 'claude-sonnet-4-5 (configured)' },
+      ...CLAUDE_DEFAULT_MODELS,
+    ]);
   });
 });
