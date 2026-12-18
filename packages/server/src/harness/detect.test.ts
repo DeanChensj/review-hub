@@ -22,6 +22,13 @@ describe('harness detection helpers', () => {
       ),
     ).toBe('1.5.17');
 
+    expect(
+      extractVersionLine(
+        'WARNING: proceeding, even though we could not create PATH aliases\n',
+        'codex-cli 0.169.0-alpha.11.1\n',
+      ),
+    ).toBe('codex-cli 0.169.0-alpha.11.1');
+
     expect(extractVersionLine('   \n', '   ')).toBe('available');
   });
 
@@ -73,6 +80,21 @@ describe('harness detection helpers', () => {
     expect(errRes).toEqual({
       ok: false,
       reason: 'permission denied',
+    });
+
+    const missingPathRes = await probeCommandVersion({
+      candidates: ['/bad/path/codex'],
+      args: ['--version'],
+      env: {},
+      execFileFn: async () => {
+        const err = new Error('ENOENT') as NodeJS.ErrnoException;
+        err.code = 'ENOENT';
+        throw err;
+      },
+    });
+    expect(missingPathRes).toEqual({
+      ok: false,
+      reason: "Command '/bad/path/codex' not found",
     });
   });
 });

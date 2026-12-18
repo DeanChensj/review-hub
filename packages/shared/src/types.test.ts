@@ -79,13 +79,16 @@ describe('shared schemas & PR ID helpers', () => {
     expect(harness.authenticated).toBe(false);
 
     const cfgWithCommands = ReviewHubConfigSchema.parse({
-      harnessCommands: { codex: '/custom/bin/codex' },
+      harnessCommands: { codex: '  /custom/bin/codex  ' },
     });
     expect(cfgWithCommands.harnessCommands).toEqual({
       codex: '/custom/bin/codex',
     });
     expect(() =>
       ReviewHubConfigSchema.parse({ harnessCommands: { codex: '' } }),
+    ).toThrow();
+    expect(() =>
+      ReviewHubConfigSchema.parse({ harnessCommands: { codex: '   ' } }),
     ).toThrow();
   });
 });

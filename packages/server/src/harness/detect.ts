@@ -6,20 +6,28 @@ const VERSION_NOISE_REGEX =
   /^(?:WARNING|WARN|Warning|DeprecationWarning|\(node:\d+\)|\(Use `node --trace-warnings)/i;
 const SEMVER_REGEX = /\d+\.\d+(?:\.\d+)?/;
 
-export function extractVersionLine(stdout: string, stderr: string): string {
-  const source = stdout.trim() ? stdout : stderr;
-  const lines = source
+function splitNonEmptyLines(text: string): string[] {
+  return text
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
+}
 
-  if (lines.length === 0) {
-    return 'available';
-  }
+export function extractVersionLine(stdout: string, stderr: string): string {
+  const stdoutLines = splitNonEmptyLines(stdout);
+  const stderrLines = splitNonEmptyLines(stderr);
+  const stdoutClean = stdoutLines.filter((line) => !VERSION_NOISE_REGEX.test(line));
+  const stderrClean = stderrLines.filter((line) => !VERSION_NOISE_REGEX.test(line));
 
-  const nonNoise = lines.filter((line) => !VERSION_NOISE_REGEX.test(line));
-  const pool = nonNoise.length > 0 ? nonNoise : lines;
-  return pool.find((line) => SEMVER_REGEX.test(line)) ?? pool[0] ?? 'available';
+  return (
+    stdoutClean.find((line) => SEMVER_REGEX.test(line)) ??
+    stderrClean.find((line) => SEMVER_REGEX.test(line)) ??
+    stdoutClean[0] ??
+    stderrClean[0] ??
+    stdoutLines[0] ??
+    stderrLines[0] ??
+    'available'
+  );
 }
 
 export function defaultFallbackCommands(
@@ -117,8 +125,11 @@ export async function probeCommandVersion(opts: {
       };
     }
   }
+  const isExplicitPath = primary.includes('/') || primary.includes('\\');
   return {
     ok: false,
-    reason: `Command '${primary}' not found in PATH`,
+    reason: isExplicitPath
+      ? `Command '${primary}' not found`
+      : `Command '${primary}' not found in PATH`,
   };
 }

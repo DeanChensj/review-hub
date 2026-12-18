@@ -112,7 +112,7 @@ export class CodexHarnessDriver implements HarnessDriver {
           authenticated: false,
           version: probe.version,
           reason:
-            "Not signed in — run 'codex login' (or set OPENAI_API_KEY)",
+            "Not signed in — sign in via ChatGPT / 'codex login' (or set OPENAI_API_KEY)",
         };
       }
       if (CODEX_LOGGED_IN_REGEX.test(combined)) {
@@ -140,7 +140,7 @@ export class CodexHarnessDriver implements HarnessDriver {
           authenticated: false,
           version: probe.version,
           reason:
-            "Not signed in — run 'codex login' (or set OPENAI_API_KEY)",
+            "Not signed in — sign in via ChatGPT / 'codex login' (or set OPENAI_API_KEY)",
         };
       }
       return {

@@ -167,7 +167,8 @@ process.stdin.on('end', () => {
       available: false,
       authenticated: false,
       version: 'codex-cli 0.169.0',
-      reason: "Not signed in — run 'codex login' (or set OPENAI_API_KEY)",
+      reason:
+        "Not signed in — sign in via ChatGPT / 'codex login' (or set OPENAI_API_KEY)",
     });
   });
 
