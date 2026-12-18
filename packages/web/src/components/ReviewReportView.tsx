@@ -1,14 +1,20 @@
 import type {
   CrossCheckResult,
   DraftComment,
+  LinkedIssue,
   PrLocalState,
+  PullRequestDetail,
+  ReviewContextSource,
   ReviewSession,
 } from '@review-hub/shared';
 import {
   ArrowRight,
+  BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  CircleDot,
+  ExternalLink,
   GitCompareArrows,
   ListChecks,
   Play,
@@ -16,7 +22,8 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { sanitizeUrl } from '../lib/markdown.js';
 import { stripRedundantReportHeader } from '../lib/report.js';
 import {
   formatToolTraceEntry,
@@ -27,6 +34,7 @@ import { RichMarkdown } from './RichMarkdown.js';
 
 interface ReviewReportViewProps {
   theme: 'light' | 'dark';
+  pr?: PullRequestDetail | null;
   session: ReviewSession | null;
   localState: PrLocalState | null;
   drafts: DraftComment[];
@@ -101,8 +109,41 @@ function severityPillClass(severity: DraftComment['severity']): string {
   return 'bg-amber-500/12 text-amber-700 dark:text-amber-400';
 }
 
+function summarizeContextSources(sources: ReviewContextSource[]): string {
+  const repoRules = sources.filter(
+    (s) => s.source === 'repo' && s.kind !== 'skill',
+  ).length;
+  const skills = sources.filter((s) => s.kind === 'skill').length;
+  const localPrefs = sources.filter(
+    (s) => s.source === 'user' && s.kind !== 'skill',
+  ).length;
+
+  const parts: string[] = [];
+  if (repoRules > 0) {
+    parts.push(`${repoRules} repo rule${repoRules === 1 ? '' : 's'}`);
+  }
+  if (skills > 0) {
+    parts.push(`${skills} review skill${skills === 1 ? '' : 's'}`);
+  }
+  if (localPrefs > 0) {
+    parts.push(`${localPrefs} local agent md${localPrefs === 1 ? '' : 's'}`);
+  }
+  return parts.length > 0
+    ? `Review context: ${parts.join(' · ')}`
+    : `Review context: ${sources.length} source${sources.length === 1 ? '' : 's'}`;
+}
+
+function formatIssueRef(issue: LinkedIssue, pr?: PullRequestDetail | null): string {
+  const sameRepo =
+    pr &&
+    issue.owner.toLowerCase() === pr.owner.toLowerCase() &&
+    issue.repo.toLowerCase() === pr.repo.toLowerCase();
+  return sameRepo ? `#${issue.number}` : `${issue.owner}/${issue.repo}#${issue.number}`;
+}
+
 export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   theme,
+  pr = null,
   session,
   localState,
   drafts,
@@ -121,7 +162,26 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   onDeleteDraft,
 }) => {
   const [traceOpen, setTraceOpen] = useState(false);
+  const [contextOpen, setContextOpen] = useState(false);
+  const [expandedIssueKey, setExpandedIssueKey] = useState<string | null>(null);
   const anyRunning = isRunning || crossCheckRunning;
+
+  useEffect(() => {
+    setExpandedIssueKey(null);
+    setContextOpen(false);
+    setTraceOpen(false);
+  }, [pr?.id]);
+
+  const linkedIssues = pr?.linkedIssues ?? [];
+  const contextSources = session?.contextSources ?? [];
+  const expandedIssue = useMemo(() => {
+    if (!expandedIssueKey) return null;
+    return (
+      linkedIssues.find(
+        (i) => `${i.owner}/${i.repo}#${i.number}` === expandedIssueKey,
+      ) ?? null
+    );
+  }, [linkedIssues, expandedIssueKey]);
 
   const verdict =
     crossCheckResult?.combinedVerdict ??
@@ -171,13 +231,133 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     verdict ||
       summary ||
       cleanedWalkthrough ||
-      (session?.mode !== 'chat' && formattedTrace.length > 0),
+      (session?.mode !== 'chat' &&
+        (formattedTrace.length > 0 || contextSources.length > 0)),
   );
   const verdictStyle = verdict ? verdictBadgeClass(verdict) : null;
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--rh-bg)]">
       <div className="mx-auto max-w-[820px] space-y-5 px-6 py-6">
+        {linkedIssues.length > 0 && (
+          <section className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--rh-muted)]">
+                <CircleDot className="h-3.5 w-3.5 text-emerald-500" />
+                <span>Linked Issues</span>
+                <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-[var(--rh-muted)]">
+                  {linkedIssues.length}
+                </span>
+              </span>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {linkedIssues.map((issue) => {
+                  const key = `${issue.owner}/${issue.repo}#${issue.number}`;
+                  const active = expandedIssueKey === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() =>
+                        setExpandedIssueKey((cur) => (cur === key ? null : key))
+                      }
+                      aria-expanded={active}
+                      className={`inline-flex max-w-[340px] items-center gap-1.5 rounded-md border px-2 py-1 text-left transition ${
+                        active
+                          ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-text)]'
+                          : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          issue.state === 'OPEN'
+                            ? 'bg-emerald-500'
+                            : 'bg-purple-500/80'
+                        }`}
+                        title={issue.state}
+                      />
+                      <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-[var(--rh-accent)]">
+                        {formatIssueRef(issue, pr)}
+                      </span>
+                      <span className="truncate text-[11.5px]">{issue.title}</span>
+                      <span className="shrink-0 rounded bg-[var(--rh-surface-2)] px-1 py-0.5 font-mono text-[9.5px] uppercase text-[var(--rh-muted)]">
+                        {issue.relation === 'closing' ? 'closes' : 'ref'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {expandedIssue && (() => {
+              const safeUrl = sanitizeUrl(expandedIssue.url);
+              return (
+                <div className="mt-3 space-y-2.5 border-t border-[var(--rh-border)] pt-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-[12.5px] font-semibold text-[var(--rh-text)]">
+                        {formatIssueRef(expandedIssue, pr)} — {expandedIssue.title}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--rh-muted)]">
+                        <span className="font-mono">{expandedIssue.state}</span>
+                        {expandedIssue.author && <span>by @{expandedIssue.author}</span>}
+                        {expandedIssue.labels.map((label) => (
+                          <span
+                            key={label}
+                            className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-text-secondary)]"
+                          >
+                            {label}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    {safeUrl && (
+                      <a
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--rh-border)] px-2 py-1 text-[11px] font-medium text-[var(--rh-accent)] transition hover:border-[var(--rh-accent-border)] hover:bg-[var(--rh-accent-soft)]"
+                      >
+                        <span>Open issue</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
+
+                  {expandedIssue.body.trim() && (
+                    <div className="max-h-56 overflow-y-auto rounded-lg bg-[var(--rh-surface-2)]/55 px-3 py-2">
+                      <RichMarkdown
+                        content={expandedIssue.body}
+                        theme={theme}
+                        size="compact"
+                      />
+                    </div>
+                  )}
+
+                  {expandedIssue.comments.length > 0 && (
+                    <div className="space-y-1.5 text-[11px]">
+                      <div className="font-medium text-[var(--rh-muted)]">
+                        Recent discussion ({expandedIssue.comments.length})
+                      </div>
+                      {expandedIssue.comments.slice(-3).map((c, idx) => (
+                        <div
+                          key={`${c.author}-${c.createdAt}-${idx}`}
+                          className="rounded-md bg-[var(--rh-bg)] px-2.5 py-1.5 text-[var(--rh-text-secondary)]"
+                        >
+                          <span className="font-mono font-medium text-[var(--rh-text)]">
+                            @{c.author}:
+                          </span>{' '}
+                          <span className="line-clamp-2">{c.body}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </section>
+        )}
+
         {deltaInfo?.available && !anyRunning && onVerifyFixes && (
           <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-500/30 bg-sky-500/8 px-4 py-3 text-xs">
             <div className="space-y-0.5">
@@ -296,9 +476,73 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
               </div>
             )}
 
+            {/* Lightweight collapsible Loaded Review Context strip */}
+            {contextSources.length > 0 && (
+              <div
+                className={`mx-5 mb-3 overflow-hidden rounded-lg bg-[var(--rh-surface-2)]/65 text-xs ${
+                  !(verdict || summary) ? 'mt-4' : ''
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => setContextOpen((o) => !o)}
+                  className="flex w-full items-center justify-between px-3 py-2 text-left text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                >
+                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                    <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--rh-accent)]" />
+                    <span className="truncate">{summarizeContextSources(contextSources)}</span>
+                    {contextOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                  </span>
+                  <span className="shrink-0 pl-2 font-mono text-[11px] tabular-nums">
+                    {contextSources.length} loaded
+                  </span>
+                </button>
+
+                {contextOpen && (
+                  <div className="max-h-52 space-y-1.5 overflow-y-auto border-t border-[var(--rh-border)] px-3 py-2.5 text-[11px]">
+                    {contextSources.map((src, idx) => (
+                      <div
+                        key={`${src.source}-${src.path}-${idx}`}
+                        className="flex flex-wrap items-center gap-2"
+                      >
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase ${
+                            src.source === 'user'
+                              ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                              : 'bg-[var(--rh-surface)] text-[var(--rh-muted)]'
+                          }`}
+                        >
+                          {src.source === 'user' ? 'local' : 'repo'}
+                        </span>
+                        <span className="shrink-0 rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--rh-accent)]">
+                          {src.kind}
+                        </span>
+                        <span className="min-w-0 truncate font-mono text-[var(--rh-text-secondary)]">
+                          {src.path}
+                        </span>
+                        {src.reason && (
+                          <span className="shrink-0 text-[10.5px] text-[var(--rh-muted)]">
+                            {src.reason}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Lightweight collapsible 1-line Read-Only Tool Trace */}
             {formattedTrace.length > 0 && (
-              <div className="mx-5 mb-4 overflow-hidden rounded-lg bg-[var(--rh-surface-2)]/65 text-xs">
+              <div
+                className={`mx-5 mb-4 overflow-hidden rounded-lg bg-[var(--rh-surface-2)]/65 text-xs ${
+                  !(verdict || summary || contextSources.length > 0) ? 'mt-4' : ''
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => setTraceOpen((o) => !o)}
@@ -356,7 +600,10 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
             {cleanedWalkthrough && (
               <div
                 className={`px-5 pb-5 ${
-                  verdict || summary || formattedTrace.length > 0
+                  verdict ||
+                  summary ||
+                  contextSources.length > 0 ||
+                  formattedTrace.length > 0
                     ? 'border-t border-[var(--rh-border)] pt-4'
                     : 'pt-5'
                 }`}

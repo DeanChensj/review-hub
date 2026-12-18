@@ -225,6 +225,7 @@ export function App() {
               {hub.activeTab === 'report' && (
                 <ReviewReportView
                   theme={hub.resolvedTheme}
+                  pr={hub.bundle.pr}
                   session={hub.reportSession}
                   localState={hub.bundle.localState}
                   drafts={hub.drafts}

@@ -55,7 +55,7 @@ packages/
 │   │   └── registry.ts         # Built-in, override (`harnessCommands` / `REVIEW_HUB_*_BIN`), & custom ACP registration
 │   ├── core/
 │   │   ├── worktree.ts         # Detached read-only git worktree pool (`~/.review-hub/worktrees`) & bare repo cache
-│   │   ├── rules.ts            # Repo review rules discovery (`AGENTS.md`, `CLAUDE.md`, `.github/review*.md`)
+│   │   ├── rules.ts            # Smart repo + user-local review skill, scoped rule, & agent MD discovery
 │   │   ├── action-plan.ts      # State-machine `json:review_action_plan` extractor & draft reconciler
 │   │   ├── review-runner.ts    # PR review orchestration, follow-up Q&A, & multi-harness Cross-Check
 │   │   └── delta.ts            # `lastReviewedSha..headSha` incremental Verify Fixes & thread verification
@@ -116,7 +116,9 @@ flowchart LR
 2. **Worktree Isolation (`WorktreeManager`)**:
    - Checks user-configured/discovered local clones first, or maintains a bare clone cache under `~/.review-hub/repos/`.
    - Checks out the exact PR `headSha` into a detached worktree at `~/.review-hub/worktrees/<owner>-<repo>/pr-<number>`. Never mutates your active working copy.
-3. **Repo Rules Discovery (`rules.ts`)**: Collects `AGENTS.md`, `CLAUDE.md`, `.github/review*.md`, and custom configured rubrics from the checked-out PR commit and injects them into Turn 1 and Delta Verify prompts.
+3. **Linked Issues & Smart Context Discovery (`github.ts`, `rules.ts`)**:
+   - `GitHubForgeProvider.getPullRequest()` fetches `closingIssuesReferences` and performs best-effort GraphQL resolution for non-closing issue references in the PR title/body, injecting linked issue descriptions and recent comments into initial review, ad-hoc chat, and Delta Verify prompts.
+   - `discoverRepoRules()` runs a multi-tier discovery pipeline across the checked-out PR worktree (configured `rubricGlobs`, root & nested agent MDs such as `AGENTS.md`/`AGENTS.override.md`/`CLAUDE.md`/`GEMINI.md`/`.github/copilot-instructions.md`, frontmatter glob-scoped rules under `.cursor/rules`, `.claude/rules`, `.github/instructions`, etc., and review-relevant repo skills/commands) plus user-local review context (`~/.review-hub/REVIEW.md|AGENTS.md|rules|skills`, configured `extraSkillDirs`, ecosystem review skills/commands/rules under `~/.agents`, `~/.claude`, `~/.codex`, `~/.gemini/antigravity`, etc., and capped global agent MDs), with realpath/content-hash deduplication and symlink-escape protection. Loaded sources are persisted on each `ReviewSession.contextSources`.
 4. **Read-Only Agent Execution (`HarnessDriver`)**:
    - Spawns the chosen harness (`acp`, `claude`, `codex`, or custom ACP command) inside the detached worktree.
    - Streams `text_delta`, `tool_call`, `permission_request`, `session_id`, `done`, and `error` events over SSE (`/api/events`).
@@ -180,7 +182,7 @@ All agent integrations implement `HarnessDriver` (`startSession` + optional `sen
 
 ```bash
 review-hub serve [--port 4317] [--no-open]   # Start localhost daemon + cockpit UI (auto-opens browser on macOS & Linux)
-review-hub doctor                            # Verify gh auth, node:sqlite, harnesses, and worktree paths
+review-hub doctor                            # Verify gh auth, node:sqlite, harnesses, and local review skills/agent MDs
 review-hub inbox [--limit <n>]               # List open GitHub PR review requests in terminal
 review-hub pr <url|owner/repo#num> [opts]    # Run single-PR review (--harness, --model)
 review-hub verify <url|owner/repo#num>       # Run Delta Verify Fixes (--base <sha>, --harness, --model)

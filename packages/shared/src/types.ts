@@ -68,11 +68,34 @@ export const PullRequestSummarySchema = z.object({
 });
 export type PullRequestSummary = z.infer<typeof PullRequestSummarySchema>;
 
+export const LinkedIssueCommentSchema = z.object({
+  author: z.string(),
+  body: z.string(),
+  createdAt: z.string(),
+});
+export type LinkedIssueComment = z.infer<typeof LinkedIssueCommentSchema>;
+
+export const LinkedIssueSchema = z.object({
+  number: z.number().int().positive(),
+  owner: z.string(),
+  repo: z.string(),
+  title: z.string(),
+  body: z.string(),
+  url: z.string(),
+  state: z.enum(['OPEN', 'CLOSED']),
+  author: z.string().optional(),
+  labels: z.array(z.string()).default([]),
+  relation: z.enum(['closing', 'referenced']).default('closing'),
+  comments: z.array(LinkedIssueCommentSchema).default([]),
+});
+export type LinkedIssue = z.infer<typeof LinkedIssueSchema>;
+
 export const PullRequestDetailSchema = PullRequestSummarySchema.extend({
   body: z.string(),
   nodeId: z.string(),
   mergeable: z.enum(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']).optional(),
   commitsCount: z.number().int().nonnegative(),
+  linkedIssues: z.array(LinkedIssueSchema).optional(),
 });
 export type PullRequestDetail = z.infer<typeof PullRequestDetailSchema>;
 
@@ -207,6 +230,16 @@ export const ToolTraceEntrySchema = z.object({
 });
 export type ToolTraceEntry = z.infer<typeof ToolTraceEntrySchema>;
 
+export const ReviewContextSourceSchema = z.object({
+  path: z.string(),
+  source: z.enum(['repo', 'user']),
+  kind: z.enum(['agent-md', 'rule', 'skill']),
+  label: z.string().optional(),
+  reason: z.string().optional(),
+  truncated: z.boolean().optional(),
+});
+export type ReviewContextSource = z.infer<typeof ReviewContextSourceSchema>;
+
 export const ReviewSessionSchema = z.object({
   id: z.string(),
   prId: z.string(),
@@ -221,6 +254,7 @@ export const ReviewSessionSchema = z.object({
   walkthroughMarkdown: z.string(),
   actionPlan: ReviewActionPlanSchema.nullable(),
   toolTrace: z.array(ToolTraceEntrySchema).optional(),
+  contextSources: z.array(ReviewContextSourceSchema).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -390,6 +424,8 @@ export const ReviewHubConfigSchema = z.object({
   rubricGlobs: z
     .array(z.string())
     .default(['AGENTS.md', 'CLAUDE.md', '.github/review*.md']),
+  discoverLocalContext: z.boolean().optional(),
+  extraSkillDirs: z.array(z.string().trim().min(1)).optional(),
 });
 export type ReviewHubConfig = z.infer<typeof ReviewHubConfigSchema>;
 

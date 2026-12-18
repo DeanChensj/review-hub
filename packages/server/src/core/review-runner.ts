@@ -26,7 +26,11 @@ import {
   buildInitialReviewPrompt,
   parseReviewActionPlan,
 } from './action-plan.js';
-import { discoverRepoRules, DiscoverRepoRulesResult } from './rules.js';
+import {
+  discoverRepoRules,
+  DiscoverRepoRulesResult,
+  toReviewContextSources,
+} from './rules.js';
 import { WorktreeManager } from './worktree.js';
 
 export interface ReviewRunnerDependencies {
@@ -35,6 +39,8 @@ export interface ReviewRunnerDependencies {
   worktrees: WorktreeManager;
   harnesses: HarnessRegistry;
   config: ReviewHubConfig;
+  userHomeDir?: string;
+  reviewHubHomeDir?: string;
 }
 
 export interface PreparedPrContext {
@@ -216,6 +222,8 @@ export class ReviewRunner {
   private readonly worktrees: WorktreeManager;
   private readonly harnesses: HarnessRegistry;
   private readonly config: ReviewHubConfig;
+  private readonly userHomeDir?: string;
+  private readonly reviewHubHomeDir?: string;
 
   constructor(deps: ReviewRunnerDependencies) {
     this.forge = deps.forge;
@@ -223,6 +231,8 @@ export class ReviewRunner {
     this.worktrees = deps.worktrees;
     this.harnesses = deps.harnesses;
     this.config = deps.config;
+    this.userHomeDir = deps.userHomeDir;
+    this.reviewHubHomeDir = deps.reviewHubHomeDir;
   }
 
   private resolveDriver(preferredId?: string): Promise<HarnessDriver> {
@@ -276,6 +286,10 @@ export class ReviewRunner {
       worktreePath: wt.worktreePath,
       changedFiles: diff.files.map((f) => f.path),
       rubricGlobs: this.config.rubricGlobs,
+      includeUserLocal: this.config.discoverLocalContext ?? true,
+      userHomeDir: this.userHomeDir,
+      reviewHubHomeDir: this.reviewHubHomeDir,
+      extraSkillDirs: this.config.extraSkillDirs,
     });
 
     return {
@@ -300,6 +314,7 @@ export class ReviewRunner {
         number: opts.number,
       }));
     const { pr, diff, threads, worktreePath, rules } = ctx;
+    const contextSources = toReviewContextSources(rules.files);
 
     const prompt = buildInitialReviewPrompt({
       pr,
@@ -353,6 +368,7 @@ export class ReviewRunner {
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: fullText,
         toolTrace,
+        contextSources,
       });
       opts.onEvent?.({
         type: 'session_error',
@@ -368,6 +384,7 @@ export class ReviewRunner {
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: fullText,
         toolTrace,
+        contextSources,
       });
       opts.onEvent?.({
         type: 'session_error',
@@ -394,6 +411,7 @@ export class ReviewRunner {
         walkthroughMarkdown: parsed.walkthroughMarkdown,
         actionPlan: parsed.actionPlan,
         toolTrace,
+        contextSources,
       }) ?? session;
 
     let drafts: DraftComment[] = this.store.listDraftsByPr(pr.id);
@@ -838,6 +856,7 @@ export class ReviewRunner {
       number: opts.number,
     });
     const { pr, diff, threads, worktreePath, rules } = ctx;
+    const contextSources = toReviewContextSources(rules.files);
 
     const currentDrafts = this.store.listDraftsByPr(pr.id);
     const cleanQuestion = opts.question.trim();
@@ -895,6 +914,7 @@ export class ReviewRunner {
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: '',
         toolTrace,
+        contextSources,
       });
       opts.onEvent?.({
         type: 'session_error',
@@ -910,6 +930,7 @@ export class ReviewRunner {
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: '',
         toolTrace,
+        contextSources,
       });
       opts.onEvent?.({
         type: 'session_error',
@@ -933,6 +954,7 @@ export class ReviewRunner {
         walkthroughMarkdown: '',
         actionPlan: parsed.actionPlan,
         toolTrace,
+        contextSources,
       }) ?? session;
 
     let drafts = currentDrafts;

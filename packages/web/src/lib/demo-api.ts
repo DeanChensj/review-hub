@@ -157,8 +157,14 @@ export async function demoFetchInbox(
     })
     .slice(0, limit)
     .map((item) => {
-      const { body: _b, nodeId: _n, mergeable: _m, commitsCount: _c, ...summary } =
-        item.pr;
+      const {
+        body: _b,
+        nodeId: _n,
+        mergeable: _m,
+        commitsCount: _c,
+        linkedIssues: _l,
+        ...summary
+      } = item.pr;
       const hasNewCommits = Boolean(
         item.localState?.lastReviewedSha &&
           item.localState.lastReviewedSha !== item.pr.headSha,
@@ -305,6 +311,7 @@ export async function demoTriggerPrReview(
         { kind: 'tool', toolName: 'read_file', detail: fixture.diff.files[0]?.path ?? 'diff' },
         { kind: 'perm', toolName: 'read_file', detail: "Allowed read-only 'read' tool", granted: true },
       ],
+      contextSources: existing?.contextSources ?? [],
       createdAt: now,
       updatedAt: now,
     };

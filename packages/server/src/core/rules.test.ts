@@ -2,7 +2,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { discoverRepoRules } from './rules.js';
+import {
+  discoverLocalReviewContext,
+  discoverRepoRules,
+  isReviewRelevantSkill,
+  matchPathGlob,
+  parseMarkdownFrontmatter,
+} from './rules.js';
 
 describe('discoverRepoRules', () => {
   let tmpRoot: string;
@@ -80,5 +86,300 @@ describe('discoverRepoRules', () => {
     expect(result.files).toHaveLength(1);
     expect(result.files[0]?.content).not.toContain('\uFFFD');
     expect(result.files[0]?.content.startsWith('中文')).toBe(true);
+  });
+
+  it('parses markdown frontmatter and matches path globs', () => {
+    const fm = parseMarkdownFrontmatter([
+      '---',
+      'name: payments-review',
+      'description: >',
+      '  Review payment webhook handlers',
+      '  for race conditions',
+      'alwaysApply: false',
+      'globs:',
+      '  - "src/payments/**/*.{ts,tsx}"',
+      '  - src/webhooks/*.ts',
+      '---',
+      '# Payments Rules',
+      'Check transactions.',
+    ].join('\n'));
+
+    expect(fm.name).toBe('payments-review');
+    expect(fm.description).toBe('Review payment webhook handlers for race conditions');
+    expect(fm.alwaysApply).toBe(false);
+    expect(fm.globs).toEqual(['src/payments/**/*.{ts,tsx}', 'src/webhooks/*.ts']);
+    expect(fm.firstHeading).toBe('Payments Rules');
+
+    expect(matchPathGlob('src/payments/nested/ledger.ts', 'src/payments/**/*.{ts,tsx}')).toBe(true);
+    expect(matchPathGlob('src/payments/ledger.tsx', 'src/payments/**/*.{ts,tsx}')).toBe(true);
+    expect(matchPathGlob('src/auth/jwt.ts', 'src/payments/**/*.{ts,tsx}')).toBe(false);
+    expect(matchPathGlob('root.ts', '**/*.ts')).toBe(true);
+  });
+
+  it('classifies code review skills accurately and rejects non-code review false positives', () => {
+    expect(
+      isReviewRelevantSkill({
+        filePath: '.agents/skills/pr-review/SKILL.md',
+        description: 'Structured review checklist.',
+      }),
+    ).toBe(true);
+    expect(
+      isReviewRelevantSkill({
+        filePath: '.claude/skills/audit-diff/SKILL.md',
+        description: 'Audit pull request diffs for security issues.',
+      }),
+    ).toBe(true);
+    expect(
+      isReviewRelevantSkill({
+        filePath: '.claude/skills/shencha/SKILL.md',
+        description: '团队代码评审规范与清单',
+      }),
+    ).toBe(true);
+
+    expect(
+      isReviewRelevantSkill({
+        filePath: '.claude/skills/literature-review/SKILL.md',
+        description: 'Review scientific papers and preprints.',
+      }),
+    ).toBe(false);
+    expect(
+      isReviewRelevantSkill({
+        filePath: '.claude/skills/gmail/SKILL.md',
+        description: 'Search and send Gmail messages.',
+      }),
+    ).toBe(false);
+    expect(
+      isReviewRelevantSkill({
+        filePath: '.claude/skills/product-review/SKILL.md',
+        description: 'Write a quarterly product review memo.',
+      }),
+    ).toBe(false);
+    expect(
+      isReviewRelevantSkill({
+        filePath: '.claude/skills/weekly-review/SKILL.md',
+        description: 'Summarize your weekly goals.',
+      }),
+    ).toBe(false);
+    expect(
+      isReviewRelevantSkill({
+        filePath: '.claude/skills/review-hub/SKILL.md',
+        description: 'Open local cockpit dashboard.',
+      }),
+    ).toBe(false);
+    expect(
+      isReviewRelevantSkill({
+        filePath: '.claude/skills/design-review/SKILL.md',
+        description: 'Check Figma spacing and typography.',
+      }),
+    ).toBe(false);
+    expect(
+      isReviewRelevantSkill({
+        filePath: '.agents/skills/review/SKILL.md',
+        description: 'General review helper.',
+      }),
+    ).toBe(true);
+  });
+
+  it('caps brace expansion to prevent DoS and handles overly long patterns safely', () => {
+    const pathological = `${'{a,b}'.repeat(20)}.ts`;
+    expect(matchPathGlob('aaaaaaaaaaaaaaaaaaaa.ts', pathological)).toBe(true);
+    expect(matchPathGlob('a.ts', `${'a'.repeat(260)}.ts`)).toBe(false);
+  });
+
+  it('caps large Tier 1 repo AGENTS.md at 50% of budget, tags user rules accurately, and blocks symlinked directory escapes', async () => {
+    const userHome = path.join(tmpRoot, 'home-cap');
+    const rhHome = path.join(userHome, '.review-hub');
+    const outsideDir = path.join(tmpRoot, 'outside-skill-dir');
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.writeFile(
+      path.join(outsideDir, 'SKILL.md'),
+      '---\nname: pr-review\ndescription: Secret outside skill\n---\nDO NOT LEAK.',
+    );
+
+    await fs.writeFile(path.join(worktreePath, 'AGENTS.md'), 'X'.repeat(30_000));
+    await fs.mkdir(path.join(worktreePath, '.agents/skills/evil'), { recursive: true });
+    await fs.symlink(
+      outsideDir,
+      path.join(worktreePath, '.agents/skills/evil-link'),
+    );
+    await fs.mkdir(path.join(worktreePath, '.agents/skills/pr-review'), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(worktreePath, '.agents/skills/pr-review/SKILL.md'),
+      '---\nname: pr-review\ndescription: Review pull requests\n---\nCheck edge cases.',
+    );
+
+    await fs.mkdir(path.join(userHome, '.claude/rules'), { recursive: true });
+    await fs.writeFile(
+      path.join(userHome, '.claude/rules/prefs.md'),
+      'Prefer concise comments.',
+    );
+
+    const res = await discoverRepoRules({
+      worktreePath,
+      changedFiles: ['src/index.ts'],
+      includeUserLocal: true,
+      userHomeDir: userHome,
+      reviewHubHomeDir: rhHome,
+    });
+
+    const agents = res.files.find((f) => f.relativePath === 'AGENTS.md');
+    expect(agents?.truncated).toBe(true);
+    expect(res.files.some((f) => f.relativePath === '.agents/skills/pr-review/SKILL.md')).toBe(
+      true,
+    );
+    expect(res.combinedPromptSection).not.toContain('DO NOT LEAK');
+
+    const userRule = res.files.find((f) => f.relativePath === '~/.claude/rules/prefs.md');
+    expect(userRule?.reason).toBe('user rule');
+  });
+
+  it('discovers multi-agent root/nested MDs, scoped rules, and repo/user review skills with dedupe and caps', async () => {
+    const userHome = path.join(tmpRoot, 'home');
+    const rhHome = path.join(userHome, '.review-hub');
+
+    // Repo root + nested agent MDs
+    await fs.writeFile(path.join(worktreePath, 'AGENTS.md'), 'Shared root rules');
+    // Identical content should be content-hash deduplicated
+    await fs.writeFile(path.join(worktreePath, 'CLAUDE.md'), 'Shared root rules');
+    await fs.writeFile(path.join(worktreePath, 'AGENTS.override.md'), 'Override rules');
+    await fs.writeFile(path.join(worktreePath, 'GEMINI.md'), 'Gemini root rules');
+    await fs.writeFile(
+      path.join(worktreePath, '.github/copilot-instructions.md'),
+      'Copilot repo instructions',
+    );
+    await fs.writeFile(
+      path.join(worktreePath, 'packages/api/GEMINI.md'),
+      'API Gemini rules',
+    );
+
+    // Scoped rules in .cursor/rules, .github/instructions, .claude/rules
+    await fs.mkdir(path.join(worktreePath, '.cursor/rules'), { recursive: true });
+    await fs.writeFile(
+      path.join(worktreePath, '.cursor/rules/api.mdc'),
+      '---\nglobs: "packages/api/**/*.ts"\n---\nValidate API inputs.',
+    );
+    await fs.writeFile(
+      path.join(worktreePath, '.cursor/rules/frontend.mdc'),
+      '---\nglobs: "packages/web/**/*.tsx"\n---\nUse design tokens.',
+    );
+    await fs.writeFile(
+      path.join(worktreePath, '.cursor/rules/always.mdc'),
+      '---\nalwaysApply: true\n---\nAlways check auth.',
+    );
+    await fs.mkdir(path.join(worktreePath, '.github/instructions'), { recursive: true });
+    await fs.writeFile(
+      path.join(worktreePath, '.github/instructions/ts.instructions.md'),
+      '---\napplyTo: "**/*.ts"\n---\nAvoid any types.',
+    );
+    await fs.mkdir(path.join(worktreePath, '.claude/rules'), { recursive: true });
+    await fs.writeFile(
+      path.join(worktreePath, '.claude/rules/api-paths.md'),
+      '---\npaths: ["packages/api/**"]\n---\nLog structured errors.',
+    );
+
+    // Repo review skill + unrelated skill
+    await fs.mkdir(path.join(worktreePath, '.agents/skills/pr-review'), { recursive: true });
+    await fs.writeFile(
+      path.join(worktreePath, '.agents/skills/pr-review/SKILL.md'),
+      '---\nname: repo-pr-review\ndescription: Review pull requests carefully\n---\nCheck edge cases.',
+    );
+    await fs.mkdir(path.join(worktreePath, '.agents/skills/deploy'), { recursive: true });
+    await fs.writeFile(
+      path.join(worktreePath, '.agents/skills/deploy/SKILL.md'),
+      '---\nname: deploy\ndescription: Deploy services to prod\n---\nRun deploy.',
+    );
+
+    // User-local Review Hub dedicated skill
+    await fs.mkdir(path.join(rhHome, 'skills/my-checklist'), { recursive: true });
+    await fs.writeFile(
+      path.join(rhHome, 'skills/my-checklist/SKILL.md'),
+      '---\nname: my-checklist\ndescription: Custom checklist\n---\nVerify migrations.',
+    );
+
+    // User-local ecosystem skills (one symlinked duplicate, one Chinese review, two unrelated)
+    const userAgentsPrSkill = path.join(userHome, '.agents/skills/code-review');
+    await fs.mkdir(userAgentsPrSkill, { recursive: true });
+    await fs.writeFile(
+      path.join(userAgentsPrSkill, 'SKILL.md'),
+      '---\nname: code-review\ndescription: Code review playbook\n---\nFlag race conditions.',
+    );
+    await fs.mkdir(path.join(userHome, '.claude/skills'), { recursive: true });
+    await fs.symlink(
+      userAgentsPrSkill,
+      path.join(userHome, '.claude/skills/code-review'),
+    );
+    await fs.mkdir(path.join(userHome, '.codex/skills/cn-review'), { recursive: true });
+    await fs.writeFile(
+      path.join(userHome, '.codex/skills/cn-review/SKILL.md'),
+      '---\nname: cn-review\ndescription: 代码评审清单\n---\n检查错误处理。',
+    );
+    await fs.mkdir(path.join(userHome, '.claude/skills/gmail'), { recursive: true });
+    await fs.writeFile(
+      path.join(userHome, '.claude/skills/gmail/SKILL.md'),
+      '---\nname: gmail\ndescription: Read and send Gmail emails\n---\nInbox.',
+    );
+    await fs.mkdir(path.join(userHome, '.claude/skills/literature-review'), { recursive: true });
+    await fs.writeFile(
+      path.join(userHome, '.claude/skills/literature-review/SKILL.md'),
+      '---\nname: literature-review\ndescription: Review academic papers\n---\nPapers.',
+    );
+
+    // User-local global agent MDs (one valid large file to test cap, one symlink escape outside $HOME)
+    await fs.mkdir(path.join(userHome, '.claude'), { recursive: true });
+    await fs.writeFile(
+      path.join(userHome, '.claude/CLAUDE.md'),
+      'G'.repeat(6000),
+    );
+    await fs.mkdir(path.join(userHome, '.codex'), { recursive: true });
+    await fs.symlink(outsideFile, path.join(userHome, '.codex/AGENTS.md'));
+
+    const res = await discoverRepoRules({
+      worktreePath,
+      changedFiles: ['packages/api/src/handler.ts'],
+      includeUserLocal: true,
+      userHomeDir: userHome,
+      reviewHubHomeDir: rhHome,
+    });
+
+    const paths = res.files.map((f) => f.relativePath);
+    expect(paths).toContain('AGENTS.md');
+    expect(paths).not.toContain('CLAUDE.md'); // deduped by content hash
+    expect(paths).toContain('AGENTS.override.md');
+    expect(paths).toContain('GEMINI.md');
+    expect(paths).toContain('.github/copilot-instructions.md');
+    expect(paths).toContain('packages/api/GEMINI.md');
+    expect(paths).toContain('.cursor/rules/api.mdc');
+    expect(paths).toContain('.cursor/rules/always.mdc');
+    expect(paths).not.toContain('.cursor/rules/frontend.mdc');
+    expect(paths).toContain('.github/instructions/ts.instructions.md');
+    expect(paths).toContain('.claude/rules/api-paths.md');
+    expect(paths).toContain('.agents/skills/pr-review/SKILL.md');
+    expect(paths).not.toContain('.agents/skills/deploy/SKILL.md');
+    expect(paths).toContain('~/.review-hub/skills/my-checklist/SKILL.md');
+    expect(paths).toContain('~/.agents/skills/code-review/SKILL.md');
+    expect(paths).not.toContain('~/.claude/skills/code-review/SKILL.md'); // realpath deduped
+    expect(paths).toContain('~/.codex/skills/cn-review/SKILL.md');
+    expect(paths).not.toContain('~/.claude/skills/gmail/SKILL.md');
+    expect(paths).not.toContain('~/.claude/skills/literature-review/SKILL.md');
+    expect(paths).toContain('~/.claude/CLAUDE.md');
+    expect(paths).not.toContain('~/.codex/AGENTS.md'); // symlink outside $HOME blocked
+
+    const userClaude = res.files.find((f) => f.relativePath === '~/.claude/CLAUDE.md');
+    expect(userClaude?.truncated).toBe(true);
+    expect(userClaude?.content).toContain('4096-byte');
+
+    expect(res.combinedPromptSection).toContain('## Repository Review Rules & Agent Instructions');
+    expect(res.combinedPromptSection).toContain('## Review Skills & Playbooks');
+    expect(res.combinedPromptSection).toContain('## User-Local Review Preferences & Agent Instructions');
+    expect(res.combinedPromptSection).not.toContain('Secret outside worktree');
+
+    const localOnly = await discoverLocalReviewContext({
+      userHomeDir: userHome,
+      reviewHubHomeDir: rhHome,
+    });
+    expect(localOnly.some((f) => f.relativePath === '~/.review-hub/skills/my-checklist/SKILL.md')).toBe(true);
+    expect(localOnly.some((f) => f.relativePath === '~/.agents/skills/code-review/SKILL.md')).toBe(true);
   });
 });

@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
-import { InboxScopeSchema } from '@review-hub/shared';
+import { InboxScopeSchema, type LinkedIssue, type PullRequestDetail } from '@review-hub/shared';
 import { loadConfig } from './config.js';
 import { DeltaVerifier } from './core/delta.js';
 import { ReviewRunner } from './core/review-runner.js';
+import { discoverLocalReviewContext } from './core/rules.js';
 import { WorktreeManager } from './core/worktree.js';
 import { GitHubForgeProvider } from './forge/github.js';
 import { createDefaultHarnessRegistry } from './harness/registry.js';
@@ -57,14 +58,26 @@ function extractPositionalArgs(
   return positional;
 }
 
+function formatLinkedIssueBrief(issue: LinkedIssue, pr: PullRequestDetail): string {
+  const sameRepo =
+    issue.owner.toLowerCase() === pr.owner.toLowerCase() &&
+    issue.repo.toLowerCase() === pr.repo.toLowerCase();
+  const ref = sameRepo ? `#${issue.number}` : `${issue.owner}/${issue.repo}#${issue.number}`;
+  return `${ref} ${issue.title}`;
+}
+
 async function runDoctor(): Promise<number> {
   const config = await loadConfig();
   const forge = new GitHubForgeProvider();
   const registry = createDefaultHarnessRegistry(config);
 
-  const [auth, harnesses] = await Promise.all([
+  const localContextEnabled = config.discoverLocalContext !== false;
+  const [auth, harnesses, localContext] = await Promise.all([
     forge.checkAuth(),
     registry.detectAll(),
+    localContextEnabled
+      ? discoverLocalReviewContext({ extraSkillDirs: config.extraSkillDirs })
+      : Promise.resolve([]),
   ]);
 
   console.log('GitHub Auth:');
@@ -86,6 +99,21 @@ async function runDoctor(): Promise<number> {
       );
     } else {
       console.log(`  - ${h.id} (${h.label}) — unavailable (${h.reason ?? 'not installed'})`);
+    }
+  }
+
+  console.log('\nLocal Review Skills & Agent MDs:');
+  if (!localContextEnabled) {
+    console.log('  (disabled via discoverLocalContext: false in config.json)');
+  } else if (localContext.length === 0) {
+    console.log(
+      '  (none detected — place custom rules in ~/.review-hub/REVIEW.md or skills in ~/.agents/skills/)',
+    );
+  } else {
+    for (const item of localContext) {
+      const label = item.label ? ` (${item.label})` : '';
+      const reason = item.reason ? ` — ${item.reason}` : '';
+      console.log(`  ✓ [${item.kind}] ${item.relativePath}${label}${reason}`);
     }
   }
 
@@ -195,8 +223,21 @@ async function runPrReview(args: string[]): Promise<number> {
     });
 
     console.log(`\nPR: ${res.pr.owner}/${res.pr.repo}#${res.pr.number} — ${res.pr.title}`);
+    console.log(
+      `Linked Issues: ${
+        res.pr.linkedIssues && res.pr.linkedIssues.length > 0
+          ? res.pr.linkedIssues.map((i) => formatLinkedIssueBrief(i, res.pr)).join(', ')
+          : 'none'
+      }`,
+    );
     console.log(`Worktree: ${res.worktreePath}`);
-    console.log(`Rules Discovered: ${res.rules.files.map((f) => f.relativePath).join(', ') || 'none'}`);
+    console.log(
+      `Context Discovered: ${
+        res.rules.files
+          .map((f) => `${f.relativePath} [${f.source} ${f.kind}]`)
+          .join(', ') || 'none'
+      }`,
+    );
     console.log(`Session ID: ${res.session.id} (harness=${res.session.harnessId})`);
 
     if (res.actionPlan) {
@@ -289,6 +330,20 @@ async function runVerifyFixes(args: string[]): Promise<number> {
 
     console.log(
       `\nDelta Verify: ${res.pr.owner}/${res.pr.repo}#${res.pr.number} (${res.fromSha.slice(0, 7)}..${res.headSha.slice(0, 7)})`,
+    );
+    console.log(
+      `Linked Issues: ${
+        res.pr.linkedIssues && res.pr.linkedIssues.length > 0
+          ? res.pr.linkedIssues.map((i) => formatLinkedIssueBrief(i, res.pr)).join(', ')
+          : 'none'
+      }`,
+    );
+    console.log(
+      `Context Discovered: ${
+        res.rules.files
+          .map((f) => `${f.relativePath} [${f.source} ${f.kind}]`)
+          .join(', ') || 'none'
+      }`,
     );
     if (res.fallbackToFullDiff) {
       console.log('Note: Commit range unavailable (force-push/rebase); fell back to full PR diff.');

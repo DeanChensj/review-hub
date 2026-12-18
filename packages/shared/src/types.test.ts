@@ -3,10 +3,14 @@ import {
   HarnessInfoSchema,
   HarnessModelOptionSchema,
   InboxScopeSchema,
+  LinkedIssueSchema,
   makePrId,
   parsePrId,
+  PullRequestDetailSchema,
   ReviewActionPlanSchema,
+  ReviewContextSourceSchema,
   ReviewHubConfigSchema,
+  ReviewSessionSchema,
   StreamEventSchema,
 } from './types.js';
 
@@ -99,5 +103,85 @@ describe('shared schemas & PR ID helpers', () => {
     });
     expect(modelOption.id).toBe('gemini-4-neon-high');
     expect(() => HarnessModelOptionSchema.parse({ id: '', label: 'X' })).toThrow();
+  });
+
+  it('validates linked issues, context sources, and optional local context config', () => {
+    const issue = LinkedIssueSchema.parse({
+      number: 138,
+      owner: 'acme',
+      repo: 'payments-api',
+      title: 'Race condition on webhook retry',
+      body: 'Details...',
+      url: 'https://github.com/acme/payments-api/issues/138',
+      state: 'OPEN',
+    });
+    expect(issue.relation).toBe('closing');
+    expect(issue.labels).toEqual([]);
+    expect(issue.comments).toEqual([]);
+
+    const detail = PullRequestDetailSchema.parse({
+      id: 'github:acme/payments-api#142',
+      forge: 'github',
+      owner: 'acme',
+      repo: 'payments-api',
+      number: 142,
+      title: 'Fix race',
+      url: 'https://github.com/acme/payments-api/pull/142',
+      state: 'OPEN',
+      isDraft: false,
+      author: { login: 'alice' },
+      baseRef: 'main',
+      headRef: 'fix/race',
+      baseSha: '1111111',
+      headSha: '2222222',
+      additions: 10,
+      deletions: 2,
+      changedFiles: 1,
+      ciStatus: 'SUCCESS',
+      reviewState: 'NONE',
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:00:00Z',
+      labels: [],
+      body: 'Fixes #138',
+      nodeId: 'PR_142',
+      commitsCount: 1,
+      linkedIssues: [issue],
+    });
+    expect(detail.linkedIssues).toHaveLength(1);
+
+    const ctxSource = ReviewContextSourceSchema.parse({
+      path: '~/.claude/skills/code-review/SKILL.md',
+      source: 'user',
+      kind: 'skill',
+      label: 'code-review',
+      reason: 'user review skill',
+    });
+    expect(ctxSource.kind).toBe('skill');
+
+    const session = ReviewSessionSchema.parse({
+      id: 'sess-1',
+      prId: 'github:acme/payments-api#142',
+      headSha: '2222222',
+      harnessId: 'codex',
+      externalSessionId: null,
+      mode: 'full',
+      status: 'completed',
+      verdict: 'LGTM',
+      risk: 'Low',
+      summary: 'Clean.',
+      walkthroughMarkdown: 'Ok.',
+      actionPlan: null,
+      contextSources: [ctxSource],
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:00:00Z',
+    });
+    expect(session.contextSources).toHaveLength(1);
+
+    const cfgLocal = ReviewHubConfigSchema.parse({
+      discoverLocalContext: false,
+      extraSkillDirs: ['  ~/my-skills  '],
+    });
+    expect(cfgLocal.discoverLocalContext).toBe(false);
+    expect(cfgLocal.extraSkillDirs).toEqual(['~/my-skills']);
   });
 });

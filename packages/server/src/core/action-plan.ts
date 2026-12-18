@@ -1,6 +1,7 @@
 import {
   ActionPlanDraftCommentSchema,
   DraftComment,
+  LinkedIssue,
   PullRequestDetail,
   PullRequestDiff,
   ReviewActionPlan,
@@ -40,6 +41,87 @@ export interface ParsedActionPlanResult {
 }
 
 const DEFAULT_MAX_DIFF_CHARS = 60_000;
+
+export interface FormatLinkedIssuesOptions {
+  maxTotalChars?: number;
+  maxBodyChars?: number;
+  maxCommentChars?: number;
+  maxCommentsPerIssue?: number;
+}
+
+export function formatLinkedIssuesSection(
+  linkedIssues?: LinkedIssue[],
+  opts: FormatLinkedIssuesOptions = {},
+): string {
+  if (!linkedIssues || linkedIssues.length === 0) {
+    return '';
+  }
+
+  const maxTotalChars = opts.maxTotalChars ?? 12_000;
+  const maxBodyChars = opts.maxBodyChars ?? 3_000;
+  const maxCommentChars = opts.maxCommentChars ?? 400;
+  const maxCommentsPerIssue = opts.maxCommentsPerIssue ?? 5;
+
+  const header =
+    '## Linked Issues\nVerify that the pull request addresses the requirements, edge cases, and acceptance criteria described in these linked issues:';
+  const blocks: string[] = [];
+  let usedChars = header.length;
+
+  for (const issue of linkedIssues) {
+    if (usedChars >= maxTotalChars) {
+      break;
+    }
+
+    const refLabel = `${issue.owner}/${issue.repo}#${issue.number}`;
+    const metaParts = [
+      issue.relation === 'closing' ? 'closes' : 'referenced',
+      issue.state,
+      ...(issue.labels.length > 0 ? [`labels: ${issue.labels.join(', ')}`] : []),
+    ];
+    const lines: string[] = [`### ${refLabel}: ${issue.title} (${metaParts.join(' · ')})`];
+
+    const bodyTrimmed = issue.body.trim();
+    if (bodyTrimmed) {
+      const bodyText =
+        bodyTrimmed.length > maxBodyChars
+          ? `${bodyTrimmed.slice(0, maxBodyChars)}... [truncated]`
+          : bodyTrimmed;
+      lines.push(bodyText);
+    }
+
+    const recentComments = issue.comments.slice(-maxCommentsPerIssue);
+    if (recentComments.length > 0) {
+      lines.push('Recent discussion:');
+      for (const c of recentComments) {
+        const compact = c.body.replace(/\s+/g, ' ').trim();
+        const snippet =
+          compact.length > maxCommentChars
+            ? `${compact.slice(0, maxCommentChars)}...`
+            : compact;
+        lines.push(`- @${c.author}: ${snippet}`);
+      }
+    }
+
+    const block = lines.join('\n');
+    const remaining = maxTotalChars - usedChars;
+    if (remaining <= 0) {
+      break;
+    }
+    if (block.length > remaining) {
+      blocks.push(`${block.slice(0, Math.max(0, remaining - 20))}\n... [truncated]`);
+      usedChars = maxTotalChars;
+      break;
+    }
+    blocks.push(block);
+    usedChars += block.length + 2;
+  }
+
+  if (blocks.length === 0) {
+    return '';
+  }
+
+  return `${header}\n\n${blocks.join('\n\n')}`;
+}
 
 const OUTPUT_CONTRACT_INSTRUCTIONS = `
 ## Required Response Structure
@@ -104,6 +186,7 @@ export function buildInitialReviewPrompt(
     input.pr.body.trim()
       ? `## PR Description\n${input.pr.body.trim()}`
       : '',
+    formatLinkedIssuesSection(input.pr.linkedIssues),
     input.rules.combinedPromptSection,
     threadsSection,
     `## Unified Diff\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``,
@@ -183,6 +266,7 @@ export function buildAdHocChatPrompt(
     input.pr.body.trim()
       ? `## PR Description\n${input.pr.body.trim()}`
       : '',
+    formatLinkedIssuesSection(input.pr.linkedIssues),
     input.rules.combinedPromptSection,
     threadsSection,
     `## Current Active Draft Comments\n${draftsList}`,

@@ -243,6 +243,22 @@ export function createDemoDataset(): DemoDataset {
       { kind: 'tool', toolName: 'grep_search', detail: '"applyPaymentEvent" in src/' },
       { kind: 'perm', toolName: 'write_file', detail: "Denied non-read-only ACP tool kind 'write'", granted: false },
     ],
+    contextSources: [
+      { path: 'AGENTS.md', source: 'repo', kind: 'agent-md' },
+      {
+        path: '.cursor/rules/payments.mdc',
+        source: 'repo',
+        kind: 'rule',
+        reason: 'matched changed files',
+      },
+      {
+        path: '~/.agents/skills/pr-review/SKILL.md',
+        source: 'user',
+        kind: 'skill',
+        label: 'pr-review',
+        reason: 'user review skill',
+      },
+    ],
     createdAt: DEMO_EARLIER,
     updatedAt: DEMO_NOW,
   };
@@ -400,6 +416,14 @@ export function createDemoDataset(): DemoDataset {
     toolTrace: [
       { kind: 'tool', toolName: 'read_file', detail: 'src/format/currency.ts:1-60' },
     ],
+    contextSources: [
+      { path: 'AGENTS.md', source: 'repo', kind: 'agent-md' },
+      {
+        path: '.github/copilot-instructions.md',
+        source: 'repo',
+        kind: 'agent-md',
+      },
+    ],
     createdAt: DEMO_PREV,
     updatedAt: DEMO_EARLIER,
   };
@@ -440,6 +464,7 @@ export function createDemoDataset(): DemoDataset {
       watchedRepos: ['acme/payments-api', 'acme/web-checkout'],
       customAcpHarnesses: [],
       rubricGlobs: ['AGENTS.md', 'CLAUDE.md', '.github/review*.md'],
+      discoverLocalContext: false,
     },
     harnesses: [
       {
@@ -544,6 +569,39 @@ export function createDemoDataset(): DemoDataset {
           nodeId: 'PR_demo_142',
           mergeable: 'MERGEABLE',
           commitsCount: 3,
+          linkedIssues: [
+            {
+              number: 138,
+              owner: 'acme',
+              repo: 'payments-api',
+              title: 'Duplicate ledger credits on concurrent Stripe webhook retries',
+              body: [
+                'When Stripe delivers the same `payment_intent.succeeded` webhook concurrently within ~50ms, both workers pass the Redis `GET` check and double-credit the customer account.',
+                '',
+                '### Acceptance Criteria',
+                '- Enforce mutual exclusion so only one retry processes an `event.id` at a time.',
+                '- Wrap ledger entry insert and balance update in a single DB transaction.',
+                '- Ensure lock cleanup runs on transient failures so retries are not stuck in `409`.',
+              ].join('\n'),
+              url: 'https://github.com/acme/payments-api/issues/138',
+              state: 'OPEN',
+              author: 'alex-rivera',
+              labels: ['bug', 'payments', 'p0'],
+              relation: 'closing',
+              comments: [
+                {
+                  author: 'maya-lin',
+                  body: 'Working on a fix using a Redis lock + SQL transaction. Will also add a follow-up migration for `UNIQUE(event_id)` if needed.',
+                  createdAt: DEMO_PREV,
+                },
+                {
+                  author: 'alex-rivera',
+                  body: 'Please make sure a failed `applyPaymentEvent` releases the lock immediately instead of waiting for the full TTL.',
+                  createdAt: DEMO_EARLIER,
+                },
+              ],
+            },
+          ],
         },
         diff: {
           prId: pr1Id,
@@ -746,6 +804,21 @@ export function createDemoDataset(): DemoDataset {
           nodeId: 'PR_demo_319',
           mergeable: 'MERGEABLE',
           commitsCount: 1,
+          linkedIssues: [
+            {
+              number: 310,
+              owner: 'acme',
+              repo: 'auth-gateway',
+              title: 'Brief 401 spike during scheduled JWKS key rotation',
+              body: 'Edge nodes cache tokens signed with the previous `kid` for up to 5 minutes after rotation. Verification should fall back to the previous key within the grace window.',
+              url: 'https://github.com/acme/auth-gateway/issues/310',
+              state: 'OPEN',
+              author: 'priya-k',
+              labels: ['security', 'reliability'],
+              relation: 'closing',
+              comments: [],
+            },
+          ],
         },
         diff: {
           prId: pr3Id,

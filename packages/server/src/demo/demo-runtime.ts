@@ -87,8 +87,14 @@ export class DemoForgeProvider implements ForgeProvider {
       })
       .slice(0, limit)
       .map((item) => {
-        const { body: _b, nodeId: _n, mergeable: _m, commitsCount: _c, ...summary } =
-          item.pr;
+        const {
+          body: _b,
+          nodeId: _n,
+          mergeable: _m,
+          commitsCount: _c,
+          linkedIssues: _l,
+          ...summary
+        } = item.pr;
         return summary;
       });
     return items;
@@ -433,6 +439,7 @@ export async function createDemoRuntime(): Promise<{
         walkthroughMarkdown: s.walkthroughMarkdown,
         actionPlan: s.actionPlan,
         toolTrace: s.toolTrace ?? [],
+        contextSources: s.contextSources ?? [],
       });
       const msgs = item.messagesBySession[s.id] ?? [];
       for (const m of msgs) {
