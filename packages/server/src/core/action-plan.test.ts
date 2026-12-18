@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildAdHocChatPrompt,
   buildFollowUpPrompt,
   buildInitialReviewPrompt,
   parseReviewActionPlan,
@@ -153,6 +154,62 @@ describe('action-plan parser & prompt builder', () => {
     expect(followUp).toContain('ONLY if');
     expect(followUp).toContain('omit the JSON block');
     expect(followUp).toContain('\n```json:review_action_plan\n');
+
+    const adHoc = buildAdHocChatPrompt({
+      pr: {
+        id: 'github:acme/app#5',
+        forge: 'github',
+        owner: 'acme',
+        repo: 'app',
+        number: 5,
+        title: 'Add cache',
+        url: 'https://github.com/acme/app/pull/5',
+        state: 'OPEN',
+        isDraft: false,
+        author: { login: 'alice' },
+        baseRef: 'main',
+        headRef: 'feat/cache',
+        baseSha: '1111111',
+        headSha: '2222222',
+        additions: 10,
+        deletions: 2,
+        changedFiles: 1,
+        ciStatus: 'SUCCESS',
+        reviewState: 'NONE',
+        createdAt: '2026-12-17T00:00:00Z',
+        updatedAt: '2026-12-17T00:00:00Z',
+        labels: [],
+        body: 'Implements TTL cache.',
+        nodeId: 'PR_5',
+        commitsCount: 1,
+      },
+      diff: {
+        prId: 'github:acme/app#5',
+        baseSha: '1111111',
+        headSha: '2222222',
+        rawDiff: 'diff --git a/a.ts b/a.ts\n+export const x = 1;',
+        files: [
+          {
+            path: 'a.ts',
+            status: 'modified',
+            additions: 1,
+            deletions: 0,
+            patch: '',
+            isBinary: false,
+          },
+        ],
+      },
+      threads: [],
+      rules: { files: [], combinedPromptSection: '' },
+      currentDrafts: [],
+      question: 'Who calls export x?',
+    });
+    expect(adHoc).toContain('acme/app#5');
+    expect(adHoc).toContain('Who calls export x?');
+    expect(adHoc).toContain('export const x = 1;');
+    expect(adHoc).toContain('ONLY if');
+    expect(adHoc).toContain('omit the JSON block');
+    expect(adHoc).toContain('\n```json:review_action_plan\n');
   });
 
   it('parses case-insensitive fence and keeps valid comments when one draft_comment is malformed', () => {

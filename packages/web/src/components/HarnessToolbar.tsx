@@ -6,7 +6,6 @@ import {
   FileText,
   GitCompareArrows,
   Loader2,
-  MessageSquare,
   Play,
   Square,
   XCircle,
@@ -20,7 +19,6 @@ interface HarnessToolbarProps {
   onSelectTab: (tab: StageTab) => void;
   changedFilesCount: number;
   draftCount: number;
-  followUpCount: number;
   verdict: ReviewVerdict | null;
   harnesses: HarnessInfo[];
   selectedHarnessId: string;
@@ -28,8 +26,7 @@ interface HarnessToolbarProps {
   modelInput: string;
   onChangeModelInput: (val: string) => void;
   isRunning: boolean;
-  isFollowUpRunning?: boolean;
-  canFollowUp: boolean;
+  isChatRunning?: boolean;
   crossCheckRunning: boolean;
   crossCheckProgress: Record<string, 'started' | 'completed' | 'failed'>;
   deltaAvailable?: boolean;
@@ -38,8 +35,6 @@ interface HarnessToolbarProps {
   onRunReview: () => Promise<void>;
   onCancelReview: () => Promise<void>;
   onRunCrossCheck: (harnessIds: string[]) => Promise<void>;
-  chatDrawerOpen: boolean;
-  onToggleChatDrawer: () => void;
 }
 
 function verdictDotClass(verdict: ReviewVerdict | null): string {
@@ -60,7 +55,6 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   onSelectTab,
   changedFilesCount,
   draftCount,
-  followUpCount,
   verdict,
   harnesses,
   selectedHarnessId,
@@ -68,8 +62,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   modelInput,
   onChangeModelInput,
   isRunning,
-  isFollowUpRunning = false,
-  canFollowUp,
+  isChatRunning = false,
   crossCheckRunning,
   crossCheckProgress,
   deltaAvailable = false,
@@ -78,8 +71,6 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   onRunReview,
   onCancelReview,
   onRunCrossCheck,
-  chatDrawerOpen,
-  onToggleChatDrawer,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [pickedHarnesses, setPickedHarnesses] = useState<string[]>([]);
@@ -133,7 +124,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   };
 
   const progressEntries = Object.entries(crossCheckProgress);
-  const busy = isRunning || isFollowUpRunning || crossCheckRunning;
+  const busy = isRunning || isChatRunning || crossCheckRunning;
 
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3">
@@ -185,7 +176,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
         </button>
       </nav>
 
-      {/* Split Button [▷ Run Review ▾] + Follow-up */}
+      {/* Split Button [▷ Run Review ▾] */}
       <div className="flex items-center gap-2">
         {progressEntries.length > 0 && (
           <div className="hidden items-center gap-1.5 rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-0.5 text-[10px] font-mono sm:inline-flex">
@@ -227,7 +218,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
             className="inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition hover:bg-rose-700 active:translate-y-[0.5px]"
           >
             <Square className="h-3 w-3" />
-            {isFollowUpRunning ? 'Stop Follow-up' : 'Stop Review'}
+            {isChatRunning ? 'Stop' : 'Stop Review'}
           </button>
         ) : (
           <div className="relative inline-flex" ref={popoverRef}>
@@ -381,27 +372,6 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
               </div>
             )}
           </div>
-        )}
-
-        {(canFollowUp || followUpCount > 0) && (
-          <button
-            type="button"
-            onClick={onToggleChatDrawer}
-            title="Follow up on this review (c)"
-            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition ${
-              chatDrawerOpen
-                ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
-                : 'border-[var(--rh-border-strong)] bg-[var(--rh-surface)] text-[var(--rh-text)] hover:bg-[var(--rh-surface-hover)]'
-            }`}
-          >
-            <MessageSquare className="h-3.5 w-3.5" />
-            <span>Follow-up</span>
-            {followUpCount > 0 && (
-              <span className="rounded bg-[var(--rh-surface-2)] px-1 font-mono text-[10px] tabular-nums text-[var(--rh-muted)]">
-                {followUpCount}
-              </span>
-            )}
-          </button>
         )}
       </div>
     </div>

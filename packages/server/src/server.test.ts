@@ -686,4 +686,53 @@ describe('ReviewHubServer', () => {
     ) as { watchedRepos: string[] };
     expect(persisted2.watchedRepos).toEqual([]);
   });
+
+  it('supports direct PR chat endpoint without prior review', async () => {
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    const sseController = new AbortController();
+    const sseRes = await fetch(`${baseUrl}/api/events`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: sseController.signal,
+    });
+    expect(sseRes.status).toBe(200);
+
+    const chatRes = await fetch(`${baseUrl}/api/prs/acme/app/7/chat`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ question: 'Where is a exported?', harnessId: 'agy' }),
+    });
+    expect(chatRes.status).toBe(202);
+    const chatData = (await chatRes.json()) as {
+      started: boolean;
+      jobId: string;
+      prId: string;
+    };
+    expect(chatData).toMatchObject({
+      started: true,
+      prId: 'github:acme/app#7',
+    });
+
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let sseBuf = '';
+    while (!sseBuf.includes('"session_completed"')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      sseBuf += decoder.decode(value, { stream: true });
+    }
+    sseController.abort();
+    expect(sseBuf).toContain('"mode":"chat"');
+
+    const chatSessionIdMatch = /"sessionId":"([^"]+)"/.exec(sseBuf);
+    expect(chatSessionIdMatch?.[1]).toBeTruthy();
+    const chatMessages = store.listSessionMessages(chatSessionIdMatch![1]!);
+    expect(chatMessages[0]).toMatchObject({
+      role: 'user',
+      content: 'Where is a exported?',
+    });
+  });
 });

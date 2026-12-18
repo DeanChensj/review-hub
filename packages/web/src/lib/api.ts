@@ -255,6 +255,21 @@ export function sendSessionFollowUp(
   });
 }
 
+export function sendPrChat(
+  owner: string,
+  repo: string,
+  number: number,
+  input: { question: string; harnessId?: string; model?: string },
+): Promise<{ started: boolean; jobId: string; prId: string }> {
+  return apiRequest(
+    `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/chat`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
 export function cancelSession(
   sessionId: string,
 ): Promise<{ cancelled: boolean }> {

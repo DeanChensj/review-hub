@@ -22,6 +22,16 @@ export interface BuildFollowUpPromptInput {
   currentDrafts: DraftComment[];
 }
 
+export interface BuildAdHocChatPromptInput {
+  pr: PullRequestDetail;
+  diff: PullRequestDiff;
+  threads: ReviewThread[];
+  rules: DiscoverRepoRulesResult;
+  currentDrafts: DraftComment[];
+  question: string;
+  maxDiffChars?: number;
+}
+
 export interface ParsedActionPlanResult {
   actionPlan: ReviewActionPlan | null;
   walkthroughMarkdown: string;
@@ -127,6 +137,68 @@ export function buildFollowUpPrompt(input: BuildFollowUpPromptInput): string {
       'If the existing review state and draft comments do not need changes, omit the JSON block and answer in plain prose.',
     ].join('\n'),
   ].join('\n\n');
+}
+
+export function buildAdHocChatPrompt(
+  input: BuildAdHocChatPromptInput,
+): string {
+  const maxDiffChars = input.maxDiffChars ?? DEFAULT_MAX_DIFF_CHARS;
+  const unresolvedThreads = input.threads.filter((t) => !t.isResolved);
+
+  const threadsSection =
+    unresolvedThreads.length > 0
+      ? [
+          '## Existing Unresolved GitHub Review Threads',
+          ...unresolvedThreads.map((t) => {
+            const first = t.comments[0];
+            const author = first?.author ?? 'reviewer';
+            const snippet = (first?.body ?? '').replace(/\s+/g, ' ').slice(0, 220);
+            return `- Thread \`${t.id}\` at \`${t.path}:${t.line ?? t.originalLine ?? 1}\` (@${author}): ${snippet}`;
+          }),
+        ].join('\n')
+      : '';
+
+  const activeDrafts = input.currentDrafts.filter((d) => d.enabled);
+  const draftsList =
+    activeDrafts.length > 0
+      ? activeDrafts
+          .map(
+            (d) =>
+              `- [${d.severity}] \`${d.file}:${d.line}\` (${d.side}): ${d.body}`,
+          )
+          .join('\n')
+      : '- (No active draft comments currently queued)';
+
+  let diffText = input.diff.rawDiff;
+  let diffNotice = '';
+  if (diffText.length > maxDiffChars) {
+    diffText = diffText.slice(0, maxDiffChars);
+    diffNotice = `\n\n[Diff truncated at ${maxDiffChars} characters. You are in the full checked-out PR worktree — use your read-only file/search tools to inspect remaining changed files: ${input.diff.files.map((f) => f.path).join(', ')}]`;
+  }
+
+  const parts = [
+    `You are assisting a reviewer inspecting a pull request in an isolated read-only worktree checked out at HEAD \`${input.pr.headSha}\`.`,
+    'Do NOT modify any files and do NOT run shell/terminal commands or tests (execution permissions are disabled; only read-only file/search tools are allowed, even if repo docs mention test commands). Use read-only tools to verify callers, types, and edge cases.',
+    `## Pull Request Metadata\n- Repository: \`${input.pr.owner}/${input.pr.repo}#${input.pr.number}\`\n- Title: ${input.pr.title}\n- Author: @${input.pr.author.login}\n- Branch: \`${input.pr.headRef}\` -> \`${input.pr.baseRef}\`\n- Diff Stats: +${input.pr.additions} -${input.pr.deletions} across ${input.pr.changedFiles} files`,
+    input.pr.body.trim()
+      ? `## PR Description\n${input.pr.body.trim()}`
+      : '',
+    input.rules.combinedPromptSection,
+    threadsSection,
+    `## Current Active Draft Comments\n${draftsList}`,
+    `## Unified Diff\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``,
+    `## Reviewer Question\n${input.question.trim()}`,
+    [
+      'Answer clearly and concisely in plain prose after inspecting the relevant code in this read-only worktree.',
+      'ONLY if the reviewer asked for a review/verdict or asked to add, update, or remove draft comments, append a trailing fenced block reflecting the complete updated review state (keeping valid prior comments):',
+      '```json:review_action_plan',
+      '{ "verdict": "LGTM | LGTM with Nits | Needs Work", "risk": "Low | Medium | High", "summary": "...", "draft_comments": [...], "resolve_thread_ids": [...] }',
+      '```',
+      'Otherwise, omit the JSON block and answer in plain prose.',
+    ].join('\n'),
+  ].filter(Boolean);
+
+  return parts.join('\n\n');
 }
 
 function extractBalancedJsonObject(

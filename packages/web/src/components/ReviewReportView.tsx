@@ -3,7 +3,6 @@ import type {
   DraftComment,
   PrLocalState,
   ReviewSession,
-  SessionMessage,
 } from '@review-hub/shared';
 import {
   ArrowRight,
@@ -24,7 +23,6 @@ import {
   RawTraceInput,
   summarizeToolTrace,
 } from '../lib/tool-trace.js';
-import { ChatPane } from './ChatPane.js';
 import { RichMarkdown } from './RichMarkdown.js';
 
 interface ReviewReportViewProps {
@@ -52,13 +50,6 @@ interface ReviewReportViewProps {
     patch: Partial<Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity'>>,
   ) => Promise<void>;
   onDeleteDraft: (draftId: string) => Promise<void>;
-  messages?: SessionMessage[];
-  isFollowUpRunning?: boolean;
-  followUpStreamingText?: string;
-  pendingFollowUpQuestion?: string | null;
-  onSendFollowUp?: (question: string) => Promise<void>;
-  followUpSectionRef?: React.RefObject<HTMLDivElement | null>;
-  followUpInputRef?: React.RefObject<HTMLTextAreaElement | null>;
 }
 
 function verdictBadgeClass(verdict: string | null | undefined): {
@@ -128,13 +119,6 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   onJumpToFiles,
   onUpdateDraft,
   onDeleteDraft,
-  messages,
-  isFollowUpRunning = false,
-  followUpStreamingText = '',
-  pendingFollowUpQuestion = null,
-  onSendFollowUp,
-  followUpSectionRef,
-  followUpInputRef,
 }) => {
   const [traceOpen, setTraceOpen] = useState(false);
   const anyRunning = isRunning || crossCheckRunning;
@@ -183,7 +167,12 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     );
   };
 
-  const hasReportBody = Boolean(verdict || summary || cleanedWalkthrough || formattedTrace.length > 0);
+  const hasReportBody = Boolean(
+    verdict ||
+      summary ||
+      cleanedWalkthrough ||
+      (session?.mode !== 'chat' && formattedTrace.length > 0),
+  );
   const verdictStyle = verdict ? verdictBadgeClass(verdict) : null;
 
   return (
@@ -526,25 +515,6 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
             </div>
           )}
         </section>
-
-        {onSendFollowUp &&
-          (Boolean(session?.externalSessionId) || (messages && messages.length > 2)) && (
-            <div ref={followUpSectionRef}>
-              <ChatPane
-                variant="inline"
-                theme={theme}
-                session={session}
-                messages={messages ?? []}
-                isFollowUpRunning={isFollowUpRunning}
-                disabled={anyRunning}
-                pendingQuestion={pendingFollowUpQuestion}
-                inputRef={followUpInputRef}
-                showEngineBadge={showEngineBadges}
-                streamingText={followUpStreamingText}
-                onSendFollowUp={onSendFollowUp}
-              />
-            </div>
-          )}
       </div>
     </div>
   );

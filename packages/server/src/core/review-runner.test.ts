@@ -726,4 +726,163 @@ describe('ReviewRunner', () => {
       { kind: 'tool', toolName: 'read_file', detail: 'index.ts:1-20' },
     ]);
   });
+
+  it('starts direct PR chat without prior review, preserves lastReviewedSha, and resumes via follow-up', async () => {
+    const resumedSessionIds: string[] = [];
+    const mockDriver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.5.17' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: 'ext-chat-1' };
+        yield {
+          type: 'text_delta',
+          delta: 'Export `x` is a constant number with no external callers.',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(opts): AsyncIterable<HarnessEvent> {
+        resumedSessionIds.push(opts.sessionId);
+        yield { type: 'session_id', sessionId: opts.sessionId };
+        yield {
+          type: 'text_delta',
+          delta: 'Confirmed: no tests reference `x` either.',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+    };
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(mockDriver);
+
+    const mockForge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'dev', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Chat PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/chat',
+          baseSha: headSha,
+          headSha,
+          additions: 1,
+          deletions: 0,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'NONE',
+          createdAt: '2026-12-17T00:00:00Z',
+          updatedAt: '2026-12-17T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_CHAT',
+          commitsCount: 1,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: headSha,
+          headSha,
+          rawDiff: 'diff --git a/index.ts b/index.ts\n+export const x = 1;',
+          files: [
+            {
+              path: 'index.ts',
+              status: 'modified',
+              additions: 1,
+              deletions: 0,
+              patch: '',
+              isBinary: false,
+            },
+          ],
+        };
+      },
+      async getCommitRangeDiff() {
+        throw new Error('not needed');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('not needed');
+      },
+      async publishReview() {
+        throw new Error('not needed');
+      },
+      async resolveReviewThread() {
+        throw new Error('not needed');
+      },
+      parsePrUrl() {
+        return { owner: 'acme', repo: 'demo', number: 9, host: 'github.com' };
+      },
+    };
+
+    const runner = new ReviewRunner({
+      forge: mockForge,
+      store,
+      worktrees: new WorktreeManager({
+        homeDir: path.join(tmpRoot, 'rh-home-chat'),
+      }),
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/demo': localRepo },
+        watchedRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: ['AGENTS.md'],
+      },
+    });
+
+    const chat1 = await runner.chatPullRequest({
+      owner: 'acme',
+      repo: 'demo',
+      number: 9,
+      question: 'Who calls export x?',
+    });
+
+    expect(chat1.session.mode).toBe('chat');
+    expect(chat1.session.walkthroughMarkdown).toBe('');
+    expect(chat1.actionPlan).toBeNull();
+    expect(chat1.answerMarkdown).toBe(
+      'Export `x` is a constant number with no external callers.',
+    );
+    expect(store.getPrState('github:acme/demo#9')?.lastReviewedSha ?? null).toBeNull();
+
+    const msgsAfterTurn1 = store.listSessionMessages(chat1.session.id);
+    expect(msgsAfterTurn1).toHaveLength(2);
+    expect(msgsAfterTurn1[0]).toMatchObject({
+      role: 'user',
+      content: 'Who calls export x?',
+    });
+    expect(msgsAfterTurn1[1]).toMatchObject({
+      role: 'assistant',
+      content: 'Export `x` is a constant number with no external callers.',
+    });
+
+    const chat2 = await runner.sendFollowUp({
+      sessionId: chat1.session.id,
+      question: 'What about tests?',
+    });
+
+    expect(resumedSessionIds).toEqual(['ext-chat-1']);
+    expect(chat2.answerMarkdown).toBe(
+      'Confirmed: no tests reference `x` either.',
+    );
+    expect(store.getPrState('github:acme/demo#9')?.lastReviewedSha ?? null).toBeNull();
+  });
 });
