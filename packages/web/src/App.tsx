@@ -52,6 +52,11 @@ import {
   updateDraft,
 } from './lib/api.js';
 import type { RawTraceInput } from './lib/tool-trace.js';
+import {
+  addOrReplaceQuote,
+  DiffQuote,
+  DiffQuoteInput,
+} from './lib/diff-quotes.js';
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -119,6 +124,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<StageTab>('report');
   const [filesTabVisitSeq, setFilesTabVisitSeq] = useState(0);
   const [chatExpanded, setChatExpanded] = useState(false);
+  const [diffQuotes, setDiffQuotes] = useState<DiffQuote[]>([]);
   const [diffJumpTarget, setDiffJumpTarget] = useState<DiffJumpTarget | null>(
     null,
   );
@@ -183,6 +189,31 @@ export function App() {
     document.documentElement.setAttribute('data-theme', resolvedTheme);
     localStorage.setItem('rh-theme', themePreference);
   }, [resolvedTheme, themePreference]);
+
+  useEffect(() => {
+    setDiffQuotes([]);
+  }, [selectedRef?.prId]);
+
+  const handleAddDiffQuote = useCallback((input: DiffQuoteInput) => {
+    setDiffQuotes((prev) => addOrReplaceQuote(prev, input));
+  }, []);
+
+  const handleUpdateQuoteQuestion = useCallback(
+    (quoteId: string, nextQuestion: string) => {
+      setDiffQuotes((prev) =>
+        prev.map((q) => (q.id === quoteId ? { ...q, question: nextQuestion } : q)),
+      );
+    },
+    [],
+  );
+
+  const handleRemoveQuote = useCallback((quoteId: string) => {
+    setDiffQuotes((prev) => prev.filter((q) => q.id !== quoteId));
+  }, []);
+
+  const handleClearQuotes = useCallback(() => {
+    setDiffQuotes([]);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -1055,9 +1086,11 @@ export function App() {
                   files={bundle.diff.files}
                   drafts={drafts}
                   threads={bundle.threads}
+                  quotes={diffQuotes}
                   showEngineBadges={showEngineBadges}
                   jumpTarget={diffJumpTarget}
                   autoScrollKey={`${bundle.pr.id}:${filesTabVisitSeq}`}
+                  onAddQuote={handleAddDiffQuote}
                   onCreateDraft={handleCreateDraft}
                   onUpdateDraft={handleUpdateDraft}
                   onDeleteDraft={handleDeleteDraft}
@@ -1080,6 +1113,10 @@ export function App() {
               inputRef={chatInputRef}
               showEngineBadge={showEngineBadges}
               streamingText={streamingText}
+              quotes={diffQuotes}
+              onUpdateQuoteQuestion={handleUpdateQuoteQuestion}
+              onRemoveQuote={handleRemoveQuote}
+              onClearQuotes={handleClearQuotes}
               onSendMessage={handleSendChat}
               onCancel={handleCancelActive}
             />

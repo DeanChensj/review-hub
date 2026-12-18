@@ -3,6 +3,7 @@ import {
   Check,
   GitCompareArrows,
   Pencil,
+  Quote,
   Sparkles,
   Trash2,
   X,
@@ -18,6 +19,7 @@ interface InlineDraftStripProps {
     patch: Partial<Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity'>>,
   ) => Promise<void>;
   onDelete: (draftId: string) => Promise<void>;
+  onQuote?: (draft: DraftComment) => void;
 }
 
 function severityStyle(severity: DraftComment['severity']): string {
@@ -48,6 +50,7 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
   showEngineBadge = false,
   onUpdate,
   onDelete,
+  onQuote,
 }) => {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(draft.body);
@@ -138,6 +141,18 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
         </div>
 
         <div className="flex items-center gap-1">
+          {onQuote && (
+            <button
+              type="button"
+              onClick={() => onQuote(draft)}
+              title="Quote this draft into the AI chat bar"
+              aria-label="Quote draft for AI"
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--rh-border)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--rh-muted)] transition hover:border-[var(--rh-accent-border)] hover:bg-[var(--rh-accent-soft)] hover:text-[var(--rh-accent)]"
+            >
+              <Quote className="h-2.5 w-2.5" />
+              Quote
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void handleToggleNitPrefix()}

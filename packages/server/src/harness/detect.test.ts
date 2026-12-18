@@ -45,6 +45,18 @@ describe('harness detection helpers', () => {
 
     const macClaude = defaultFallbackCommands('claude', 'darwin', '/Users/test');
     expect(macClaude).toContain('/Users/test/.claude/local/claude');
+
+    const macGemini = defaultFallbackCommands('gemini', 'darwin', '/Users/test');
+    expect(macGemini).toContain('/Users/test/.local/bin/gemini');
+    expect(macGemini).toContain('/opt/homebrew/bin/gemini');
+
+    const macOpenCode = defaultFallbackCommands('opencode', 'darwin', '/Users/test');
+    expect(macOpenCode).toContain('/Users/test/.opencode/bin/opencode');
+    expect(macOpenCode).toContain('/Users/test/.local/bin/opencode');
+
+    const linuxCopilot = defaultFallbackCommands('copilot', 'linux', '/home/test');
+    expect(linuxCopilot).toContain('/home/test/.local/bin/copilot');
+    expect(linuxCopilot).toContain('/usr/local/bin/copilot');
   });
 
   it('falls back on ENOENT but stops immediately on non-ENOENT errors', async () => {

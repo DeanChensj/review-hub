@@ -23,6 +23,11 @@ import {
   parsePatchHunks,
   WordSegment,
 } from '../lib/diff.js';
+import {
+  DiffQuote,
+  DiffQuoteInput,
+  isLineQuoted,
+} from '../lib/diff-quotes.js';
 import { InlineDraftStrip } from './InlineDraftStrip.js';
 
 export interface DiffJumpTarget {
@@ -37,10 +42,12 @@ interface DiffViewerProps {
   files: DiffFile[];
   drafts: DraftComment[];
   threads: ReviewThread[];
+  quotes?: DiffQuote[];
   showEngineBadges?: boolean;
   jumpTarget?: DiffJumpTarget | null;
   autoScrollKey?: string;
   onActiveFileChange?: (filePath: string) => void;
+  onAddQuote?: (input: DiffQuoteInput) => void;
   onCreateDraft: (input: {
     file: string;
     line: number;
@@ -211,14 +218,45 @@ const ThreadBox: React.FC<{ thread: ReviewThread }> = ({ thread }) => (
   </div>
 );
 
+function formatDiffLine(line: ParsedDiffLine): string {
+  const prefix =
+    line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' ';
+  return `${prefix}${line.content}`;
+}
+
+function buildRangeSnippet(
+  hunkLines: readonly ParsedDiffLine[],
+  side: CommentSide,
+  startLine: number,
+  endLine: number,
+): string {
+  const lo = Math.min(startLine, endLine);
+  const hi = Math.max(startLine, endLine);
+  const matched: string[] = [];
+  for (const line of hunkLines) {
+    const num =
+      side === 'LEFT'
+        ? line.leftLine
+        : line.type !== 'del'
+          ? line.rightLine
+          : null;
+    if (num !== null && num >= lo && num <= hi) {
+      matched.push(formatDiffLine(line));
+    }
+  }
+  return matched.join('\n');
+}
+
 export const DiffViewer: React.FC<DiffViewerProps> = ({
   files,
   drafts,
   threads,
+  quotes = [],
   showEngineBadges = false,
   jumpTarget,
   autoScrollKey,
   onActiveFileChange,
+  onAddQuote,
   onCreateDraft,
   onUpdateDraft,
   onDeleteDraft,
@@ -233,6 +271,12 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lastJumpSeqRef = useRef<number>(-1);
   const lastAutoScrollKeyRef = useRef<string | undefined>(undefined);
+  const quoteAnchorRef = useRef<{
+    file: string;
+    side: CommentSide;
+    line: number;
+    hIdx: number;
+  } | null>(null);
 
   useEffect(() => {
     const el = rootRef.current;
@@ -309,6 +353,80 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
       };
     });
   }, [files, drafts]);
+
+  const snippetByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const pf of parsedFiles) {
+      for (const { hunk } of pf.hunks) {
+        for (const l of hunk.lines) {
+          const text = formatDiffLine(l);
+          if (l.leftLine !== null) {
+            map.set(`${pf.file.path}:LEFT:${l.leftLine}`, text);
+          }
+          if (l.type !== 'del' && l.rightLine !== null) {
+            map.set(`${pf.file.path}:RIGHT:${l.rightLine}`, text);
+          }
+        }
+      }
+    }
+    return map;
+  }, [parsedFiles]);
+
+  const handleLineNumberClick = useCallback(
+    (
+      e: React.MouseEvent,
+      filePath: string,
+      side: CommentSide,
+      lineNum: number,
+      hunkLines: readonly ParsedDiffLine[],
+      hIdx: number,
+    ) => {
+      if (!onAddQuote) return;
+      const anchor = quoteAnchorRef.current;
+      if (
+        e.shiftKey &&
+        anchor &&
+        anchor.file === filePath &&
+        anchor.side === side &&
+        anchor.hIdx === hIdx
+      ) {
+        const startLine = Math.min(anchor.line, lineNum);
+        const endLine = Math.max(anchor.line, lineNum);
+        const snippet = buildRangeSnippet(hunkLines, side, startLine, endLine);
+        onAddQuote({ file: filePath, side, startLine, endLine, snippet });
+      } else {
+        const snippet =
+          snippetByKey.get(`${filePath}:${side}:${lineNum}`) ??
+          buildRangeSnippet(hunkLines, side, lineNum, lineNum);
+        onAddQuote({
+          file: filePath,
+          side,
+          startLine: lineNum,
+          endLine: lineNum,
+          snippet,
+        });
+      }
+      quoteAnchorRef.current = { file: filePath, side, line: lineNum, hIdx };
+    },
+    [onAddQuote, snippetByKey],
+  );
+
+  const handleQuoteDraft = useCallback(
+    (draft: DraftComment) => {
+      if (!onAddQuote) return;
+      const snippet =
+        snippetByKey.get(`${draft.file}:${draft.side}:${draft.line}`) ?? '';
+      onAddQuote({
+        file: draft.file,
+        side: draft.side,
+        startLine: draft.line,
+        endLine: draft.line,
+        snippet,
+        draftBody: draft.body,
+      });
+    },
+    [onAddQuote, snippetByKey],
+  );
 
   const filePathSet = useMemo(() => new Set(files.map((f) => f.path)), [files]);
 
@@ -492,6 +610,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
             showEngineBadge={showEngineBadges}
             onUpdate={onUpdateDraft}
             onDelete={onDeleteDraft}
+            onQuote={onAddQuote ? handleQuoteDraft : undefined}
           />,
         ),
       );
@@ -528,6 +647,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
             showEngineBadge={showEngineBadges}
             onUpdate={onUpdateDraft}
             onDelete={onDeleteDraft}
+            onQuote={onAddQuote ? handleQuoteDraft : undefined}
           />,
         ),
       );
@@ -753,6 +873,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                       showEngineBadge={showEngineBadges}
                       onUpdate={onUpdateDraft}
                       onDelete={onDeleteDraft}
+                      onQuote={onAddQuote ? handleQuoteDraft : undefined}
                     />
                   ))}
                 </div>
@@ -808,10 +929,68 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                                     id={`diff-line-${file.path}:${targetSide}:${targetLine ?? 0}`}
                                     className={`group transition-colors ${rowBgClass}`}
                                   >
-                                    <td className="w-11 min-w-[2.75rem] select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] tabular-nums text-[var(--rh-muted)]">
+                                    <td
+                                      onClick={
+                                        line.leftLine !== null && onAddQuote
+                                          ? (e) =>
+                                              handleLineNumberClick(
+                                                e,
+                                                file.path,
+                                                'LEFT',
+                                                line.leftLine!,
+                                                hunk.lines,
+                                                hIdx,
+                                              )
+                                          : undefined
+                                      }
+                                      title={
+                                        line.leftLine !== null && onAddQuote
+                                          ? 'Click to quote line for AI · Shift+Click for range'
+                                          : undefined
+                                      }
+                                      className={`w-11 min-w-[2.75rem] select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] tabular-nums transition-colors ${
+                                        line.leftLine !== null &&
+                                        isLineQuoted(quotes, file.path, 'LEFT', line.leftLine)
+                                          ? 'bg-[var(--rh-accent-soft)] font-semibold text-[var(--rh-accent)]'
+                                          : 'text-[var(--rh-muted)]'
+                                      } ${
+                                        line.leftLine !== null && onAddQuote
+                                          ? 'cursor-pointer hover:bg-[var(--rh-accent-soft)] hover:text-[var(--rh-accent)]'
+                                          : ''
+                                      }`}
+                                    >
                                       {line.leftLine ?? ''}
                                     </td>
-                                    <td className="w-11 min-w-[2.75rem] select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] tabular-nums text-[var(--rh-muted)]">
+                                    <td
+                                      onClick={
+                                        line.rightLine !== null && onAddQuote
+                                          ? (e) =>
+                                              handleLineNumberClick(
+                                                e,
+                                                file.path,
+                                                'RIGHT',
+                                                line.rightLine!,
+                                                hunk.lines,
+                                                hIdx,
+                                              )
+                                          : undefined
+                                      }
+                                      title={
+                                        line.rightLine !== null && onAddQuote
+                                          ? 'Click to quote line for AI · Shift+Click for range'
+                                          : undefined
+                                      }
+                                      className={`w-11 min-w-[2.75rem] select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] tabular-nums transition-colors ${
+                                        line.rightLine !== null &&
+                                        isLineQuoted(quotes, file.path, 'RIGHT', line.rightLine)
+                                          ? 'bg-[var(--rh-accent-soft)] font-semibold text-[var(--rh-accent)]'
+                                          : 'text-[var(--rh-muted)]'
+                                      } ${
+                                        line.rightLine !== null && onAddQuote
+                                          ? 'cursor-pointer hover:bg-[var(--rh-accent-soft)] hover:text-[var(--rh-accent)]'
+                                          : ''
+                                      }`}
+                                    >
                                       {line.rightLine ?? ''}
                                     </td>
                                     <td className="w-6 min-w-[1.5rem] text-center align-middle">
@@ -884,7 +1063,34 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                                           ? `diff-line-${file.path}:LEFT:${leftLineNum}`
                                           : undefined
                                       }
-                                      className={`select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] tabular-nums text-[var(--rh-muted)] transition-colors ${leftBgClass}`}
+                                      onClick={
+                                        leftLineNum !== null && onAddQuote
+                                          ? (e) =>
+                                              handleLineNumberClick(
+                                                e,
+                                                file.path,
+                                                'LEFT',
+                                                leftLineNum,
+                                                hunk.lines,
+                                                hIdx,
+                                              )
+                                          : undefined
+                                      }
+                                      title={
+                                        leftLineNum !== null && onAddQuote
+                                          ? 'Click to quote line for AI · Shift+Click for range'
+                                          : undefined
+                                      }
+                                      className={`select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] tabular-nums transition-colors ${
+                                        leftLineNum !== null &&
+                                        isLineQuoted(quotes, file.path, 'LEFT', leftLineNum)
+                                          ? 'bg-[var(--rh-accent-soft)] font-semibold text-[var(--rh-accent)]'
+                                          : `text-[var(--rh-muted)] ${leftBgClass}`
+                                      } ${
+                                        leftLineNum !== null && onAddQuote
+                                          ? 'cursor-pointer hover:bg-[var(--rh-accent-soft)] hover:text-[var(--rh-accent)]'
+                                          : ''
+                                      }`}
                                     >
                                       {leftLineNum ?? ''}
                                     </td>
@@ -927,7 +1133,34 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                                           ? `diff-line-${file.path}:RIGHT:${rightLineNum}`
                                           : undefined
                                       }
-                                      className={`select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] tabular-nums text-[var(--rh-muted)] transition-colors ${rightBgClass}`}
+                                      onClick={
+                                        rightLineNum !== null && onAddQuote
+                                          ? (e) =>
+                                              handleLineNumberClick(
+                                                e,
+                                                file.path,
+                                                'RIGHT',
+                                                rightLineNum,
+                                                hunk.lines,
+                                                hIdx,
+                                              )
+                                          : undefined
+                                      }
+                                      title={
+                                        rightLineNum !== null && onAddQuote
+                                          ? 'Click to quote line for AI · Shift+Click for range'
+                                          : undefined
+                                      }
+                                      className={`select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] tabular-nums transition-colors ${
+                                        rightLineNum !== null &&
+                                        isLineQuoted(quotes, file.path, 'RIGHT', rightLineNum)
+                                          ? 'bg-[var(--rh-accent-soft)] font-semibold text-[var(--rh-accent)]'
+                                          : `text-[var(--rh-muted)] ${rightBgClass}`
+                                      } ${
+                                        rightLineNum !== null && onAddQuote
+                                          ? 'cursor-pointer hover:bg-[var(--rh-accent-soft)] hover:text-[var(--rh-accent)]'
+                                          : ''
+                                      }`}
                                     >
                                       {rightLineNum ?? ''}
                                     </td>
@@ -996,6 +1229,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                 showEngineBadge={showEngineBadges}
                 onUpdate={onUpdateDraft}
                 onDelete={onDeleteDraft}
+                onQuote={onAddQuote ? handleQuoteDraft : undefined}
               />
             ))}
           </section>

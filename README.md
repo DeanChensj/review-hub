@@ -14,7 +14,7 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.0.0-339933?logo=nodedotjs&logoColor=white" alt="Node.js >= 22.0.0" />
   <img src="https://img.shields.io/badge/storage-100%25%20local%20SQLite-0969DA" alt="100% local SQLite" />
-  <img src="https://img.shields.io/badge/harnesses-Claude%20%C2%B7%20Codex%20%C2%B7%20Agy%20%C2%B7%20ACP-1F6FEB" alt="Harnesses: Claude, Codex, Agy, ACP" />
+  <img src="https://img.shields.io/badge/harnesses-Claude%20%C2%B7%20Codex%20%C2%B7%20Agy%20%C2%B7%20Gemini%20%C2%B7%20OpenCode%20%C2%B7%20Copilot-1F6FEB" alt="Harnesses: Claude, Codex, Agy, Gemini, OpenCode, Copilot" />
   <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey" alt="Platforms: macOS, Linux" />
   <a href="https://github.com/DeanChensj/review-hub/stargazers"><img src="https://img.shields.io/github/stars/DeanChensj/review-hub.svg" alt="GitHub stars" /></a>
   <a href="./AGENTS.md"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg" alt="PRs Welcome" /></a>
@@ -115,6 +115,9 @@ Review Hub runs a lightweight Node.js daemon strictly on `127.0.0.1` paired with
 | **Claude Code** (`claude`) | Local CLI (`--permission-mode plan`) | Full repo read-only inspection, follow-up Q&A, Cross-Check, Delta Verify | **Ready** |
 | **OpenAI Codex** (`codex`) | Local CLI (`--sandbox read-only`) | Full repo read-only inspection, follow-up Q&A, Cross-Check, Delta Verify | **Ready** |
 | **Antigravity** (`agy acp`) | ACP JSON-RPC 2.0 over stdio | Interactive read-only tool trace, session resume, Cross-Check, Delta Verify | **Ready** |
+| **Gemini CLI** (`gemini --acp`) | Built-in ACP preset | Auto-detected read-only ACP review, Cross-Check, follow-up Q&A | **Ready** |
+| **OpenCode** (`opencode acp`) | Built-in ACP preset | Auto-detected read-only ACP review, Cross-Check, follow-up Q&A | **Ready** |
+| **GitHub Copilot CLI** (`copilot --acp`) | Built-in ACP preset | Auto-detected read-only ACP review, Cross-Check, follow-up Q&A | **Ready** |
 | **Custom ACP CLIs** | `customAcpHarnesses` in config | Plug in any ACP-compatible coding agent CLI | **Ready** |
 | **GitHub** | Local `gh` CLI auth + REST/GraphQL | Multi-repo inbox, diff hunks, `PENDING` & published reviews, thread resolution | **Ready** |
 | **GitLab / Bitbucket** | `ForgeProvider` abstraction | Core engine is forge-agnostic via `forge/provider.ts` | **Coming Soon** — Contributors Welcome |
@@ -123,7 +126,7 @@ Review Hub runs a lightweight Node.js daemon strictly on `127.0.0.1` paired with
 
 ## Quick Start
 
-**Prerequisites:** Node.js `>= 22.0.0` (uses built-in `node:sqlite`, zero native builds), `git`, `gh` signed in via `gh auth login`, and at least one local agent CLI (`claude`, `codex`, `agy`, or custom ACP).
+**Prerequisites:** Node.js `>= 22.0.0` (uses built-in `node:sqlite`, zero native builds), `git`, `gh` signed in via `gh auth login`, and at least one local agent CLI (`claude`, `codex`, `agy`, `gemini`, `opencode`, `copilot`, or custom ACP).
 
 ```bash
 # Check gh authentication and auto-detected local agent harnesses
@@ -221,7 +224,7 @@ npm run test:watch  # Run Vitest in watch mode
 
 1. **Triage your multi-repo inbox** — Filter by `All`, `Requested`, `My Repos`, or `Authored`, add watched repositories, and spot `Delta` badges on PRs with new commits.
 2. **Run a single agent or Cross-Check** — Review the structured Walkthrough, Risk/Verdict pills, collapsible read-only tool trace, and **Action Plan Checklist**.
-3. **Edit inline in Split Diff & chat anytime** — Jump straight to any finding in `Files`, toggle comments on/off, flip tone with `nit:`, or press `c` to focus the persistent bottom AI bar and ask questions against the real checked-out codebase (with or without running a full review first).
+3. **Edit inline in Split Diff, quote lines (`#1/#2`) & chat anytime** — Jump straight to any finding in `Files`, click any line number (including `-` deleted lines or `Shift+Click` ranges) or a draft's **Quote** button to pin numbered `#1/#2` cards above the bottom AI bar with optional per-quote questions, toggle comments on/off, flip tone with `nit:`, or press `c` to ask anything against the real checked-out codebase.
 4. **Save Pending or Publish cleanly** — Review every enabled comment and any **AI verified fixed** threads in one confirmation modal before sending anything to GitHub.
 
 ---
