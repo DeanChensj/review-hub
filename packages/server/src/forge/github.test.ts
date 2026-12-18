@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { GitHubForgeProvider, parseRepoRef } from './github.js';
+import {
+  extractReferencedIssuesFromText,
+  GitHubForgeProvider,
+  parseRepoRef,
+} from './github.js';
 
 interface RecordedGqlCall {
   query: string;
@@ -690,5 +694,169 @@ describe('GitHubForgeProvider', () => {
     expect(parseRepoRef('https://github.com/acme/core/pull/12')).toBeNull();
     expect(parseRepoRef('../evil/core')).toBeNull();
     expect(parseRepoRef('just-a-word')).toBeNull();
+  });
+
+  it('extracts referenced issues from PR text while ignoring code spans and PR URLs', () => {
+    const text = [
+      'Fixes #12 and relates to other-org/lib#34.',
+      'See https://github.com/acme/core/issues/56 for background.',
+      'Also mentions https://github.com/acme/core/pull/78 which is a PR.',
+      'Inline code `fixes #99` should be ignored.',
+      '```md',
+      'Closes #100',
+      '```',
+      'Duplicate Ref: #12 and track: acme/core#56.',
+    ].join('\n');
+
+    expect(extractReferencedIssuesFromText(text, 'acme', 'core')).toEqual([
+      { owner: 'acme', repo: 'core', number: 56 },
+      { owner: 'acme', repo: 'core', number: 12 },
+      { owner: 'other-org', repo: 'lib', number: 34 },
+    ]);
+  });
+
+  it('fetches closingIssuesReferences and resolves non-closing referenced issues best-effort', async () => {
+    let failRefFetch = false;
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+        if (body.query.includes('GetPullRequest')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'reviewer1' },
+                repository: {
+                  pullRequest: {
+                    id: 'PR_NODE_42',
+                    number: 42,
+                    title: 'Fix webhook retry (relates to #20)',
+                    body: 'Fixes #10. Also see org/other#30 and #99 (which is a PR). Self ref #42.',
+                    url: 'https://github.com/acme/core/pull/42',
+                    state: 'OPEN',
+                    isDraft: false,
+                    createdAt: '2026-12-10T00:00:00Z',
+                    updatedAt: '2026-12-17T00:00:00Z',
+                    baseRefName: 'main',
+                    headRefName: 'fix/retry',
+                    baseRefOid: 'aaaa111',
+                    headRefOid: 'bbbb222',
+                    additions: 10,
+                    deletions: 2,
+                    changedFiles: 1,
+                    author: { login: 'alice' },
+                    repository: { name: 'core', owner: { login: 'acme' } },
+                    labels: { nodes: [] },
+                    latestReviews: { nodes: [] },
+                    pendingReviews: { nodes: [] },
+                    commits: { totalCount: 1, nodes: [] },
+                    closingIssuesReferences: {
+                      nodes: [
+                        {
+                          number: 10,
+                          title: 'Webhook race',
+                          body: 'Double credit bug',
+                          url: 'https://github.com/acme/core/issues/10',
+                          state: 'OPEN',
+                          author: { login: 'bob' },
+                          repository: { name: 'core', owner: { login: 'acme' } },
+                          labels: { nodes: [{ name: 'bug' }] },
+                          comments: {
+                            nodes: [
+                              {
+                                body: 'Reproduced on prod',
+                                createdAt: '2026-12-11T00:00:00Z',
+                                author: { login: 'carol' },
+                              },
+                            ],
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+
+        if (body.query.includes('GetReferencedIssues')) {
+          if (failRefFetch) {
+            return new Response('Internal Server Error', { status: 500 });
+          }
+          // Return partial errors + one issue + one PR ({})
+          return new Response(
+            JSON.stringify({
+              errors: [{ message: 'Could not resolve org/other' }],
+              data: {
+                ref0: {
+                  issueOrPullRequest: {
+                    number: 20,
+                    title: 'Parent tracking issue',
+                    body: 'Track all retry fixes',
+                    url: 'https://github.com/acme/core/issues/20',
+                    state: 'CLOSED',
+                    author: null,
+                    repository: { name: 'core', owner: { login: 'acme' } },
+                    labels: { nodes: [] },
+                    comments: { nodes: [] },
+                  },
+                },
+                ref1: null,
+                ref2: {
+                  issueOrPullRequest: {},
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+
+        throw new Error(`Unexpected query: ${body.query}`);
+      }),
+    });
+
+    const pr = await provider.getPullRequest('acme', 'core', 42);
+    expect(pr.linkedIssues).toEqual([
+      {
+        number: 10,
+        owner: 'acme',
+        repo: 'core',
+        title: 'Webhook race',
+        body: 'Double credit bug',
+        url: 'https://github.com/acme/core/issues/10',
+        state: 'OPEN',
+        author: 'bob',
+        labels: ['bug'],
+        relation: 'closing',
+        comments: [
+          {
+            author: 'carol',
+            body: 'Reproduced on prod',
+            createdAt: '2026-12-11T00:00:00Z',
+          },
+        ],
+      },
+      {
+        number: 20,
+        owner: 'acme',
+        repo: 'core',
+        title: 'Parent tracking issue',
+        body: 'Track all retry fixes',
+        url: 'https://github.com/acme/core/issues/20',
+        state: 'CLOSED',
+        author: 'ghost',
+        labels: [],
+        relation: 'referenced',
+        comments: [],
+      },
+    ]);
+
+    // Supplementary issue resolution failures must not fail getPullRequest
+    failRefFetch = true;
+    const prDegraded = await provider.getPullRequest('acme', 'core', 42);
+    expect(prDegraded.linkedIssues).toHaveLength(1);
+    expect(prDegraded.linkedIssues?.[0]?.number).toBe(10);
   });
 });

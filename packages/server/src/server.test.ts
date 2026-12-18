@@ -265,6 +265,7 @@ describe('ReviewHubServer', () => {
         watchedRepos: [],
         customAcpHarnesses: [],
         rubricGlobs: ['AGENTS.md'],
+        discoverLocalContext: false,
       },
       configHomeDir: path.join(tmpRoot, 'rh-home'),
       port: 0,

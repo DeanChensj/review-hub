@@ -13,12 +13,19 @@ import {
 import { ForgeProvider } from '../forge/provider.js';
 import { HarnessRegistry } from '../harness/driver.js';
 import { ReviewHubStore } from '../store/db.js';
-import { parseReviewActionPlan } from './action-plan.js';
+import {
+  formatLinkedIssuesSection,
+  parseReviewActionPlan,
+} from './action-plan.js';
 import {
   consumeHarnessEventStream,
   resolveHarnessDriver,
 } from './review-runner.js';
-import { discoverRepoRules, DiscoverRepoRulesResult } from './rules.js';
+import {
+  discoverRepoRules,
+  DiscoverRepoRulesResult,
+  toReviewContextSources,
+} from './rules.js';
 import { WorktreeManager } from './worktree.js';
 
 export interface DeltaStatus {
@@ -94,6 +101,11 @@ export function buildDeltaVerifyPrompt(
     `You are performing a strict, read-only **Delta Verify Fixes** re-review in an isolated worktree checked out at the new HEAD \`${input.pr.headSha}\`.`,
     'Do NOT modify any files and do NOT run shell/terminal commands or tests (execution permissions are disabled; only read-only file/search tools are allowed).',
     `## Pull Request Context\n- Repository: \`${input.pr.owner}/${input.pr.repo}#${input.pr.number}\`\n- Title: ${input.pr.title}\n- Previously Reviewed SHA: \`${input.lastReviewedSha}\`\n- New Head SHA: \`${input.pr.headSha}\``,
+    formatLinkedIssuesSection(input.pr.linkedIssues, {
+      maxTotalChars: 6_000,
+      maxBodyChars: 1_500,
+      maxCommentsPerIssue: 3,
+    }),
     input.rules.combinedPromptSection,
     threadsSection,
     `${diffHeader}\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``,
@@ -132,6 +144,8 @@ export interface DeltaVerifierDependencies {
   worktrees: WorktreeManager;
   harnesses: HarnessRegistry;
   config: ReviewHubConfig;
+  userHomeDir?: string;
+  reviewHubHomeDir?: string;
 }
 
 export interface VerifyFixesOptions {
@@ -165,6 +179,8 @@ export class DeltaVerifier {
   private readonly worktrees: WorktreeManager;
   private readonly harnesses: HarnessRegistry;
   private readonly config: ReviewHubConfig;
+  private readonly userHomeDir?: string;
+  private readonly reviewHubHomeDir?: string;
 
   constructor(deps: DeltaVerifierDependencies) {
     this.forge = deps.forge;
@@ -172,6 +188,8 @@ export class DeltaVerifier {
     this.worktrees = deps.worktrees;
     this.harnesses = deps.harnesses;
     this.config = deps.config;
+    this.userHomeDir = deps.userHomeDir;
+    this.reviewHubHomeDir = deps.reviewHubHomeDir;
   }
 
   async verifyFixes(opts: VerifyFixesOptions): Promise<VerifyFixesResult> {
@@ -239,7 +257,12 @@ export class DeltaVerifier {
       worktreePath: wt.worktreePath,
       changedFiles: deltaDiff.files.map((f) => f.path),
       rubricGlobs: this.config.rubricGlobs,
+      includeUserLocal: this.config.discoverLocalContext ?? true,
+      userHomeDir: this.userHomeDir,
+      reviewHubHomeDir: this.reviewHubHomeDir,
+      extraSkillDirs: this.config.extraSkillDirs,
     });
+    const contextSources = toReviewContextSources(rules.files);
 
     const prompt = buildDeltaVerifyPrompt({
       pr,
@@ -348,6 +371,7 @@ export class DeltaVerifier {
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: fullText,
         toolTrace,
+        contextSources,
       });
       opts.onEvent?.({
         type: 'session_error',
@@ -363,6 +387,7 @@ export class DeltaVerifier {
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: fullText,
         toolTrace,
+        contextSources,
       });
       opts.onEvent?.({
         type: 'session_error',
@@ -389,6 +414,7 @@ export class DeltaVerifier {
         walkthroughMarkdown: parsed.walkthroughMarkdown,
         actionPlan: parsed.actionPlan,
         toolTrace,
+        contextSources,
       }) ?? session;
 
     let drafts = this.store.listDraftsByPr(pr.id);

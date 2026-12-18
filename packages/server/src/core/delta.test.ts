@@ -170,6 +170,20 @@ describe('Delta Verify Fixes', () => {
         body: '',
         nodeId: 'PR_7',
         commitsCount: 2,
+        linkedIssues: [
+          {
+            number: 99,
+            owner: 'acme',
+            repo: 'app',
+            title: 'Return 2 instead of 1',
+            body: 'Expected constant export to be 2.',
+            url: 'https://github.com/acme/app/issues/99',
+            state: 'OPEN',
+            labels: ['bug'],
+            relation: 'closing',
+            comments: [],
+          },
+        ],
       },
       lastReviewedSha: sha1,
       deltaDiff,
@@ -182,6 +196,8 @@ describe('Delta Verify Fixes', () => {
     });
 
     expect(normalPrompt).toContain(`${sha1}..${sha2}`);
+    expect(normalPrompt).toContain('## Linked Issues');
+    expect(normalPrompt).toContain('acme/app#99: Return 2 instead of 1');
     expect(normalPrompt).toContain('TH_UNRESOLVED');
     expect(normalPrompt).not.toContain('TH_RESOLVED');
     expect(normalPrompt).toContain('"resolve_thread_ids"');
@@ -384,6 +400,7 @@ describe('Delta Verify Fixes', () => {
         watchedRepos: [],
         customAcpHarnesses: [],
         rubricGlobs: ['AGENTS.md'],
+        discoverLocalContext: false,
       },
     });
 
@@ -568,6 +585,7 @@ describe('Delta Verify Fixes', () => {
         watchedRepos: [],
         customAcpHarnesses: [],
         rubricGlobs: ['AGENTS.md'],
+        discoverLocalContext: false,
       },
     });
 

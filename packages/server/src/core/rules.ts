@@ -1,10 +1,21 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import type { ReviewContextSource } from '@review-hub/shared';
+import { getReviewHubHome } from '../config.js';
+
+export type RuleSource = 'repo' | 'user';
+export type RuleKind = 'agent-md' | 'rule' | 'skill';
 
 export interface DiscoveredRuleFile {
   relativePath: string;
   content: string;
   truncated: boolean;
+  source: RuleSource;
+  kind: RuleKind;
+  label?: string;
+  reason?: string;
 }
 
 export interface DiscoverRepoRulesOptions {
@@ -12,6 +23,10 @@ export interface DiscoverRepoRulesOptions {
   changedFiles?: string[];
   rubricGlobs?: string[];
   maxTotalBytes?: number;
+  includeUserLocal?: boolean;
+  userHomeDir?: string;
+  reviewHubHomeDir?: string;
+  extraSkillDirs?: string[];
 }
 
 export interface DiscoverRepoRulesResult {
@@ -19,8 +34,153 @@ export interface DiscoverRepoRulesResult {
   combinedPromptSection: string;
 }
 
+export interface DiscoverLocalReviewContextOptions {
+  userHomeDir?: string;
+  reviewHubHomeDir?: string;
+  extraSkillDirs?: string[];
+  maxTotalBytes?: number;
+}
+
+export interface ParsedMarkdownFrontmatter {
+  name?: string;
+  description?: string;
+  alwaysApply?: boolean;
+  globs: string[];
+  applyTo: string[];
+  paths: string[];
+  tags: string[];
+  body: string;
+  firstHeading?: string;
+}
+
 const DEFAULT_RUBRIC_GLOBS = ['AGENTS.md', 'CLAUDE.md', '.github/review*.md'];
-const DEFAULT_MAX_BYTES = 24_576;
+const DEFAULT_MAX_BYTES = 36_864;
+const USER_AGENT_MD_MAX_FILE_BYTES = 4_096;
+const USER_AGENT_MD_MAX_COMBINED_BYTES = 8_192;
+
+const WELL_KNOWN_REPO_ROOT_PATTERNS = [
+  'AGENTS.md',
+  'AGENTS.override.md',
+  'CLAUDE.md',
+  'CLAUDE.local.md',
+  '.claude/CLAUDE.md',
+  'GEMINI.md',
+  '.gemini/GEMINI.md',
+  'COPILOT.md',
+  '.github/copilot-instructions.md',
+  'REVIEW.md',
+  'CODE_REVIEW.md',
+  'CONTRIBUTING_REVIEW.md',
+  '.github/review*.md',
+  '.github/CODE_REVIEW*.md',
+  '.github/PULL_REQUEST_REVIEW*.md',
+  '.cursorrules',
+  '.windsurfrules',
+  '.clinerules',
+];
+
+const NESTED_AGENT_MD_NAMES = [
+  'AGENTS.md',
+  'AGENTS.override.md',
+  'CLAUDE.md',
+  'CLAUDE.local.md',
+  'GEMINI.md',
+];
+
+const REPO_RULES_DIRS = [
+  '.claude/rules',
+  '.cursor/rules',
+  '.github/instructions',
+  '.agent/rules',
+  '.agents/rules',
+  '.antigravity/rules',
+  '.windsurf/rules',
+  '.clinerules',
+];
+
+const REPO_SKILL_DIRS = [
+  '.agents/skills',
+  '.agent/skills',
+  '.claude/skills',
+  '.codex/skills',
+  '.gemini/skills',
+  '.cursor/skills',
+  '.github/skills',
+  '.opencode/skills',
+  'skills',
+];
+
+const REPO_COMMAND_DIRS = [
+  '.claude/commands',
+  '.cursor/commands',
+  '.agents/commands',
+  '.agent/workflows',
+  '.agents/workflows',
+];
+
+const USER_SKILL_DIRS = [
+  '.agents/skills',
+  '.claude/skills',
+  '.codex/skills',
+  '.gemini/antigravity/skills',
+  '.gemini/skills',
+  '.cursor/skills',
+  '.copilot/skills',
+  '.config/opencode/skills',
+  '.opencode/skills',
+];
+
+const USER_COMMAND_DIRS = [
+  '.claude/commands',
+  '.cursor/commands',
+  '.gemini/antigravity/global_workflows',
+];
+
+const USER_RULES_DIRS = [
+  '.claude/rules',
+  '.gemini/antigravity/rules',
+  '.cursor/rules',
+];
+
+const USER_GLOBAL_AGENT_MDS = [
+  '.claude/CLAUDE.md',
+  '.codex/AGENTS.md',
+  '.gemini/GEMINI.md',
+  '.agents/AGENTS.md',
+  '.config/opencode/AGENTS.md',
+];
+
+const ALLOWED_TEXT_EXTENSIONS = new Set(['.md', '.mdc', '.txt']);
+const ALLOWED_EXACT_FILENAMES = new Set([
+  '.cursorrules',
+  '.windsurfrules',
+  '.clinerules',
+]);
+
+const NON_CODE_REVIEW_PATTERN =
+  /\b(?:literature[-_\s]+review|product[-_\s]+review|app[-_\s]+store[-_\s]+review|performance[-_\s]+review|hr[-_\s]+review|book[-_\s]+review|movie[-_\s]+review|sprint[-_\s]+review|quarterly[-_\s]+review|business[-_\s]+review)\b/i;
+
+const STRONG_REVIEW_NAME_PATTERN =
+  /(?:^|[-_\s/])(?:pr[-_\s]+review|code[-_\s]+review|pull[-_\s]+request[-_\s]+review|diff[-_\s]+review|security[-_\s]+review|architecture[-_\s]+review|review[-_\s]+pr|review[-_\s]+code|reviewer|review[-_\s]+checklist|review[-_\s]+rubric|review)(?:$|[-_\s/])/i;
+
+const REVIEW_DESCRIPTION_PATTERN =
+  /\b(?:review(?:ing|er|s)?|audit(?:ing)?)\b[\s\S]{0,60}\b(?:pull\s+requests?|prs?|code(?:\s+changes?|\s+base)?|diffs?|patches?|commits?)\b|\b(?:pull\s+requests?|prs?|code\s+changes?|diffs?|patches?)\b[\s\S]{0,60}\b(?:review(?:ing|er|s)?|audit(?:ing)?|checklist|rubric)\b/i;
+
+const CHINESE_REVIEW_PATTERN =
+  /代码审查|代码评审|pr\s*审查|pr\s*评审|审查规范|评审规范|审查清单|评审清单/i;
+
+export function toReviewContextSources(
+  files: DiscoveredRuleFile[],
+): ReviewContextSource[] {
+  return files.map((f) => ({
+    path: f.relativePath,
+    source: f.source,
+    kind: f.kind,
+    ...(f.label ? { label: f.label } : {}),
+    ...(f.reason ? { reason: f.reason } : {}),
+    ...(f.truncated ? { truncated: true } : {}),
+  }));
+}
 
 function isInsideRoot(realRoot: string, realTarget: string): boolean {
   if (realTarget === realRoot) {
@@ -30,12 +190,335 @@ function isInsideRoot(realRoot: string, realTarget: string): boolean {
   return realTarget.startsWith(prefix);
 }
 
+function isAllowedRuleFileName(fileName: string): boolean {
+  if (ALLOWED_EXACT_FILENAMES.has(fileName)) {
+    return true;
+  }
+  const ext = path.extname(fileName).toLowerCase();
+  return ALLOWED_TEXT_EXTENSIONS.has(ext);
+}
+
 function globToRegex(pattern: string): RegExp {
   const escaped = pattern
     .replace(/[.+^${}()|[\]\\]/g, '\\$&')
     .replace(/\*/g, '[^/]*')
     .replace(/\?/g, '[^/]');
   return new RegExp(`^${escaped}$`);
+}
+
+function expandBraces(pattern: string): string[] {
+  const match = /\{([^{}]+)\}/.exec(pattern);
+  if (!match || match.index === undefined || !match[1]) {
+    return [pattern];
+  }
+  const prefix = pattern.slice(0, match.index);
+  const suffix = pattern.slice(match.index + match[0].length);
+  const parts = match[1].split(',').map((p) => p.trim());
+  const expanded: string[] = [];
+  for (const part of parts) {
+    expanded.push(...expandBraces(`${prefix}${part}${suffix}`));
+  }
+  return expanded;
+}
+
+function singleGlobToRegex(pattern: string): RegExp {
+  let out = '^';
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i]!;
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        if (pattern[i + 2] === '/') {
+          out += '(?:.*/)?';
+          i += 3;
+        } else {
+          out += '.*';
+          i += 2;
+        }
+      } else {
+        out += '[^/]*';
+        i += 1;
+      }
+    } else if (ch === '?') {
+      out += '[^/]';
+      i += 1;
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      out += `\\${ch}`;
+      i += 1;
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  out += '$';
+  return new RegExp(out);
+}
+
+export function matchPathGlob(filePath: string, pattern: string): boolean {
+  const normFile = filePath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+  const normPattern = pattern.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+  if (!normFile || !normPattern) {
+    return false;
+  }
+
+  for (const expanded of expandBraces(normPattern)) {
+    const regex = singleGlobToRegex(expanded);
+    if (regex.test(normFile)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function unquoteScalar(value: string): string {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function parseListValue(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return [];
+  }
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    const inner = trimmed.slice(1, -1);
+    return splitOutsideBraces(inner)
+      .map((item) => unquoteScalar(item))
+      .filter(Boolean);
+  }
+  const unquoted = unquoteScalar(trimmed);
+  if (unquoted.includes(',') && !unquoted.includes('{')) {
+    return unquoted
+      .split(',')
+      .map((item) => unquoteScalar(item))
+      .filter(Boolean);
+  }
+  return unquoted ? [unquoted] : [];
+}
+
+function splitOutsideBraces(input: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    if (ch === '{') depth += 1;
+    else if (ch === '}') depth = Math.max(0, depth - 1);
+    if (ch === ',' && depth === 0) {
+      parts.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) {
+    parts.push(current);
+  }
+  return parts;
+}
+
+export function parseMarkdownFrontmatter(raw: string): ParsedMarkdownFrontmatter {
+  const result: ParsedMarkdownFrontmatter = {
+    globs: [],
+    applyTo: [],
+    paths: [],
+    tags: [],
+    body: raw,
+  };
+
+  let body = raw;
+  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
+  if (fmMatch && fmMatch[1] !== undefined) {
+    body = raw.slice(fmMatch[0].length);
+    const lines = fmMatch[1].split(/\r?\n/);
+
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i]!;
+      const kv = /^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$/.exec(line);
+      if (!kv || !kv[1]) {
+        i += 1;
+        continue;
+      }
+
+      const key = kv[1].toLowerCase();
+      const rawVal = (kv[2] ?? '').trim();
+
+      // Multiline folded/literal scalar (> or |)
+      if (rawVal === '>' || rawVal === '|' || rawVal === '>-' || rawVal === '|-') {
+        const blockLines: string[] = [];
+        i += 1;
+        while (i < lines.length && /^[ \t]+/.test(lines[i]!)) {
+          blockLines.push(lines[i]!.trim());
+          i += 1;
+        }
+        const joined = rawVal.startsWith('|')
+          ? blockLines.join('\n').trim()
+          : blockLines.join(' ').trim();
+        if (key === 'name') result.name = joined;
+        else if (key === 'description') result.description = joined;
+        continue;
+      }
+
+      // Multiline list (- item)
+      if (rawVal === '') {
+        const listItems: string[] = [];
+        let j = i + 1;
+        while (j < lines.length) {
+          const itemMatch = /^[ \t]*-\s+(.*)$/.exec(lines[j]!);
+          if (itemMatch && itemMatch[1] !== undefined) {
+            const val = unquoteScalar(itemMatch[1]);
+            if (val) listItems.push(val);
+            j += 1;
+          } else if (lines[j]!.trim() === '') {
+            j += 1;
+          } else {
+            break;
+          }
+        }
+        if (listItems.length > 0) {
+          if (key === 'globs') result.globs.push(...listItems);
+          else if (key === 'applyto') result.applyTo.push(...listItems);
+          else if (key === 'paths') result.paths.push(...listItems);
+          else if (key === 'tags') result.tags.push(...listItems);
+          i = j;
+          continue;
+        }
+        i += 1;
+        continue;
+      }
+
+      if (key === 'name') {
+        result.name = unquoteScalar(rawVal);
+      } else if (key === 'description') {
+        result.description = unquoteScalar(rawVal);
+      } else if (key === 'alwaysapply' || key === 'always_apply') {
+        const lower = rawVal.toLowerCase();
+        if (lower === 'true') result.alwaysApply = true;
+        else if (lower === 'false') result.alwaysApply = false;
+      } else if (key === 'globs') {
+        result.globs.push(...parseListValue(rawVal));
+      } else if (key === 'applyto') {
+        result.applyTo.push(...parseListValue(rawVal));
+      } else if (key === 'paths') {
+        result.paths.push(...parseListValue(rawVal));
+      } else if (key === 'tags') {
+        result.tags.push(...parseListValue(rawVal));
+      }
+
+      i += 1;
+    }
+  }
+
+  result.body = body;
+  const headingMatch = /^#{1,3}\s+(.+)$/m.exec(body);
+  if (headingMatch?.[1]) {
+    result.firstHeading = headingMatch[1].trim();
+  }
+
+  return result;
+}
+
+export interface ReviewSkillCheckInput {
+  filePath: string;
+  name?: string;
+  description?: string;
+  firstHeading?: string;
+  tags?: string[];
+}
+
+export function isReviewRelevantSkill(meta: ReviewSkillCheckInput): boolean {
+  const normalizedPath = meta.filePath.replace(/\\/g, '/');
+  const baseName = path.posix.basename(normalizedPath, path.posix.extname(normalizedPath));
+  const parentName = path.posix.basename(path.posix.dirname(normalizedPath));
+  const skillSlug = baseName.toLowerCase() === 'skill' ? parentName : baseName;
+
+  const idText = [skillSlug, meta.name ?? '', ...(meta.tags ?? [])].join(' ');
+  const descText = [meta.description ?? '', meta.firstHeading ?? ''].join(' ');
+  const combinedText = `${idText} ${descText}`;
+
+  if (NON_CODE_REVIEW_PATTERN.test(idText)) {
+    return false;
+  }
+  if (
+    NON_CODE_REVIEW_PATTERN.test(descText) &&
+    !CHINESE_REVIEW_PATTERN.test(combinedText) &&
+    !STRONG_REVIEW_NAME_PATTERN.test(idText)
+  ) {
+    return false;
+  }
+
+  if (CHINESE_REVIEW_PATTERN.test(combinedText)) {
+    return true;
+  }
+  if (STRONG_REVIEW_NAME_PATTERN.test(skillSlug)) {
+    return true;
+  }
+  if (meta.name && STRONG_REVIEW_NAME_PATTERN.test(meta.name)) {
+    return true;
+  }
+  if (
+    meta.tags &&
+    meta.tags.some((t) => STRONG_REVIEW_NAME_PATTERN.test(t))
+  ) {
+    return true;
+  }
+  if (REVIEW_DESCRIPTION_PATTERN.test(descText)) {
+    return true;
+  }
+
+  return false;
+}
+
+function classifyRepoRootFile(relativePath: string): RuleKind {
+  const base = path.posix.basename(relativePath.replace(/\\/g, '/')).toLowerCase();
+  if (
+    base.startsWith('agents') ||
+    base.startsWith('claude') ||
+    base.startsWith('gemini') ||
+    base.startsWith('copilot') ||
+    base === 'copilot-instructions.md'
+  ) {
+    return 'agent-md';
+  }
+  return 'rule';
+}
+
+function formatUserDisplayPath(realFile: string, realUserHome: string | null): string {
+  if (realUserHome && isInsideRoot(realUserHome, realFile)) {
+    const rel = path.relative(realUserHome, realFile).replace(/\\/g, '/');
+    return rel ? `~/${rel}` : '~';
+  }
+  return realFile.replace(/\\/g, '/');
+}
+
+function deriveSkillLabel(filePath: string, parsed: ParsedMarkdownFrontmatter): string | undefined {
+  if (parsed.name?.trim()) {
+    return parsed.name.trim();
+  }
+  const normalized = filePath.replace(/\\/g, '/');
+  const base = path.posix.basename(normalized, path.posix.extname(normalized));
+  if (base.toLowerCase() === 'skill') {
+    const parent = path.posix.basename(path.posix.dirname(normalized));
+    return parent && parent !== '.' ? parent : undefined;
+  }
+  return base || undefined;
+}
+
+function expandHomePrefix(rawPath: string, userHomeDir: string): string {
+  if (rawPath === '~') {
+    return userHomeDir;
+  }
+  if (rawPath.startsWith('~/') || rawPath.startsWith('~\\')) {
+    return path.join(userHomeDir, rawPath.slice(2));
+  }
+  return path.resolve(rawPath);
 }
 
 async function resolveGlobCandidates(
@@ -67,6 +550,505 @@ async function resolveGlobCandidates(
   }
 }
 
+async function walkFilesUpToDepth(
+  dirPath: string,
+  maxDepth: number,
+  predicate: (fileName: string) => boolean,
+): Promise<string[]> {
+  const results: string[] = [];
+
+  const visit = async (currentDir: string, depth: number): Promise<void> => {
+    let entries;
+    try {
+      entries = await fs.readdir(currentDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of sorted) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isFile() || entry.isSymbolicLink()) {
+        try {
+          const st = await fs.stat(fullPath);
+          if (st.isFile() && predicate(entry.name)) {
+            results.push(fullPath);
+          } else if (st.isDirectory() && entry.isSymbolicLink() && depth < maxDepth) {
+            await visit(fullPath, depth + 1);
+          }
+        } catch {
+          // Ignore broken symlinks or unreadable entries
+        }
+      } else if (entry.isDirectory() && depth < maxDepth) {
+        await visit(fullPath, depth + 1);
+      }
+    }
+  };
+
+  await visit(dirPath, 0);
+  return results;
+}
+
+function truncateUtf8(content: string, maxBytes: number): { text: string; truncated: boolean } {
+  const byteLen = Buffer.byteLength(content, 'utf8');
+  if (byteLen <= maxBytes) {
+    return { text: content, truncated: false };
+  }
+  const buf = Buffer.from(content, 'utf8');
+  let end = Math.max(0, maxBytes);
+  // Avoid splitting a multi-byte UTF-8 sequence mid-codepoint.
+  while (end > 0 && end < buf.length && ((buf[end] ?? 0) & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return {
+    text: `${buf.subarray(0, end).toString('utf8')}\n\n[Truncated due to ${maxBytes}-byte review rules budget]`,
+    truncated: true,
+  };
+}
+
+function shouldIncludeScopedRule(
+  parsed: ParsedMarkdownFrontmatter,
+  filePath: string,
+  changedFiles: string[],
+): { include: boolean; reason?: string } {
+  if (parsed.alwaysApply === true) {
+    return { include: true, reason: 'alwaysApply rule' };
+  }
+
+  const patterns = [...parsed.globs, ...parsed.applyTo, ...parsed.paths];
+  if (patterns.length > 0) {
+    const matched =
+      changedFiles.length > 0 &&
+      changedFiles.some((file) => patterns.some((p) => matchPathGlob(file, p)));
+    return matched ? { include: true, reason: 'matched changed files' } : { include: false };
+  }
+
+  if (parsed.alwaysApply === false) {
+    const relevant = isReviewRelevantSkill({
+      filePath,
+      name: parsed.name,
+      description: parsed.description,
+      firstHeading: parsed.firstHeading,
+      tags: parsed.tags,
+    });
+    return relevant ? { include: true, reason: 'review rule' } : { include: false };
+  }
+
+  return { include: true, reason: 'repo rule' };
+}
+
+function buildCombinedPromptSection(files: DiscoveredRuleFile[]): string {
+  if (files.length === 0) {
+    return '';
+  }
+
+  const repoFiles = files.filter((f) => f.source === 'repo' && f.kind !== 'skill');
+  const skillFiles = files.filter((f) => f.kind === 'skill');
+  const userFiles = files.filter((f) => f.source === 'user' && f.kind !== 'skill');
+
+  const formatEntry = (f: DiscoveredRuleFile): string => {
+    const meta = f.reason ? ` (${f.reason})` : '';
+    const heading = f.label && f.kind === 'skill' ? `### ${f.label} — \`${f.relativePath}\`${meta}` : `### ${f.relativePath}${meta}`;
+    return `${heading}\n\`\`\`markdown\n${f.content.trim()}\n\`\`\``;
+  };
+
+  const sections: string[] = [];
+  if (repoFiles.length > 0) {
+    sections.push(
+      `## Repository Review Rules & Agent Instructions\nFollow these repository-specific guidelines discovered in the checked-out PR:\n\n${repoFiles.map(formatEntry).join('\n\n')}`,
+    );
+  }
+  if (skillFiles.length > 0) {
+    sections.push(
+      `## Review Skills & Playbooks\nApply the review checklists, lenses, and standards from these skills, while remaining strictly read-only (do NOT edit files, run shell commands/tests, or post directly to GitHub) and always ending with the required \`json:review_action_plan\` block:\n\n${skillFiles.map(formatEntry).join('\n\n')}`,
+    );
+  }
+  if (userFiles.length > 0) {
+    sections.push(
+      `## User-Local Review Preferences & Agent Instructions\nApply these personal preferences where they do not conflict with repository-specific rules above:\n\n${userFiles.map(formatEntry).join('\n\n')}`,
+    );
+  }
+
+  return sections.join('\n\n');
+}
+
+interface DiscoveryCollector {
+  files: DiscoveredRuleFile[];
+  seenRealPaths: Set<string>;
+  seenContentHashes: Set<string>;
+  usedBytes: number;
+  usedUserAgentMdBytes: number;
+  maxTotalBytes: number;
+  tryAddFile(input: {
+    candidatePath: string;
+    allowedRoots: string[];
+    displayPath: (realFile: string) => string;
+    source: RuleSource;
+    kind: RuleKind;
+    reason?: string;
+    filter?: (parsed: ParsedMarkdownFrontmatter, realFile: string) => { include: boolean; reason?: string };
+    maxFileBytes?: number;
+    isUserAgentMd?: boolean;
+  }): Promise<boolean>;
+}
+
+function createDiscoveryCollector(maxTotalBytes: number): DiscoveryCollector {
+  const collector: DiscoveryCollector = {
+    files: [],
+    seenRealPaths: new Set<string>(),
+    seenContentHashes: new Set<string>(),
+    usedBytes: 0,
+    usedUserAgentMdBytes: 0,
+    maxTotalBytes,
+    async tryAddFile(input) {
+      if (collector.usedBytes >= collector.maxTotalBytes) {
+        return false;
+      }
+      if (
+        input.isUserAgentMd &&
+        collector.usedUserAgentMdBytes >= USER_AGENT_MD_MAX_COMBINED_BYTES
+      ) {
+        return false;
+      }
+
+      let realFile: string;
+      try {
+        realFile = await fs.realpath(input.candidatePath);
+      } catch {
+        return false;
+      }
+
+      if (
+        input.allowedRoots.length > 0 &&
+        !input.allowedRoots.some((root) => isInsideRoot(root, realFile))
+      ) {
+        return false;
+      }
+      if (collector.seenRealPaths.has(realFile)) {
+        return false;
+      }
+
+      let stat: Awaited<ReturnType<typeof fs.stat>>;
+      try {
+        stat = await fs.stat(realFile);
+      } catch {
+        return false;
+      }
+      if (!stat.isFile()) {
+        return false;
+      }
+
+      const fileName = path.basename(realFile);
+      if (!isAllowedRuleFileName(fileName)) {
+        return false;
+      }
+
+      let rawContent: string;
+      try {
+        rawContent = await fs.readFile(realFile, 'utf8');
+      } catch {
+        return false;
+      }
+      if (!rawContent.trim()) {
+        return false;
+      }
+
+      const parsed = parseMarkdownFrontmatter(rawContent);
+      let reason = input.reason;
+      if (input.filter) {
+        const verdict = input.filter(parsed, realFile);
+        if (!verdict.include) {
+          return false;
+        }
+        if (verdict.reason) {
+          reason = verdict.reason;
+        }
+      }
+
+      // Deduplicate identical files across symlinks or mirrored AGENTS.md / CLAUDE.md
+      const hash = crypto.createHash('sha256').update(rawContent.trim()).digest('hex');
+      if (collector.seenContentHashes.has(hash)) {
+        collector.seenRealPaths.add(realFile);
+        return false;
+      }
+      collector.seenRealPaths.add(realFile);
+      collector.seenContentHashes.add(hash);
+
+      let budget = collector.maxTotalBytes - collector.usedBytes;
+      if (input.maxFileBytes !== undefined) {
+        budget = Math.min(budget, input.maxFileBytes);
+      }
+      if (input.isUserAgentMd) {
+        budget = Math.min(
+          budget,
+          USER_AGENT_MD_MAX_COMBINED_BYTES - collector.usedUserAgentMdBytes,
+        );
+      }
+      if (budget <= 0) {
+        return false;
+      }
+
+      const truncatedRes = truncateUtf8(rawContent, budget);
+      const consumed = Math.min(Buffer.byteLength(rawContent, 'utf8'), budget);
+      collector.usedBytes += consumed;
+      if (input.isUserAgentMd) {
+        collector.usedUserAgentMdBytes += consumed;
+      }
+
+      const label =
+        input.kind === 'skill' ? deriveSkillLabel(realFile, parsed) : undefined;
+
+      collector.files.push({
+        relativePath: input.displayPath(realFile),
+        content: truncatedRes.text,
+        truncated: truncatedRes.truncated,
+        source: input.source,
+        kind: input.kind,
+        ...(label ? { label } : {}),
+        ...(reason ? { reason } : {}),
+      });
+      return true;
+    },
+  };
+
+  return collector;
+}
+
+async function resolveSafeRealDir(dirPath: string): Promise<string | null> {
+  try {
+    const resolved = await fs.realpath(dirPath);
+    const stat = await fs.stat(resolved);
+    return stat.isDirectory() ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+async function discoverUserLocalTiers(
+  collector: DiscoveryCollector,
+  opts: {
+    userHomeDir: string;
+    reviewHubHomeDir: string;
+    extraSkillDirs: string[];
+    changedFiles: string[];
+  },
+): Promise<void> {
+  const realUserHome = await resolveSafeRealDir(opts.userHomeDir);
+  const realReviewHubHome = await resolveSafeRealDir(opts.reviewHubHomeDir);
+  const allowedHomeRoots = [realUserHome, realReviewHubHome].filter(
+    (v): v is string => Boolean(v),
+  );
+  const displayUserPath = (realFile: string) =>
+    formatUserDisplayPath(realFile, realUserHome);
+
+  // Tier 5: Dedicated ~/.review-hub/ rules & skills (unconditional)
+  if (realReviewHubHome) {
+    for (const fileName of ['REVIEW.md', 'AGENTS.md']) {
+      await collector.tryAddFile({
+        candidatePath: path.join(realReviewHubHome, fileName),
+        allowedRoots: allowedHomeRoots,
+        displayPath: displayUserPath,
+        source: 'user',
+        kind: 'agent-md',
+        reason: 'review-hub local instructions',
+      });
+    }
+
+    const rhRuleFiles = await walkFilesUpToDepth(
+      path.join(realReviewHubHome, 'rules'),
+      2,
+      (name) => {
+        const ext = path.extname(name).toLowerCase();
+        return ext === '.md' || ext === '.mdc';
+      },
+    );
+    for (const file of rhRuleFiles) {
+      await collector.tryAddFile({
+        candidatePath: file,
+        allowedRoots: allowedHomeRoots,
+        displayPath: displayUserPath,
+        source: 'user',
+        kind: 'rule',
+        reason: 'review-hub local rule',
+      });
+    }
+
+    const rhSkillFiles = await walkFilesUpToDepth(
+      path.join(realReviewHubHome, 'skills'),
+      3,
+      (name) => name.toLowerCase() === 'skill.md',
+    );
+    for (const file of rhSkillFiles) {
+      await collector.tryAddFile({
+        candidatePath: file,
+        allowedRoots: allowedHomeRoots,
+        displayPath: displayUserPath,
+        source: 'user',
+        kind: 'skill',
+        reason: 'review-hub local skill',
+      });
+    }
+  }
+
+  // Extra explicitly configured skill dirs / files
+  for (const rawEntry of opts.extraSkillDirs) {
+    const trimmed = rawEntry.trim();
+    if (!trimmed) continue;
+    const expanded = expandHomePrefix(trimmed, opts.userHomeDir);
+    let stat: Awaited<ReturnType<typeof fs.stat>>;
+    let realEntry: string;
+    try {
+      realEntry = await fs.realpath(expanded);
+      stat = await fs.stat(realEntry);
+    } catch {
+      continue;
+    }
+
+    if (stat.isFile()) {
+      await collector.tryAddFile({
+        candidatePath: realEntry,
+        allowedRoots: [realEntry],
+        displayPath: displayUserPath,
+        source: 'user',
+        kind: 'skill',
+        reason: 'configured skill file',
+      });
+    } else if (stat.isDirectory()) {
+      const candidates = await walkFilesUpToDepth(
+        realEntry,
+        3,
+        (name) => name.toLowerCase() === 'skill.md' || path.extname(name).toLowerCase() === '.md',
+      );
+      for (const file of candidates) {
+        await collector.tryAddFile({
+          candidatePath: file,
+          allowedRoots: [realEntry],
+          displayPath: displayUserPath,
+          source: 'user',
+          kind: 'skill',
+          filter: (parsed, realFile) => {
+            if (isReviewRelevantSkill({
+              filePath: realFile,
+              name: parsed.name,
+              description: parsed.description,
+              firstHeading: parsed.firstHeading,
+              tags: parsed.tags,
+            })) {
+              return { include: true, reason: 'configured review skill' };
+            }
+            return { include: false };
+          },
+        });
+      }
+    }
+  }
+
+  // Tier 6: User-local ecosystem review skills, commands, and scoped rules
+  if (realUserHome) {
+    for (const relDir of USER_SKILL_DIRS) {
+      const skillFiles = await walkFilesUpToDepth(
+        path.join(realUserHome, relDir),
+        3,
+        (name) => name.toLowerCase() === 'skill.md',
+      );
+      for (const file of skillFiles) {
+        await collector.tryAddFile({
+          candidatePath: file,
+          allowedRoots: allowedHomeRoots,
+          displayPath: displayUserPath,
+          source: 'user',
+          kind: 'skill',
+          filter: (parsed, realFile) =>
+            isReviewRelevantSkill({
+              filePath: realFile,
+              name: parsed.name,
+              description: parsed.description,
+              firstHeading: parsed.firstHeading,
+              tags: parsed.tags,
+            })
+              ? { include: true, reason: 'user review skill' }
+              : { include: false },
+        });
+      }
+    }
+
+    for (const relDir of USER_COMMAND_DIRS) {
+      const cmdFiles = await walkFilesUpToDepth(
+        path.join(realUserHome, relDir),
+        2,
+        (name) => path.extname(name).toLowerCase() === '.md',
+      );
+      for (const file of cmdFiles) {
+        await collector.tryAddFile({
+          candidatePath: file,
+          allowedRoots: allowedHomeRoots,
+          displayPath: displayUserPath,
+          source: 'user',
+          kind: 'skill',
+          filter: (parsed, realFile) =>
+            isReviewRelevantSkill({
+              filePath: realFile,
+              name: parsed.name,
+              description: parsed.description,
+              firstHeading: parsed.firstHeading,
+              tags: parsed.tags,
+            })
+              ? { include: true, reason: 'user review command' }
+              : { include: false },
+        });
+      }
+    }
+
+    for (const relDir of USER_RULES_DIRS) {
+      const ruleFiles = await walkFilesUpToDepth(
+        path.join(realUserHome, relDir),
+        2,
+        (name) => {
+          const ext = path.extname(name).toLowerCase();
+          return ext === '.md' || ext === '.mdc';
+        },
+      );
+      for (const file of ruleFiles) {
+        await collector.tryAddFile({
+          candidatePath: file,
+          allowedRoots: allowedHomeRoots,
+          displayPath: displayUserPath,
+          source: 'user',
+          kind: 'rule',
+          filter: (parsed, realFile) =>
+            shouldIncludeScopedRule(parsed, realFile, opts.changedFiles),
+        });
+      }
+    }
+
+    // Tier 7: User-local global agent MDs (capped to avoid crowding out repo rules & skills)
+    for (const relFile of USER_GLOBAL_AGENT_MDS) {
+      await collector.tryAddFile({
+        candidatePath: path.join(realUserHome, relFile),
+        allowedRoots: allowedHomeRoots,
+        displayPath: displayUserPath,
+        source: 'user',
+        kind: 'agent-md',
+        reason: 'user global agent md',
+        maxFileBytes: USER_AGENT_MD_MAX_FILE_BYTES,
+        isUserAgentMd: true,
+      });
+    }
+  }
+}
+
+export async function discoverLocalReviewContext(
+  opts: DiscoverLocalReviewContextOptions = {},
+): Promise<DiscoveredRuleFile[]> {
+  const collector = createDiscoveryCollector(opts.maxTotalBytes ?? DEFAULT_MAX_BYTES);
+  await discoverUserLocalTiers(collector, {
+    userHomeDir: opts.userHomeDir ?? os.homedir(),
+    reviewHubHomeDir: opts.reviewHubHomeDir ?? getReviewHubHome(),
+    extraSkillDirs: opts.extraSkillDirs ?? [],
+    changedFiles: [],
+  });
+  return collector.files;
+}
+
 export async function discoverRepoRules(
   opts: DiscoverRepoRulesOptions,
 ): Promise<DiscoverRepoRulesResult> {
@@ -75,118 +1057,165 @@ export async function discoverRepoRules(
     opts.rubricGlobs && opts.rubricGlobs.length > 0
       ? opts.rubricGlobs
       : DEFAULT_RUBRIC_GLOBS;
+  const changedFiles = opts.changedFiles ?? [];
 
-  let realRoot: string;
-  try {
-    realRoot = await fs.realpath(opts.worktreePath);
-  } catch {
-    return { files: [], combinedPromptSection: '' };
-  }
+  const realRoot = await resolveSafeRealDir(opts.worktreePath);
+  const collector = createDiscoveryCollector(maxTotalBytes);
 
-  const candidatePaths: string[] = [];
-  for (const pattern of rubricGlobs) {
-    const resolved = await resolveGlobCandidates(realRoot, pattern);
-    candidatePaths.push(...resolved);
-  }
+  if (realRoot) {
+    const displayRepoPath = (realFile: string) =>
+      path.relative(realRoot, realFile).replace(/\\/g, '/');
 
-  // Also walk ancestor directories of changed files up to worktree root for nested AGENTS.md / CLAUDE.md
-  if (opts.changedFiles && opts.changedFiles.length > 0) {
-    const seenDirs = new Set<string>();
-    for (const relFile of opts.changedFiles) {
-      let dir = path.posix.dirname(relFile.replace(/\\/g, '/'));
-      while (dir && dir !== '.' && !dir.startsWith('..')) {
-        if (!seenDirs.has(dir)) {
-          seenDirs.add(dir);
-          candidatePaths.push(path.join(realRoot, dir, 'AGENTS.md'));
-          candidatePaths.push(path.join(realRoot, dir, 'CLAUDE.md'));
+    // Tier 1: Configured rubricGlobs first, then well-known root agent MDs / review docs
+    const rootPatterns = [...rubricGlobs, ...WELL_KNOWN_REPO_ROOT_PATTERNS];
+    const seenPatterns = new Set<string>();
+    for (const pattern of rootPatterns) {
+      if (seenPatterns.has(pattern)) continue;
+      seenPatterns.add(pattern);
+      const resolved = await resolveGlobCandidates(realRoot, pattern);
+      for (const candidate of resolved) {
+        const relCandidate = path.relative(realRoot, candidate).replace(/\\/g, '/');
+        await collector.tryAddFile({
+          candidatePath: candidate,
+          allowedRoots: [realRoot],
+          displayPath: displayRepoPath,
+          source: 'repo',
+          kind: classifyRepoRootFile(relCandidate),
+        });
+      }
+    }
+
+    // Tier 2: Nested ancestor agent MDs for changed files
+    if (changedFiles.length > 0) {
+      const seenDirs = new Set<string>();
+      for (const relFile of changedFiles) {
+        let dir = path.posix.dirname(relFile.replace(/\\/g, '/'));
+        while (dir && dir !== '.' && !dir.startsWith('..')) {
+          if (!seenDirs.has(dir)) {
+            seenDirs.add(dir);
+            for (const name of NESTED_AGENT_MD_NAMES) {
+              await collector.tryAddFile({
+                candidatePath: path.join(realRoot, dir, name),
+                allowedRoots: [realRoot],
+                displayPath: displayRepoPath,
+                source: 'repo',
+                kind: 'agent-md',
+                reason: 'ancestor directory',
+              });
+            }
+          }
+          const parent = path.posix.dirname(dir);
+          if (parent === dir) {
+            break;
+          }
+          dir = parent;
         }
-        const parent = path.posix.dirname(dir);
-        if (parent === dir) {
-          break;
-        }
-        dir = parent;
+      }
+    }
+
+    // Tier 3: Repo scoped rules directories (frontmatter alwaysApply / globs / applyTo / paths)
+    for (const relDir of REPO_RULES_DIRS) {
+      const dirAbs = path.join(realRoot, relDir);
+      const st = await resolveSafeRealDir(dirAbs);
+      if (!st || !isInsideRoot(realRoot, st)) {
+        continue;
+      }
+      const ruleFiles = await walkFilesUpToDepth(st, 2, (name) => {
+        const ext = path.extname(name).toLowerCase();
+        return ext === '.md' || ext === '.mdc';
+      });
+      for (const file of ruleFiles) {
+        const relFile = path.relative(realRoot, file).replace(/\\/g, '/');
+        await collector.tryAddFile({
+          candidatePath: file,
+          allowedRoots: [realRoot],
+          displayPath: displayRepoPath,
+          source: 'repo',
+          kind: 'rule',
+          filter: (parsed) =>
+            shouldIncludeScopedRule(parsed, relFile, changedFiles),
+        });
+      }
+    }
+
+    // Tier 4: Repo review skills & commands
+    for (const relDir of REPO_SKILL_DIRS) {
+      const dirAbs = path.join(realRoot, relDir);
+      const st = await resolveSafeRealDir(dirAbs);
+      if (!st || !isInsideRoot(realRoot, st)) {
+        continue;
+      }
+      const skillFiles = await walkFilesUpToDepth(
+        st,
+        3,
+        (name) => name.toLowerCase() === 'skill.md',
+      );
+      for (const file of skillFiles) {
+        await collector.tryAddFile({
+          candidatePath: file,
+          allowedRoots: [realRoot],
+          displayPath: displayRepoPath,
+          source: 'repo',
+          kind: 'skill',
+          filter: (parsed, realFile) =>
+            isReviewRelevantSkill({
+              filePath: realFile,
+              name: parsed.name,
+              description: parsed.description,
+              firstHeading: parsed.firstHeading,
+              tags: parsed.tags,
+            })
+              ? { include: true, reason: 'repo review skill' }
+              : { include: false },
+        });
+      }
+    }
+
+    for (const relDir of REPO_COMMAND_DIRS) {
+      const dirAbs = path.join(realRoot, relDir);
+      const st = await resolveSafeRealDir(dirAbs);
+      if (!st || !isInsideRoot(realRoot, st)) {
+        continue;
+      }
+      const cmdFiles = await walkFilesUpToDepth(
+        st,
+        2,
+        (name) => path.extname(name).toLowerCase() === '.md',
+      );
+      for (const file of cmdFiles) {
+        await collector.tryAddFile({
+          candidatePath: file,
+          allowedRoots: [realRoot],
+          displayPath: displayRepoPath,
+          source: 'repo',
+          kind: 'skill',
+          filter: (parsed, realFile) =>
+            isReviewRelevantSkill({
+              filePath: realFile,
+              name: parsed.name,
+              description: parsed.description,
+              firstHeading: parsed.firstHeading,
+              tags: parsed.tags,
+            })
+              ? { include: true, reason: 'repo review command' }
+              : { include: false },
+        });
       }
     }
   }
 
-  const seenRealPaths = new Set<string>();
-  const files: DiscoveredRuleFile[] = [];
-  let usedBytes = 0;
-
-  for (const candidate of candidatePaths) {
-    if (usedBytes >= maxTotalBytes) {
-      break;
-    }
-
-    let realFile: string;
-    try {
-      realFile = await fs.realpath(candidate);
-    } catch {
-      continue;
-    }
-
-    // Security guardrail: reject symlinks pointing outside the PR worktree.
-    if (!isInsideRoot(realRoot, realFile)) {
-      continue;
-    }
-    if (seenRealPaths.has(realFile)) {
-      continue;
-    }
-    seenRealPaths.add(realFile);
-
-    let stat: Awaited<ReturnType<typeof fs.stat>>;
-    try {
-      stat = await fs.stat(realFile);
-    } catch {
-      continue;
-    }
-    if (!stat.isFile()) {
-      continue;
-    }
-
-    let content: string;
-    try {
-      content = await fs.readFile(realFile, 'utf8');
-    } catch {
-      continue;
-    }
-    if (!content.trim()) {
-      continue;
-    }
-
-    const relativePath = path.relative(realRoot, realFile).replace(/\\/g, '/');
-    const remaining = maxTotalBytes - usedBytes;
-    const byteLen = Buffer.byteLength(content, 'utf8');
-    let truncated = false;
-
-    if (byteLen > remaining) {
-      const buf = Buffer.from(content, 'utf8');
-      let end = Math.max(0, remaining);
-      // Avoid splitting a multi-byte UTF-8 sequence mid-codepoint.
-      while (end > 0 && end < buf.length && ((buf[end] ?? 0) & 0xc0) === 0x80) {
-        end -= 1;
-      }
-      const slice = buf.subarray(0, end).toString('utf8');
-      content = `${slice}\n\n[Truncated due to ${maxTotalBytes}-byte review rules budget]`;
-      truncated = true;
-      usedBytes = maxTotalBytes;
-    } else {
-      usedBytes += byteLen;
-    }
-
-    files.push({ relativePath, content, truncated });
+  // Tiers 5-7: User-local Review Hub rules/skills, ecosystem review skills, global agent MDs
+  if (opts.includeUserLocal) {
+    await discoverUserLocalTiers(collector, {
+      userHomeDir: opts.userHomeDir ?? os.homedir(),
+      reviewHubHomeDir: opts.reviewHubHomeDir ?? getReviewHubHome(),
+      extraSkillDirs: opts.extraSkillDirs ?? [],
+      changedFiles,
+    });
   }
-
-  if (files.length === 0) {
-    return { files, combinedPromptSection: '' };
-  }
-
-  const sections = files.map(
-    (f) => `### ${f.relativePath}\n\`\`\`markdown\n${f.content.trim()}\n\`\`\``,
-  );
 
   return {
-    files,
-    combinedPromptSection: `## Repository Review Rules & Rubrics\nFollow these repository-specific guidelines discovered in the checked-out PR:\n\n${sections.join('\n\n')}`,
+    files: collector.files,
+    combinedPromptSection: buildCombinedPromptSection(collector.files),
   };
 }

@@ -83,10 +83,30 @@ describe('ReviewHubStore', () => {
         ],
         resolve_thread_ids: [],
       },
+      contextSources: [
+        { path: 'AGENTS.md', source: 'repo', kind: 'agent-md' },
+        {
+          path: '~/.claude/skills/code-review/SKILL.md',
+          source: 'user',
+          kind: 'skill',
+          label: 'code-review',
+          reason: 'user review skill',
+        },
+      ],
     });
 
     expect(completed?.status).toBe('completed');
     expect(completed?.actionPlan?.draft_comments).toHaveLength(1);
+    expect(completed?.contextSources).toEqual([
+      { path: 'AGENTS.md', source: 'repo', kind: 'agent-md' },
+      {
+        path: '~/.claude/skills/code-review/SKILL.md',
+        source: 'user',
+        kind: 'skill',
+        label: 'code-review',
+        reason: 'user review skill',
+      },
+    ]);
     expect(store.listSessionsByPr('github:acme/api#12')).toHaveLength(1);
   });
 

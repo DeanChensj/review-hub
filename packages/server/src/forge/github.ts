@@ -4,6 +4,7 @@ import {
   CiStatus,
   CommentSide,
   InboxScope,
+  LinkedIssue,
   makePrId,
   parsePrId,
   PrReviewState,
@@ -116,6 +117,143 @@ export function parseRepoRef(urlOrRef: string): ParsedRepoReference | null {
     owner,
     repo,
     slug: `${owner}/${repo}`,
+  };
+}
+
+export interface ReferencedIssueRef {
+  owner: string;
+  repo: string;
+  number: number;
+}
+
+function escapeRegexLiteral(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function extractReferencedIssuesFromText(
+  text: string,
+  defaultOwner: string,
+  defaultRepo: string,
+  host = 'github.com',
+): ReferencedIssueRef[] {
+  if (!text) {
+    return [];
+  }
+
+  // Strip fenced code blocks and inline code spans before scanning for issue references.
+  const stripped = text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\n]+`/g, ' ');
+
+  const seen = new Set<string>();
+  const results: ReferencedIssueRef[] = [];
+
+  const pushRef = (owner: string, repo: string, numStr: string): void => {
+    const number = Number(numStr);
+    if (!Number.isSafeInteger(number) || number <= 0) {
+      return;
+    }
+    try {
+      assertValidSlug(owner, 'owner');
+      assertValidSlug(repo, 'repo');
+    } catch {
+      return;
+    }
+    const key = `${owner.toLowerCase()}/${repo.toLowerCase()}#${number}`;
+    if (seen.has(key)) {
+      return;
+    }
+    seen.add(key);
+    results.push({ owner, repo, number });
+  };
+
+  const escapedHost = escapeRegexLiteral(host);
+  const urlRegex = new RegExp(
+    `https?:\\/\\/${escapedHost}\\/([A-Za-z0-9._-]+)\\/([A-Za-z0-9._-]+)\\/issues\\/(\\d+)\\b`,
+    'gi',
+  );
+  for (const match of stripped.matchAll(urlRegex)) {
+    if (match[1] && match[2] && match[3]) {
+      pushRef(match[1], match[2], match[3]);
+    }
+  }
+
+  const keywordRegex =
+    /\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|refs?|references?|relates?\s+to|related\s+to|part\s+of|tracks?|addresses?|issue|see)\b(?:\s*[:=]\s*|\s+)(?:([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+))?#(\d+)\b/gi;
+  for (const match of stripped.matchAll(keywordRegex)) {
+    const owner = match[1] ?? defaultOwner;
+    const repo = match[2] ?? defaultRepo;
+    const numStr = match[3];
+    if (owner && repo && numStr) {
+      pushRef(owner, repo, numStr);
+    }
+  }
+
+  return results;
+}
+
+interface GraphQLIssueNode {
+  number?: number | null;
+  title?: string | null;
+  body?: string | null;
+  url?: string | null;
+  state?: 'OPEN' | 'CLOSED' | null;
+  author?: { login: string } | null;
+  repository?: {
+    name: string;
+    owner: { login: string };
+  } | null;
+  labels?: { nodes?: Array<{ name?: string | null } | null> | null } | null;
+  comments?: {
+    nodes?: Array<{
+      body?: string | null;
+      createdAt?: string | null;
+      author?: { login: string } | null;
+    } | null> | null;
+  } | null;
+}
+
+function mapGraphQLIssueNode(
+  node: GraphQLIssueNode | null | undefined,
+  relation: 'closing' | 'referenced',
+): LinkedIssue | null {
+  if (
+    !node ||
+    typeof node.number !== 'number' ||
+    !Number.isSafeInteger(node.number) ||
+    node.number <= 0 ||
+    !node.title ||
+    !node.url ||
+    !node.repository?.owner?.login ||
+    !node.repository?.name
+  ) {
+    return null;
+  }
+
+  const labels = (node.labels?.nodes ?? [])
+    .map((l) => l?.name?.trim())
+    .filter((name): name is string => Boolean(name));
+
+  const comments = (node.comments?.nodes ?? [])
+    .filter((c): c is NonNullable<typeof c> => Boolean(c && c.body?.trim()))
+    .map((c) => ({
+      author: c.author?.login ?? 'ghost',
+      body: (c.body ?? '').trim(),
+      createdAt: c.createdAt ?? '',
+    }));
+
+  return {
+    number: node.number,
+    owner: node.repository.owner.login,
+    repo: node.repository.name,
+    title: node.title,
+    body: (node.body ?? '').trim(),
+    url: node.url,
+    state: node.state === 'CLOSED' ? 'CLOSED' : 'OPEN',
+    author: node.author?.login ?? 'ghost',
+    labels,
+    relation,
+    comments,
   };
 }
 
@@ -365,6 +503,38 @@ const GET_PR_DETAIL_QUERY = `
             state
             author {
               login
+            }
+          }
+        }
+        closingIssuesReferences(first: 8) {
+          nodes {
+            number
+            title
+            body
+            url
+            state
+            author {
+              login
+            }
+            repository {
+              name
+              owner {
+                login
+              }
+            }
+            labels(first: 10) {
+              nodes {
+                name
+              }
+            }
+            comments(last: 5) {
+              nodes {
+                body
+                createdAt
+                author {
+                  login
+                }
+              }
             }
           }
         }
@@ -737,6 +907,77 @@ export class GitHubForgeProvider implements ForgeProvider {
       .slice(0, limit);
   }
 
+  private async fetchReferencedIssuesBestEffort(
+    refs: ReferencedIssueRef[],
+  ): Promise<LinkedIssue[]> {
+    const slice = refs.slice(0, 5);
+    if (slice.length === 0) {
+      return [];
+    }
+
+    const varDecls = slice
+      .map((_, i) => `$o${i}: String!, $r${i}: String!, $n${i}: Int!`)
+      .join(', ');
+    const fields = slice
+      .map(
+        (_, i) => `
+      ref${i}: repository(owner: $o${i}, name: $r${i}) {
+        issueOrPullRequest(number: $n${i}) {
+          ... on Issue {
+            number
+            title
+            body
+            url
+            state
+            author { login }
+            repository { name owner { login } }
+            labels(first: 10) { nodes { name } }
+            comments(last: 5) { nodes { body createdAt author { login } } }
+          }
+        }
+      }`,
+      )
+      .join('\n');
+
+    const query = `query GetReferencedIssues(${varDecls}) {\n${fields}\n}`;
+    const variables: Record<string, unknown> = {};
+    slice.forEach((ref, i) => {
+      variables[`o${i}`] = ref.owner;
+      variables[`r${i}`] = ref.repo;
+      variables[`n${i}`] = ref.number;
+    });
+
+    try {
+      const response = await this.requestWithAuth(this.graphqlEndpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ query, variables }),
+      });
+      if (!response.ok) {
+        return [];
+      }
+      const payload = (await response.json()) as GraphQLResponse<
+        Record<string, { issueOrPullRequest?: GraphQLIssueNode | null } | null>
+      >;
+      if (!payload.data) {
+        return [];
+      }
+      const issues: LinkedIssue[] = [];
+      for (let i = 0; i < slice.length; i++) {
+        const node = payload.data[`ref${i}`]?.issueOrPullRequest;
+        const mapped = mapGraphQLIssueNode(node, 'referenced');
+        if (mapped) {
+          issues.push(mapped);
+        }
+      }
+      return issues;
+    } catch {
+      return [];
+    }
+  }
+
   async getPullRequest(
     owner: string,
     repo: string,
@@ -767,6 +1008,9 @@ export class GitHubForgeProvider implements ForgeProvider {
                   } | null;
                 }> | null;
               } | null;
+              closingIssuesReferences?: {
+                nodes?: Array<GraphQLIssueNode | null> | null;
+              } | null;
             })
           | null;
       } | null;
@@ -787,12 +1031,53 @@ export class GitHubForgeProvider implements ForgeProvider {
       data.viewer.login,
     );
 
+    const closingIssues: LinkedIssue[] = [];
+    const seenIssueKeys = new Set<string>();
+    const issueKey = (o: string, r: string, n: number) =>
+      `${o.toLowerCase()}/${r.toLowerCase()}#${n}`;
+
+    for (const node of pr.closingIssuesReferences?.nodes ?? []) {
+      const mapped = mapGraphQLIssueNode(node, 'closing');
+      if (!mapped) continue;
+      const key = issueKey(mapped.owner, mapped.repo, mapped.number);
+      if (seenIssueKeys.has(key)) continue;
+      seenIssueKeys.add(key);
+      closingIssues.push(mapped);
+    }
+
+    const selfKey = issueKey(owner, repo, number);
+    const bodyText = pr.body ?? '';
+    const candidateRefs = extractReferencedIssuesFromText(
+      `${pr.title}\n${bodyText}`,
+      owner,
+      repo,
+      this.host,
+    ).filter((ref) => {
+      const key = issueKey(ref.owner, ref.repo, ref.number);
+      return key !== selfKey && !seenIssueKeys.has(key);
+    });
+
+    const referencedIssues =
+      closingIssues.length < 8 && candidateRefs.length > 0
+        ? await this.fetchReferencedIssuesBestEffort(candidateRefs)
+        : [];
+
+    const linkedIssues: LinkedIssue[] = [...closingIssues];
+    for (const issue of referencedIssues) {
+      if (linkedIssues.length >= 8) break;
+      const key = issueKey(issue.owner, issue.repo, issue.number);
+      if (seenIssueKeys.has(key)) continue;
+      seenIssueKeys.add(key);
+      linkedIssues.push(issue);
+    }
+
     return {
       ...summary,
-      body: pr.body ?? '',
+      body: bodyText,
       nodeId: pr.id,
       mergeable: pr.mergeable ?? undefined,
       commitsCount: pr.commits?.totalCount ?? 0,
+      linkedIssues,
     };
   }
 

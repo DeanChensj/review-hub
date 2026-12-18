@@ -3,6 +3,7 @@ import {
   buildAdHocChatPrompt,
   buildFollowUpPrompt,
   buildInitialReviewPrompt,
+  formatLinkedIssuesSection,
   parseReviewActionPlan,
 } from './action-plan.js';
 
@@ -239,5 +240,103 @@ describe('action-plan parser & prompt builder', () => {
     });
     expect(parsed.warnings).toHaveLength(1);
     expect(parsed.warnings[0]).toContain('Dropped invalid draft_comments[0]');
+  });
+
+  it('formats linked issues with truncation and injects them into initial and ad-hoc prompts', () => {
+    const linkedIssues = [
+      {
+        number: 138,
+        owner: 'acme',
+        repo: 'app',
+        title: 'Cache ignores TTL expiry',
+        body: 'Entries stay cached forever. '.repeat(20),
+        url: 'https://github.com/acme/app/issues/138',
+        state: 'OPEN' as const,
+        author: 'bob',
+        labels: ['bug', 'cache'],
+        relation: 'closing' as const,
+        comments: [
+          {
+            author: 'carol',
+            body: 'Make sure negative TTL throws an error.',
+            createdAt: '2026-12-17T00:00:00Z',
+          },
+        ],
+      },
+    ];
+
+    const formatted = formatLinkedIssuesSection(linkedIssues, { maxBodyChars: 40 });
+    expect(formatted).toContain('## Linked Issues');
+    expect(formatted).toContain('acme/app#138: Cache ignores TTL expiry');
+    expect(formatted).toContain('closes · OPEN · labels: bug, cache');
+    expect(formatted).toContain('[truncated]');
+    expect(formatted).toContain('@carol: Make sure negative TTL throws an error.');
+
+    expect(formatLinkedIssuesSection([])).toBe('');
+
+    const pr = {
+      id: 'github:acme/app#5',
+      forge: 'github' as const,
+      owner: 'acme',
+      repo: 'app',
+      number: 5,
+      title: 'Add cache',
+      url: 'https://github.com/acme/app/pull/5',
+      state: 'OPEN' as const,
+      isDraft: false,
+      author: { login: 'alice' },
+      baseRef: 'main',
+      headRef: 'feat/cache',
+      baseSha: '1111111',
+      headSha: '2222222',
+      additions: 10,
+      deletions: 2,
+      changedFiles: 1,
+      ciStatus: 'SUCCESS' as const,
+      reviewState: 'NONE' as const,
+      createdAt: '2026-12-17T00:00:00Z',
+      updatedAt: '2026-12-17T00:00:00Z',
+      labels: [],
+      body: 'Fixes #138',
+      nodeId: 'PR_5',
+      commitsCount: 1,
+      linkedIssues,
+    };
+    const diff = {
+      prId: 'github:acme/app#5',
+      baseSha: '1111111',
+      headSha: '2222222',
+      rawDiff: '+export const ttl = 10;',
+      files: [
+        {
+          path: 'a.ts',
+          status: 'modified' as const,
+          additions: 1,
+          deletions: 0,
+          patch: '',
+          isBinary: false,
+        },
+      ],
+    };
+
+    const initial = buildInitialReviewPrompt({
+      pr,
+      diff,
+      threads: [],
+      rules: { files: [], combinedPromptSection: '' },
+    });
+    expect(initial).toContain('## Linked Issues');
+    expect(initial).toContain('acme/app#138: Cache ignores TTL expiry');
+
+    const adHoc = buildAdHocChatPrompt({
+      pr,
+      diff,
+      threads: [],
+      rules: { files: [], combinedPromptSection: '' },
+      currentDrafts: [],
+      question: 'Does this cover issue #138?',
+    });
+    expect(adHoc).toContain('## Linked Issues');
+    expect(adHoc).toContain('Make sure negative TTL throws an error.');
   });
 });

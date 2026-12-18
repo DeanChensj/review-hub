@@ -14,6 +14,8 @@ import {
   PrecisionEventOutcome,
   ReviewActionPlan,
   ReviewActionPlanSchema,
+  ReviewContextSource,
+  ReviewContextSourceSchema,
   ReviewSession,
   ReviewSessionMode,
   ReviewSessionStatus,
@@ -45,6 +47,7 @@ export interface UpdateSessionPatch {
   walkthroughMarkdown?: string;
   actionPlan?: ReviewActionPlan | null;
   toolTrace?: ToolTraceEntry[];
+  contextSources?: ReviewContextSource[];
 }
 
 export interface UpsertPrStatePatch {
@@ -115,6 +118,7 @@ interface ReviewSessionRow {
   walkthrough_markdown: string;
   action_plan_json: string | null;
   tool_trace_json?: string | null;
+  context_sources_json?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -192,6 +196,21 @@ function mapSessionRow(row: ReviewSessionRow): ReviewSession {
     }
   }
 
+  let contextSources: ReviewContextSource[] = [];
+  if (row.context_sources_json) {
+    try {
+      const parsedSources: unknown = JSON.parse(row.context_sources_json);
+      if (Array.isArray(parsedSources)) {
+        contextSources = parsedSources
+          .map((item) => ReviewContextSourceSchema.safeParse(item))
+          .filter((res) => res.success)
+          .map((res) => res.data);
+      }
+    } catch {
+      contextSources = [];
+    }
+  }
+
   return {
     id: row.id,
     prId: row.pr_id,
@@ -206,6 +225,7 @@ function mapSessionRow(row: ReviewSessionRow): ReviewSession {
     walkthroughMarkdown: row.walkthrough_markdown,
     actionPlan,
     toolTrace,
+    contextSources,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -298,6 +318,7 @@ export class ReviewHubStore {
         walkthrough_markdown TEXT NOT NULL DEFAULT '',
         action_plan_json TEXT,
         tool_trace_json TEXT NOT NULL DEFAULT '[]',
+        context_sources_json TEXT NOT NULL DEFAULT '[]',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -361,6 +382,11 @@ export class ReviewHubStore {
     if (!sessionCols.some((c) => c.name === 'tool_trace_json')) {
       this.db.exec(
         "ALTER TABLE review_sessions ADD COLUMN tool_trace_json TEXT NOT NULL DEFAULT '[]';",
+      );
+    }
+    if (!sessionCols.some((c) => c.name === 'context_sources_json')) {
+      this.db.exec(
+        "ALTER TABLE review_sessions ADD COLUMN context_sources_json TEXT NOT NULL DEFAULT '[]';",
       );
     }
   }
@@ -460,8 +486,8 @@ export class ReviewHubStore {
       INSERT INTO review_sessions (
         id, pr_id, head_sha, harness_id, external_session_id,
         mode, status, verdict, risk, summary,
-        walkthrough_markdown, action_plan_json, tool_trace_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', NULL, '[]', ?, ?)
+        walkthrough_markdown, action_plan_json, tool_trace_json, context_sources_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', NULL, '[]', '[]', ?, ?)
     `);
     stmt.run(
       id,
@@ -501,6 +527,10 @@ export class ReviewHubStore {
       patch.toolTrace !== undefined
         ? patch.toolTrace
         : (existing.toolTrace ?? []);
+    const nextContextSources =
+      patch.contextSources !== undefined
+        ? patch.contextSources
+        : (existing.contextSources ?? []);
 
     const stmt = this.db.prepare(`
       UPDATE review_sessions SET
@@ -512,6 +542,7 @@ export class ReviewHubStore {
         walkthrough_markdown = ?,
         action_plan_json = ?,
         tool_trace_json = ?,
+        context_sources_json = ?,
         updated_at = ?
       WHERE id = ?
     `);
@@ -526,6 +557,7 @@ export class ReviewHubStore {
       patch.walkthroughMarkdown ?? existing.walkthroughMarkdown,
       nextActionPlan ? JSON.stringify(nextActionPlan) : null,
       JSON.stringify(nextToolTrace),
+      JSON.stringify(nextContextSources),
       now,
       id,
     );

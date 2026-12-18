@@ -29,6 +29,7 @@ export interface ReviewHubServerOptions {
   harnesses: HarnessRegistry;
   config: ReviewHubConfig;
   configHomeDir?: string;
+  userHomeDir?: string;
   port?: number;
   token?: string;
   staticDir?: string;
@@ -113,6 +114,8 @@ export class ReviewHubServer {
       worktrees: this.worktrees,
       harnesses: this.harnesses,
       config: this.config,
+      userHomeDir: opts.userHomeDir,
+      reviewHubHomeDir: this.configHomeDir,
     });
     this.deltaVerifier = new DeltaVerifier({
       forge: this.forge,
@@ -120,6 +123,8 @@ export class ReviewHubServer {
       worktrees: this.worktrees,
       harnesses: this.harnesses,
       config: this.config,
+      userHomeDir: opts.userHomeDir,
+      reviewHubHomeDir: this.configHomeDir,
     });
   }
 
