@@ -1,57 +1,135 @@
-# Review Hub
+<p align="center">
+  <img src="./docs/assets/logo.svg" width="88" height="88" alt="Review Hub logo" />
+</p>
 
-English | [简体中文](./README.zh-CN.md)
+<h1 align="center">Review Hub</h1>
 
-**Review Hub** is a local-first, harness-agnostic AI Pull Request Review Cockpit for GitHub. It pairs a high-density React web UI with a localhost Node.js daemon that reuses your local GitHub CLI (`gh`) authentication and your existing local coding agent CLIs (`agy`, `claude`, `codex`, or any custom ACP JSON-RPC CLI).
+<p align="center">
+  <strong>Turn your local Claude Code, Codex, and Antigravity CLIs into a private GitHub PR review cockpit.</strong><br />
+  No SaaS accounts, no API markups, no bot spam on team PRs, and no messing up your working branch — every AI draft stays in local SQLite until you review, edit, and publish it yourself.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Node.js-%3E%3D22.0.0-339933?logo=nodedotjs&logoColor=white" alt="Node.js >= 22.0.0" />
+  <img src="https://img.shields.io/badge/storage-100%25%20local%20SQLite-0969DA" alt="100% local SQLite" />
+  <img src="https://img.shields.io/badge/harnesses-Claude%20%C2%B7%20Codex%20%C2%B7%20Agy%20%C2%B7%20ACP-1F6FEB" alt="Harnesses: Claude, Codex, Agy, ACP" />
+  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey" alt="Platforms: macOS, Linux, Windows" />
+  <a href="https://github.com/DeanChensj/review-hub/stargazers"><img src="https://img.shields.io/github/stars/DeanChensj/review-hub.svg" alt="GitHub stars" /></a>
+  <a href="./AGENTS.md"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg" alt="PRs Welcome" /></a>
+</p>
+
+<p align="center">
+  <strong>English</strong> ·
+  <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <a href="#why-review-hub">Why</a> ·
+  <a href="#what-works-today">Harnesses</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#workflow">Workflow</a> ·
+  <a href="#privacy--security">Security</a> ·
+  <a href="#faq">FAQ</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
+
+<p align="center">
+  <img src="./docs/assets/demo.gif" width="840" alt="Animated walkthrough of Review Hub: triaged multi-repo inbox, AI walkthrough and Action Plan, multi-harness Cross-Check consensus, Split Diff with inline private drafts, Ask AI follow-up drawer, and safe GitHub review publishing with AI-verified thread resolution" />
+</p>
+
+<table>
+  <tbody>
+    <tr valign="top">
+      <td align="center" width="50%">
+        <strong>Triaged Inbox &amp; AI Report</strong><br />
+        <sub>Multi-repo queue, Delta alerts &amp; structured Action Plan</sub>
+      </td>
+      <td align="center" width="50%">
+        <strong>Split Diff, Private Drafts &amp; Ask AI</strong><br />
+        <sub>Edit, toggle <code>nit:</code>, or probe edge cases before publishing</sub>
+      </td>
+    </tr>
+    <tr valign="middle">
+      <td align="center" width="50%">
+        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub Light Theme showing the multi-repo Review Inbox, Delta Verify banner, AI Walkthrough, and Action Plan Checklist" />
+      </td>
+      <td align="center" width="50%">
+        <img src="./docs/assets/diff-drafts.png" width="420" alt="Split Diff view with inline Consensus private draft strip, unresolved GitHub thread, and open Ask AI read-only drawer" />
+      </td>
+    </tr>
+    <tr valign="top">
+      <td align="center" width="50%">
+        <strong>Multi-Harness Cross-Check</strong><br />
+        <sub>Run Claude + Codex side by side to surface consensus bugs</sub>
+      </td>
+      <td align="center" width="50%">
+        <strong>Delta Verify &amp; Safe Publish</strong><br />
+        <sub>AI-verified thread resolutions &amp; explicit GitHub confirmation</sub>
+      </td>
+    </tr>
+    <tr valign="middle">
+      <td align="center" width="50%">
+        <img src="./docs/assets/crosscheck.png" width="420" alt="Multi-harness Cross-Check comparing Claude and Codex findings with consensus and single-agent breakdown" />
+      </td>
+      <td align="center" width="50%">
+        <img src="./docs/assets/delta-publish.png" width="420" alt="Publish GitHub Review modal showing enabled private drafts and an AI verified fixed review thread" />
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ---
 
-## Core Features
+## Why Review Hub?
 
-- **Private by Default (Zero Bot Spam)**: AI walkthroughs, inline draft comments, structured action plans, and follow-up Q&A stay strictly in local SQLite storage (`~/.review-hub/`). Nothing is posted to GitHub until you explicitly inspect, edit, toggle, and confirm **Save GitHub Pending Review** or **Publish Review / Approve**.
-- **Bring Your Own Harness (BYO-Agent)**: Auto-detects installed local coding agent CLIs (`agy acp`, `claude --permission-mode plan`, `codex --sandbox read-only`) and supports custom ACP commands in config—no SaaS accounts or extra API key markups.
-- **Read-Only Worktree Isolation & Repo Rules**: Checks out the exact PR `headSha` into detached read-only git worktrees under `~/.review-hub/worktrees/` without touching your active working copy, and automatically injects repository review rubrics (`AGENTS.md`, `CLAUDE.md`, `.github/review*.md`).
-- **High-Density Cockpit**:
-  - **Multi-Repo Inbox**: Scoped views (`all`, `requested`, `my_repos`, `authored`), watched repositories, sorting/filtering, and collapsible repo grouping.
-  - **2-Tab Review Stage**: Switch between **AI Review Report** and **Files & Diff** with inline editable draft strips, diff focus mode, and a collapsible **Ask AI** drawer.
-  - **Multi-Harness Cross-Check**: Run 2+ harnesses concurrently on the same PR worktree to surface **Consensus Findings** alongside attributed **Single-Harness Findings**.
-  - **Delta Verify Fixes**: Incrementally verify new commits (`lastReviewedSha..headSha`) and unresolved review threads with AI-suggested thread resolutions.
-- **Localhost Security & Zero External Telemetry**: Binds strictly to `127.0.0.1`, enforces per-session Bearer tokens plus `Origin` and `Sec-Fetch-Site` checks, invokes subprocesses with `shell: false`, and keeps all precision telemetry (`kept_verbatim`, `edited`, `dropped`) 100% local in SQLite.
+- **Stop spamming teammates with noisy AI bot comments** — AI walkthroughs, inline draft comments, and follow-up chats stay strictly in your local SQLite database. Cut the fluff, rewrite in your own voice, or flip a comment to `nit:` before a single byte ever reaches GitHub.
+- **Bring the agents you already pay for** — Reuses your existing `gh` CLI login and local `claude`, `codex`, `agy`, or custom ACP CLIs. Zero extra API markups, zero cloud subscriptions.
+- **Never dirty your active working branch** — Checks out each PR's exact `headSha` into a detached, read-only git worktree under `~/.review-hub/worktrees/`, automatically feeds the repo's own `AGENTS.md`, `CLAUDE.md`, and `.github/review*.md` rules, and blocks file writes or destructive commands.
+- **Two heads beat one (`Cross-Check`)** — Launch two or more harnesses concurrently on the same PR worktree. Overlapping bugs get promoted to **Consensus Findings**, while one-off hunches stay clearly labeled by engine.
+- **Know what actually got fixed (`Delta Verify Fixes`)** — When an author pushes follow-up commits, Review Hub diffs `lastReviewedSha..headSha` alongside unresolved threads and pre-checks **AI verified fixed** threads inside the publish modal.
 
 ---
 
-## Prerequisites
+## How it works
 
-- **Node.js** `>= 22.0.0` (uses Node's built-in `node:sqlite`, no native C++ build steps)
-- **Git** and **GitHub CLI (`gh`)** authenticated via `gh auth login`
-- At least one local coding agent CLI (`agy`, `claude`, `codex`, or a custom ACP-compatible CLI)
+Review Hub runs a lightweight Node.js daemon strictly on `127.0.0.1` paired with a fast React cockpit UI. When you open a PR, it fetches the diff and threads through your local `gh` CLI, checks out the PR commit into an isolated read-only worktree, and runs your chosen coding agent CLI inside that folder. Structured findings stream over SSE into local SQLite drafts — nothing touches GitHub until you click **Save Pending Review** or **Publish Review**.
+
+---
+
+## What Works Today
+
+| Integration | How It Connects | Capabilities | Status |
+| :--- | :--- | :--- | :--- |
+| **Claude Code** (`claude`) | Local CLI (`--permission-mode plan`) | Full repo read-only inspection, follow-up Q&A, Cross-Check, Delta Verify | **Ready** |
+| **OpenAI Codex** (`codex`) | Local CLI (`--sandbox read-only`) | Full repo read-only inspection, follow-up Q&A, Cross-Check, Delta Verify | **Ready** |
+| **Antigravity** (`agy acp`) | ACP JSON-RPC 2.0 over stdio | Interactive read-only tool trace, session resume, Cross-Check, Delta Verify | **Ready** |
+| **Custom ACP CLIs** | `customAcpHarnesses` in config | Plug in any ACP-compatible coding agent CLI | **Ready** |
+| **GitHub** | Local `gh` CLI auth + REST/GraphQL | Multi-repo inbox, diff hunks, `PENDING` & published reviews, thread resolution | **Ready** |
+| **GitLab / Bitbucket** | `ForgeProvider` abstraction | Core engine is forge-agnostic via `forge/provider.ts` | **Coming Soon** — Contributors Welcome |
 
 ---
 
 ## Quick Start
 
+**Prerequisites:** Node.js `>= 22.0.0` (uses built-in `node:sqlite`, zero native builds), `git`, `gh` signed in via `gh auth login`, and at least one local agent CLI (`claude`, `codex`, `agy`, or custom ACP).
+
 ```bash
 git clone https://github.com/DeanChensj/review-hub.git
-cd review-hub
-npm ci
-npm run build
+cd review-hub && npm ci && npm run build
 
-# Verify GitHub CLI auth and detected local agent harnesses
+# Check gh authentication and auto-detected local agent harnesses
 node packages/server/dist/cli.js doctor
 
-# Start the localhost daemon on http://127.0.0.1:4317 (auto-opens browser on macOS)
+# Start the localhost cockpit on http://127.0.0.1:4317 (auto-opens browser on macOS)
 npm start
 ```
 
-Optional: link the CLI globally to invoke `review-hub` directly from anywhere:
+Optional: link `review-hub` globally so you can run it from any repository: `npm link -w @review-hub/server`.
 
-```bash
-npm link -w @review-hub/server
-```
+<details>
+<summary>CLI Reference, Keyboard Shortcuts, Configuration &amp; Dev Commands</summary>
 
----
-
-## CLI Reference
+### CLI Reference
 
 | Command | Description |
 | :--- | :--- |
@@ -62,14 +140,12 @@ npm link -w @review-hub/server
 | `review-hub verify <url\|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>]` | Run incremental Delta Verify Fixes |
 | `review-hub stats` | Print local per-harness precision stats |
 
----
-
-## Keyboard Shortcuts
+### Keyboard Shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
 | `j` / `k` | Next / Previous PR in inbox |
-| `1` / `2` | Switch tabs (**AI Review Report** / **Files & Diff**) |
+| `1` / `2` | Switch tabs (**Report** / **Files**) |
 | `c` | Toggle **Ask AI** drawer |
 | `s` | Star / Deep Dive current PR |
 | `d` | Toggle Diff Focus Mode |
@@ -77,11 +153,9 @@ npm link -w @review-hub/server
 | `?` | Show keyboard shortcuts help |
 | `Esc` | Close active modal or drawer |
 
----
+### Configuration (`~/.review-hub/config.json`)
 
-## Configuration (`~/.review-hub/config.json`)
-
-State, bare repo caches, detached worktrees, SQLite data, and configuration live under `~/.review-hub/` by default (override with `REVIEW_HUB_HOME`).
+State, bare repo caches, detached worktrees, SQLite storage, and config live under `~/.review-hub/` by default (override with `REVIEW_HUB_HOME`).
 
 ```json
 {
@@ -108,23 +182,71 @@ State, bare repo caches, detached worktrees, SQLite data, and configuration live
 }
 ```
 
----
-
-## Architecture & Development
-
-Review Hub is a TypeScript monorepo organized into three workspaces:
-
-- `packages/shared`: Zod schemas and shared TypeScript contracts (`PullRequest`, `ReviewSession`, `ReviewActionPlan`, `DraftComment`, `StreamEvent`, `CrossCheckResult`, `HarnessPrecisionStats`).
-- `packages/server`: Localhost HTTP/SSE API, CLI, SQLite store (`node:sqlite`), GitHub provider, harness drivers (`acp`, `claude`, `codex`), detached worktree pool, rules loader, action-plan parser, and delta verifier.
-- `packages/web`: React + Vite + Tailwind CSS cockpit UI.
-
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for system diagrams and engineering contracts, and [AGENTS.md](./AGENTS.md) for contributor/agent worktree and PR guidelines.
-
 ### Development Commands
 
 ```bash
-npm run build       # Build shared, server, and web packages
+npm run build       # Build shared, server, and web workspaces
 npm run typecheck   # Build shared types and typecheck server + web
 npm test            # Run Vitest test suite once
 npm run test:watch  # Run Vitest in watch mode
 ```
+
+</details>
+
+---
+
+## Workflow
+
+1. **Triage your multi-repo inbox** — Filter by `All`, `Requested`, `My Repos`, or `Authored`, add watched repositories, and spot `Delta` badges on PRs with new commits.
+2. **Run a single agent or Cross-Check** — Review the structured Walkthrough, Risk/Verdict pills, collapsible read-only tool trace, and **Action Plan Checklist**.
+3. **Edit inline in Split Diff & Ask AI** — Jump straight to any finding in `Files`, toggle comments on/off, flip tone with `nit:`, or press `c` to ask follow-up questions against the real checked-out codebase.
+4. **Save Pending or Publish cleanly** — Review every enabled comment and any **AI verified fixed** threads in one confirmation modal before sending anything to GitHub.
+
+---
+
+## Privacy & Security
+
+Review Hub is designed to keep your code and review drafts on your own machine:
+
+- **Loopback only + per-session auth** — The HTTP/SSE server binds strictly to `127.0.0.1` and guards every `/api/*` route with a cryptographically random per-session Bearer token plus `Origin` and `Sec-Fetch-Site` validation.
+- **Read-only agent sandboxing** — Harnesses execute inside detached worktrees with read-only flags/permissions enabled; file-write and destructive shell requests are rejected by default.
+- **No shell interpolation** — External tools (`git`, `gh`, agent CLIs) run via `execFile` / `spawn` with argument arrays (`shell: false`), and input slugs/SHAs are strictly validated.
+- **Zero external telemetry** — Local per-harness acceptance counts (`kept_verbatim`, `edited`, `dropped`) live solely in your local SQLite database (`review-hub stats`) and are never transmitted off-machine.
+
+---
+
+## FAQ
+
+### Does Review Hub send my private code through a third-party server?
+
+No. Review Hub runs completely on your machine (`127.0.0.1`). GitHub reads and writes go directly through your own local `gh` CLI credentials, and AI reviews run directly through the local coding agent CLI you choose.
+
+### I already have Claude Code, Codex, or Antigravity — do I need extra API keys?
+
+No. If `claude`, `codex`, or `agy` already works in your terminal, Review Hub detects it automatically (`review-hub doctor`) and uses your existing login/subscription as-is.
+
+### Will reviewing someone else's PR mess up my current local git branch?
+
+Never. Review Hub either creates a detached worktree from an existing local clone (pointing at the exact PR `headSha`) or maintains a separate bare cache under `~/.review-hub/repos/`. Your active working directory and uncommitted changes stay untouched.
+
+### What happens when the PR author pushes new commits or force-pushes?
+
+Review Hub compares `lastReviewedSha` with the new `headSha` and flags the PR with a `Delta` badge. Clicking **Verify Fixes** inspects only the incremental commit range alongside unresolved GitHub threads — and if a force-push rewrote history, it falls back gracefully to the full PR diff.
+
+### How does Multi-Harness Cross-Check avoid duplicate noise?
+
+When you run two or more harnesses concurrently, Review Hub matches findings across engines by file path, overlapping line window (`±3` lines), and token similarity. Overlapping issues merge into a single **Consensus** draft while preserving engine attribution.
+
+---
+
+## Contributing
+
+Contributions are welcome — especially new `ForgeProvider` implementations (GitLab, Bitbucket), custom ACP presets, and cockpit UX polish. Please read [ARCHITECTURE.md](./ARCHITECTURE.md) for system contracts and [AGENTS.md](./AGENTS.md) for our mandatory worktree & PR workflow before opening a pull request.
+
+---
+
+<p align="center">
+  <strong>Finding Review Hub useful?</strong><br />
+  <a href="https://github.com/DeanChensj/review-hub"><strong>★ Star the repo</strong></a> to follow updates and releases.<br /><br />
+  <a href="https://github.com/DeanChensj/review-hub/stargazers"><img src="https://img.shields.io/github/stars/DeanChensj/review-hub.svg?style=social" alt="Star DeanChensj/review-hub on GitHub" /></a>
+</p>
