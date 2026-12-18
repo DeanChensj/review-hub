@@ -350,4 +350,209 @@ describe('ReviewRunner', () => {
     // Turn 1's completed status is preserved despite failed follow-up
     expect(store.getSession(good.session.id)?.status).toBe('completed');
   });
+
+  it('runs multi-harness crossCheckPullRequest, merges consensus findings, and persists toolTrace', async () => {
+    const agyDriver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.5.17' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: 'ext-agy-cc' };
+        yield {
+          type: 'tool_call',
+          toolName: 'read_file',
+          inputSummary: 'index.ts:1-20',
+        };
+        yield {
+          type: 'text_delta',
+          delta: [
+            'Agy walkthrough.',
+            '```json:review_action_plan',
+            JSON.stringify({
+              verdict: 'LGTM with Nits',
+              risk: 'Low',
+              summary: 'One nit found.',
+              draft_comments: [
+                {
+                  file: 'index.ts',
+                  line: 10,
+                  side: 'RIGHT',
+                  severity: 'nit',
+                  message: 'Add null guard on input.',
+                },
+                {
+                  file: 'index.ts',
+                  line: 25,
+                  side: 'RIGHT',
+                  severity: 'style',
+                  message: 'nit: rename helper.',
+                },
+              ],
+            }),
+            '```',
+          ].join('\n'),
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        yield { type: 'done', fullText: '' };
+      },
+    };
+
+    const codexDriver: HarnessDriver = {
+      id: 'codex',
+      label: 'Mock Codex',
+      kind: 'codex',
+      async detect() {
+        return { available: true, version: '0.1.0' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: 'ext-codex-cc' };
+        yield {
+          type: 'text_delta',
+          delta: [
+            'Codex walkthrough.',
+            '```json:review_action_plan',
+            JSON.stringify({
+              verdict: 'Needs Work',
+              risk: 'Medium',
+              summary: 'Missing null guard.',
+              draft_comments: [
+                {
+                  file: 'index.ts',
+                  line: 11,
+                  side: 'RIGHT',
+                  severity: 'blocking',
+                  message: 'Null input throws TypeError here.',
+                },
+              ],
+            }),
+            '```',
+          ].join('\n'),
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        yield { type: 'done', fullText: '' };
+      },
+    };
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(agyDriver);
+    harnesses.register(codexDriver);
+
+    const mockForge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'dev', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'CrossCheck PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/cc',
+          baseSha: headSha,
+          headSha,
+          additions: 10,
+          deletions: 0,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'NONE',
+          createdAt: '2026-12-17T00:00:00Z',
+          updatedAt: '2026-12-17T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_3',
+          commitsCount: 1,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: headSha,
+          headSha,
+          rawDiff: 'diff --git a/index.ts b/index.ts\n+export const x = 1;',
+          files: [
+            {
+              path: 'index.ts',
+              status: 'modified',
+              additions: 1,
+              deletions: 0,
+              patch: '',
+              isBinary: false,
+            },
+          ],
+        };
+      },
+      async getCommitRangeDiff() {
+        throw new Error('not needed');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('not needed');
+      },
+      async publishReview() {
+        throw new Error('not needed');
+      },
+      async resolveReviewThread() {
+        throw new Error('not needed');
+      },
+      parsePrUrl() {
+        return { owner: 'acme', repo: 'demo', number: 3, host: 'github.com' };
+      },
+    };
+
+    const runner = new ReviewRunner({
+      forge: mockForge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-home-3') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/demo': localRepo },
+        customAcpHarnesses: [],
+        rubricGlobs: ['AGENTS.md'],
+      },
+    });
+
+    const cc = await runner.crossCheckPullRequest({
+      owner: 'acme',
+      repo: 'demo',
+      number: 3,
+      harnessIds: ['agy', 'codex'],
+    });
+
+    expect(cc.combinedVerdict).toBe('Needs Work');
+    expect(cc.combinedRisk).toBe('Medium');
+    expect(cc.consensusFindings).toHaveLength(1);
+    expect(cc.consensusFindings[0]?.severity).toBe('blocking');
+    expect(cc.consensusFindings[0]?.harnessIds).toEqual(['agy', 'codex']);
+    expect(cc.singleHarnessFindings).toHaveLength(1);
+
+    const drafts = store.listDraftsByPr('github:acme/demo#3');
+    expect(drafts).toHaveLength(2);
+    const consensusDraft = drafts.find((d) => d.source === 'consensus');
+    expect(consensusDraft?.harnessIds).toEqual(['agy', 'codex']);
+
+    const agySession = store.getSession(cc.sessionIds['agy']!);
+    expect(agySession?.toolTrace).toEqual([
+      { kind: 'tool', toolName: 'read_file', detail: 'index.ts:1-20' },
+    ]);
+  });
 });

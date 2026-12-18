@@ -183,6 +183,14 @@ export const ReviewSessionStatusSchema = z.enum([
 ]);
 export type ReviewSessionStatus = z.infer<typeof ReviewSessionStatusSchema>;
 
+export const ToolTraceEntrySchema = z.object({
+  kind: z.enum(['tool', 'perm']),
+  toolName: z.string(),
+  detail: z.string().optional(),
+  granted: z.boolean().optional(),
+});
+export type ToolTraceEntry = z.infer<typeof ToolTraceEntrySchema>;
+
 export const ReviewSessionSchema = z.object({
   id: z.string(),
   prId: z.string(),
@@ -196,6 +204,7 @@ export const ReviewSessionSchema = z.object({
   summary: z.string().nullable(),
   walkthroughMarkdown: z.string(),
   actionPlan: ReviewActionPlanSchema.nullable(),
+  toolTrace: z.array(ToolTraceEntrySchema).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

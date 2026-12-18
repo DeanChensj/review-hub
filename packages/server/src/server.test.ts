@@ -187,8 +187,30 @@ describe('ReviewHubServer', () => {
       },
     };
 
+    const mockCodexDriver: HarnessDriver = {
+      id: 'codex',
+      label: 'Mock Codex',
+      kind: 'codex',
+      async detect() {
+        return { available: true, version: '0.1.0' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: 'ext-codex-1' };
+        yield {
+          type: 'text_delta',
+          delta:
+            'Codex walkthrough.\n```json:review_action_plan\n{"verdict":"Needs Work","risk":"Medium","summary":"Risk noted.","draft_comments":[{"file":"a.ts","line":1,"side":"RIGHT","severity":"blocking","message":"Blocking issue found."}]}\n```',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        yield { type: 'done', fullText: '' };
+      },
+    };
+
     const harnesses = new HarnessRegistry();
     harnesses.register(mockDriver);
+    harnesses.register(mockCodexDriver);
 
     server = new ReviewHubServer({
       forge: mockForge,
@@ -378,5 +400,30 @@ describe('ReviewHubServer', () => {
       },
     );
     expect(followRes.status).toBe(202);
+
+    // Cross-check endpoint
+    const ccSseController = new AbortController();
+    const ccSseRes = await fetch(`${baseUrl}/api/events`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: ccSseController.signal,
+    });
+    expect(ccSseRes.status).toBe(200);
+
+    const ccRes = await fetch(`${baseUrl}/api/prs/acme/app/7/crosscheck`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ harnessIds: ['agy', 'codex'] }),
+    });
+    expect(ccRes.status).toBe(202);
+
+    const ccReader = ccSseRes.body!.getReader();
+    let ccBuf = '';
+    while (!ccBuf.includes('"crosscheck_completed"')) {
+      const { value, done } = await ccReader.read();
+      if (done) break;
+      ccBuf += decoder.decode(value, { stream: true });
+    }
+    ccSseController.abort();
+    expect(ccBuf).toContain('"crosscheck_completed"');
   });
 });

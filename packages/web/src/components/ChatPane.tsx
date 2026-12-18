@@ -1,25 +1,23 @@
-import type {
-  HarnessInfo,
-  PrLocalState,
-  ReviewSession,
-  SessionMessage,
-} from '@review-hub/shared';
+import type { ReviewSession, SessionMessage } from '@review-hub/shared';
 import {
   Bot,
-  Maximize2,
-  Play,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Send,
   ShieldAlert,
   ShieldCheck,
-  Square,
+  Terminal,
   Wrench,
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  createSafeMarkdownHtml,
-  splitMermaidSegments,
-} from '../lib/markdown.js';
+  formatToolTraceEntry,
+  RawTraceInput,
+  summarizeToolTrace,
+} from '../lib/tool-trace.js';
+import { RichMarkdown } from './RichMarkdown.js';
 
 export interface LiveActivityItem {
   id: string;
@@ -30,165 +28,52 @@ export interface LiveActivityItem {
 }
 
 interface ChatPaneProps {
+  variant: 'tab' | 'drawer';
   theme: 'light' | 'dark';
-  harnesses: HarnessInfo[];
-  selectedHarnessId: string;
-  onSelectHarnessId: (id: string) => void;
-  modelInput: string;
-  onChangeModelInput: (val: string) => void;
   session: ReviewSession | null;
   messages: SessionMessage[];
-  localState: PrLocalState | null;
   isRunning: boolean;
   streamingText: string;
-  liveActivity: LiveActivityItem[];
-  onRunReview: () => Promise<void>;
-  onCancelReview: () => Promise<void>;
+  traceItems: RawTraceInput[];
   onSendFollowUp: (question: string) => Promise<void>;
+  onClose?: () => void;
 }
 
-const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
-  code,
-  theme,
-}) => {
-  const [svg, setSvg] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [zoomed, setZoomed] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const mermaid = (await import('mermaid')).default;
-        mermaid.initialize({
-          startOnLoad: false,
-          theme: theme === 'dark' ? 'dark' : 'default',
-          securityLevel: 'strict',
-        });
-        const id = `rh-mermaid-${Math.random().toString(36).slice(2, 10)}`;
-        const rendered = await mermaid.render(id, code);
-        if (!cancelled) {
-          setSvg(rendered.svg);
-          setError(null);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [code, theme]);
-
-  if (error) {
-    return (
-      <pre className="my-2 overflow-x-auto rounded border border-[var(--rh-border)] bg-[var(--rh-surface-2)] p-2 text-[11px]">
-        {code}
-      </pre>
-    );
-  }
-
-  return (
-    <>
-      <div className="group relative my-2 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-2">
-        <button
-          type="button"
-          onClick={() => setZoomed(true)}
-          title="Zoom Mermaid diagram fullscreen"
-          className="absolute right-2 top-2 rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] p-1 text-[var(--rh-muted)] opacity-80 hover:text-[var(--rh-text)] hover:opacity-100"
-        >
-          <Maximize2 className="h-3.5 w-3.5" />
-        </button>
-        {svg ? (
-          <div
-            className="overflow-x-auto"
-            dangerouslySetInnerHTML={{ __html: svg }}
-          />
-        ) : (
-          <div className="py-4 text-center text-xs text-[var(--rh-muted)]">
-            Rendering diagram...
-          </div>
-        )}
-      </div>
-
-      {zoomed && svg && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6"
-          onClick={() => setZoomed(false)}
-        >
-          <div
-            className="relative max-h-[90vh] max-w-[92vw] overflow-auto rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface)] p-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => setZoomed(false)}
-              className="absolute right-3 top-3 rounded p-1 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)]"
-            >
-              <X className="h-4 w-4" />
-            </button>
-            <div dangerouslySetInnerHTML={{ __html: svg }} />
-          </div>
-        </div>
-      )}
-    </>
-  );
-};
-
-const RichMarkdown: React.FC<{ content: string; theme: 'light' | 'dark' }> = ({
-  content,
-  theme,
-}) => {
-  const segments = useMemo(() => splitMermaidSegments(content), [content]);
-  return (
-    <div className="rh-prose text-xs leading-relaxed">
-      {segments.map((seg, idx) =>
-        seg.type === 'mermaid' ? (
-          <MermaidDiagram key={idx} code={seg.content} theme={theme} />
-        ) : (
-          <div
-            key={idx}
-            dangerouslySetInnerHTML={{ __html: createSafeMarkdownHtml(seg.content) }}
-          />
-        ),
-      )}
-    </div>
-  );
-};
-
 export const ChatPane: React.FC<ChatPaneProps> = ({
+  variant,
   theme,
-  harnesses,
-  selectedHarnessId,
-  onSelectHarnessId,
-  modelInput,
-  onChangeModelInput,
   session,
   messages,
-  localState,
   isRunning,
   streamingText,
-  liveActivity,
-  onRunReview,
-  onCancelReview,
+  traceItems,
   onSendFollowUp,
+  onClose,
 }) => {
   const [question, setQuestion] = useState('');
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
+  const [traceExpanded, setTraceExpanded] = useState(variant === 'tab');
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const followUpMessages = useMemo(() => {
-    // Skip the huge initial Turn 1 system/diff prompt & Turn 1 response (shown in Walkthrough card)
+    // Skip Turn 1 system/diff prompt & Turn 1 response (shown in Review Report & Plan)
     return messages.filter((_, idx) => idx >= 2);
   }, [messages]);
+
+  const formattedTrace = useMemo(
+    () => traceItems.map((item, idx) => formatToolTraceEntry(item, idx)),
+    [traceItems],
+  );
+  const traceSummary = useMemo(
+    () => summarizeToolTrace(formattedTrace),
+    [formattedTrace],
+  );
 
   useEffect(() => {
     if (isRunning && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [isRunning, streamingText, liveActivity.length]);
+  }, [isRunning, streamingText, formattedTrace.length, followUpMessages.length]);
 
   const handleFollowUp = async () => {
     const trimmed = question.trim();
@@ -202,164 +87,160 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     }
   };
 
-  const verdict = session?.verdict ?? localState?.latestVerdict ?? null;
-  const risk = session?.risk ?? localState?.latestRisk ?? null;
-  const summary = session?.summary ?? localState?.latestSummary ?? null;
+  const containerClass =
+    variant === 'drawer'
+      ? 'absolute inset-y-0 right-0 z-30 flex h-full w-96 max-w-[90vw] flex-col border-l border-[var(--rh-border)] bg-[var(--rh-surface)] shadow-2xl'
+      : 'flex min-h-0 flex-1 flex-col bg-[var(--rh-bg)]';
+
+  const innerWrapClass =
+    variant === 'tab' ? 'mx-auto w-full max-w-4xl space-y-3' : 'space-y-3';
 
   return (
-    <aside className="flex h-full w-96 shrink-0 flex-col border-l border-[var(--rh-border)] bg-[var(--rh-surface)]">
-      {/* Harness Controls */}
-      <div className="space-y-2 border-b border-[var(--rh-border)] p-3">
-        <div className="flex items-center justify-between">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
-            <Bot className="h-3.5 w-3.5 text-[var(--rh-accent)]" />
-            AI Cockpit
-          </span>
-          {isRunning ? (
-            <button
-              type="button"
-              onClick={() => void onCancelReview()}
-              className="inline-flex items-center gap-1 rounded bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-700"
-            >
-              <Square className="h-3 w-3" /> Stop
-            </button>
+    <section className={containerClass}>
+      {/* Header */}
+      <div className="flex shrink-0 items-center justify-between border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3 py-2">
+        <div className="flex items-center gap-2">
+          {variant === 'drawer' ? (
+            <Bot className="h-4 w-4 text-[var(--rh-accent)]" />
           ) : (
-            <button
-              type="button"
-              onClick={() => void onRunReview()}
-              className="inline-flex items-center gap-1 rounded bg-[var(--rh-accent)] px-2.5 py-1 text-xs font-medium text-white hover:opacity-90"
-            >
-              <Play className="h-3 w-3" /> Run AI Review
-            </button>
+            <Terminal className="h-4 w-4 text-[var(--rh-accent)]" />
+          )}
+          <span className="text-xs font-semibold">
+            {variant === 'drawer' ? 'Ask AI (Read-Only Worktree)' : 'Chat & Read-Only Tool Trace'}
+          </span>
+          {session && (
+            <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
+              {session.harnessId}
+            </span>
           )}
         </div>
-
-        <div className="grid grid-cols-2 gap-1.5">
-          <select
-            value={selectedHarnessId}
-            onChange={(e) => onSelectHarnessId(e.target.value)}
-            className="rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-xs outline-none focus:border-[var(--rh-accent)]"
+        {variant === 'drawer' && onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            title="Close Ask AI drawer (Esc)"
+            className="rounded p-1 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)] hover:text-[var(--rh-text)]"
           >
-            {harnesses.map((h) => (
-              <option key={h.id} value={h.id} disabled={!h.available}>
-                {h.id} {h.available ? '' : '(unavailable)'}
-              </option>
-            ))}
-          </select>
-          <input
-            type="text"
-            value={modelInput}
-            onChange={(e) => onChangeModelInput(e.target.value)}
-            placeholder="Model (optional)"
-            className="rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-xs outline-none focus:border-[var(--rh-accent)]"
-          />
-        </div>
+            <X className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
-      {/* Verdict Summary + Walkthrough + Live Activity + Q&A */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto p-3 space-y-3">
-        {(verdict || summary) && (
-          <div className="rounded border border-[var(--rh-border)] bg-[var(--rh-surface-2)]/60 p-2.5 text-xs">
-            <div className="flex items-center gap-2">
-              {verdict && (
-                <span className="rounded bg-[var(--rh-accent)]/15 px-1.5 py-0.5 font-semibold text-[var(--rh-accent)]">
-                  {verdict}
+      {/* Scrollable Trace + Follow-Up Thread */}
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto p-3.5">
+        <div className={innerWrapClass}>
+          {/* Formatted Read-Only Tool Trace */}
+          {formattedTrace.length > 0 && (
+            <div className="rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface)] text-xs">
+              <button
+                type="button"
+                onClick={() => setTraceExpanded((v) => !v)}
+                className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-[var(--rh-surface-2)]/50"
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--rh-text)]">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                  <span>{traceSummary.summaryText}</span>
                 </span>
-              )}
-              {risk && (
-                <span className="rounded border border-[var(--rh-border)] px-1.5 py-0.5 text-[11px] text-[var(--rh-muted)]">
-                  Risk: {risk}
-                </span>
-              )}
-            </div>
-            {summary && (
-              <p className="mt-1.5 leading-relaxed text-[var(--rh-text)]">
-                {summary}
-              </p>
-            )}
-          </div>
-        )}
-
-        {liveActivity.length > 0 && (
-          <div className="rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-2 text-[11px]">
-            <div className="mb-1 font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
-              Read-Only Tool Trace
-            </div>
-            <div className="max-h-32 space-y-1 overflow-y-auto font-mono">
-              {liveActivity.map((item) => (
-                <div key={item.id} className="flex items-start gap-1.5">
-                  {item.kind === 'tool' ? (
-                    <Wrench className="mt-0.5 h-3 w-3 shrink-0 text-[var(--rh-accent)]" />
-                  ) : item.granted ? (
-                    <ShieldCheck className="mt-0.5 h-3 w-3 shrink-0 text-emerald-500" />
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--rh-muted)]">
+                  {traceSummary.actionCount} steps
+                  {traceExpanded ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
                   ) : (
-                    <ShieldAlert className="mt-0.5 h-3 w-3 shrink-0 text-rose-500" />
+                    <ChevronRight className="h-3.5 w-3.5" />
                   )}
-                  <span className="min-w-0 break-all">
-                    {item.label}
-                    {item.detail ? ` — ${item.detail}` : ''}
-                  </span>
+                </span>
+              </button>
+
+              {traceExpanded && (
+                <div className="max-h-72 overflow-y-auto border-t border-[var(--rh-border)] divide-y divide-[var(--rh-border)]/60 font-mono text-[11px]">
+                  {formattedTrace.map((entry) => {
+                    const isToolSelfOnly =
+                      entry.kind === 'tool' &&
+                      (!entry.target || entry.target === entry.action);
+                    const leftLabel = isToolSelfOnly ? 'inspect' : entry.action;
+                    const rightLabel = isToolSelfOnly
+                      ? entry.action
+                      : entry.target || entry.action;
+                    return (
+                      <div
+                        key={entry.id}
+                        className="flex items-start gap-2 px-3 py-1.5"
+                      >
+                        {entry.kind === 'tool' ? (
+                          <Wrench className="mt-0.5 h-3 w-3 shrink-0 text-[var(--rh-accent)]" />
+                        ) : entry.granted ? (
+                          <ShieldCheck className="mt-0.5 h-3 w-3 shrink-0 text-emerald-500" />
+                        ) : (
+                          <ShieldAlert className="mt-0.5 h-3 w-3 shrink-0 text-rose-500" />
+                        )}
+                        <span className="w-24 shrink-0 truncate text-[var(--rh-muted)]">
+                          {leftLabel}
+                        </span>
+                        <span className="min-w-0 flex-1 break-all text-[var(--rh-text)]">
+                          {rightLabel}
+                          {entry.deniedReason ? ` (${entry.deniedReason})` : ''}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Live Streaming Output */}
+          {isRunning && streamingText && (
+            <div className="rounded-lg border border-[var(--rh-accent)]/40 bg-[var(--rh-surface)] p-3">
+              <div className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--rh-accent)]">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--rh-accent)]" />
+                Streaming Output...
+              </div>
+              <RichMarkdown content={streamingText} theme={theme} />
+            </div>
+          )}
+
+          {/* Follow-up Thread */}
+          {followUpMessages.length > 0 ? (
+            <div className="space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
+                Follow-Up Thread
+              </div>
+              {followUpMessages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={`rounded-lg border p-2.5 text-xs ${
+                    msg.role === 'user'
+                      ? 'border-[var(--rh-accent)]/30 bg-[var(--rh-accent)]/10'
+                      : 'border-[var(--rh-border)] bg-[var(--rh-surface)]'
+                  }`}
+                >
+                  <div className="mb-1 text-[10px] font-semibold uppercase text-[var(--rh-muted)]">
+                    {msg.role === 'user' ? 'You' : session?.harnessId ?? 'Agent'}
+                  </div>
+                  {msg.role === 'user' ? (
+                    <p className="whitespace-pre-wrap">{msg.content}</p>
+                  ) : (
+                    <RichMarkdown content={msg.content} theme={theme} />
+                  )}
                 </div>
               ))}
             </div>
-          </div>
-        )}
-
-        {isRunning && streamingText && (
-          <div className="rounded border border-[var(--rh-accent)]/40 bg-[var(--rh-bg)] p-2.5">
-            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--rh-accent)]">
-              Streaming Output...
-            </div>
-            <RichMarkdown content={streamingText} theme={theme} />
-          </div>
-        )}
-
-        {session?.walkthroughMarkdown && (
-          <div>
-            <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
-              Architecture Walkthrough
-            </div>
-            <RichMarkdown content={session.walkthroughMarkdown} theme={theme} />
-          </div>
-        )}
-
-        {!session?.walkthroughMarkdown && !isRunning && (
-          <div className="rounded border border-dashed border-[var(--rh-border)] p-4 text-center text-xs text-[var(--rh-muted)]">
-            Click <strong>Run AI Review</strong> to analyze this PR locally in a read-only worktree.
-          </div>
-        )}
-
-        {followUpMessages.length > 0 && (
-          <div className="space-y-2 border-t border-[var(--rh-border)] pt-2">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
-              Follow-Up Thread
-            </div>
-            {followUpMessages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`rounded border p-2 text-xs ${
-                  msg.role === 'user'
-                    ? 'border-[var(--rh-accent)]/30 bg-[var(--rh-accent)]/10'
-                    : 'border-[var(--rh-border)] bg-[var(--rh-bg)]'
-                }`}
-              >
-                <div className="mb-1 text-[10px] font-semibold uppercase text-[var(--rh-muted)]">
-                  {msg.role === 'user' ? 'You' : session?.harnessId ?? 'Agent'}
-                </div>
-                {msg.role === 'user' ? (
-                  <p className="whitespace-pre-wrap">{msg.content}</p>
-                ) : (
-                  <RichMarkdown content={msg.content} theme={theme} />
-                )}
+          ) : (
+            !isRunning &&
+            formattedTrace.length === 0 && (
+              <div className="rounded-lg border border-dashed border-[var(--rh-border)] bg-[var(--rh-surface)] p-5 text-center text-xs text-[var(--rh-muted)]">
+                {session?.externalSessionId
+                  ? 'Ask a follow-up question below to verify edge cases against the checked-out read-only worktree.'
+                  : 'Run an AI review first to capture the read-only tool trace and unlock follow-up Q&A.'}
               </div>
-            ))}
-          </div>
-        )}
+            )
+          )}
+        </div>
       </div>
 
       {/* Follow-Up Prompt Box */}
-      <div className="border-t border-[var(--rh-border)] p-2.5">
-        <div className="flex flex-col gap-1.5">
+      <div className="shrink-0 border-t border-[var(--rh-border)] bg-[var(--rh-surface)] p-2.5">
+        <div className={variant === 'tab' ? 'mx-auto flex max-w-4xl flex-col gap-1.5' : 'flex flex-col gap-1.5'}>
           <textarea
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
@@ -390,10 +271,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             className="inline-flex items-center justify-center gap-1.5 rounded bg-[var(--rh-surface-2)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--rh-accent)] hover:text-white disabled:opacity-40"
           >
             <Send className="h-3 w-3" />
-            Ask & Refresh Plan
+            Ask &amp; Refresh Plan
           </button>
         </div>
       </div>
-    </aside>
+    </section>
   );
 };

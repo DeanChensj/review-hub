@@ -191,7 +191,7 @@ export class CodexHarnessDriver implements HarnessDriver {
           queue.push({
             type: 'tool_call',
             toolName,
-            inputSummary: summarizeToolInput(item.command ?? item.arguments),
+            inputSummary: summarizeToolInput(item.command ?? item.arguments, cwd),
           });
         }
         return;

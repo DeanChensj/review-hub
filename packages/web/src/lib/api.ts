@@ -164,6 +164,21 @@ export function triggerPrReview(
   );
 }
 
+export function triggerCrossCheck(
+  owner: string,
+  repo: string,
+  number: number,
+  input: { harnessIds: string[]; model?: string },
+): Promise<{ started: boolean; jobId: string; prId: string; harnessIds: string[] }> {
+  return apiRequest(
+    `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/crosscheck`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
 export function sendSessionFollowUp(
   sessionId: string,
   input: { question: string; model?: string },

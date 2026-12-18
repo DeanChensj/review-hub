@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { AcpHarnessDriver, isReadOnlyToolCall } from './acp.js';
+import { AcpHarnessDriver, isReadOnlyToolCall, summarizeToolInput } from './acp.js';
 import { HarnessEvent } from './driver.js';
 
 describe('AcpHarnessDriver', () => {
@@ -127,6 +127,34 @@ rl.on('line', (line) => {
     expect(isReadOnlyToolCall({ kind: 'execute', title: 'run_command' }).allowed).toBe(false);
     expect(isReadOnlyToolCall({ kind: 'read', title: 'write_file' }).allowed).toBe(false);
     expect(isReadOnlyToolCall({ kind: 'read', name: 'write_file', title: 'File src/app.ts' }).allowed).toBe(false);
+  });
+
+  it('formats tool input objects into clean repo-relative paths and line ranges without raw JSON', () => {
+    const wt = '/Users/dev/.review-hub/worktrees/acme_app/pr-7';
+    expect(
+      summarizeToolInput(
+        {
+          Path: `${wt}/src/google/adk/events/event.py`,
+          StartLine: 1,
+          EndLine: 150,
+        },
+        wt,
+      ),
+    ).toBe('src/google/adk/events/event.py:1-150');
+
+    expect(
+      summarizeToolInput(
+        {
+          Query: 'EventActions',
+          SearchPath: `${wt}/src/google/adk`,
+        },
+        wt,
+      ),
+    ).toBe('"EventActions" in src/google/adk');
+
+    const fallback = summarizeToolInput({ foo: 'bar', limit: 10 }, wt);
+    expect(fallback).toBe('foo=bar · limit=10');
+    expect(fallback).not.toContain('{');
   });
 
   it('runs initialize -> session/new -> permissions -> stream -> session/resume cleanly', async () => {

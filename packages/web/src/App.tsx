@@ -1,26 +1,29 @@
 import type {
   CommentSeverity,
   CommentSide,
+  CrossCheckResult,
   DraftComment,
   HarnessInfo,
 } from '@review-hub/shared';
 import {
   ExternalLink,
   Keyboard,
-  Lock,
   Maximize2,
   Minimize2,
   Moon,
   PanelLeftOpen,
-  Send,
   Sun,
   Wifi,
   WifiOff,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChatPane, LiveActivityItem } from './components/ChatPane.js';
+import type { DiffJumpTarget } from './components/DiffViewer.js';
+import { HarnessToolbar, StageTab } from './components/HarnessToolbar.js';
+import { PrivateStickyBar } from './components/PrivateStickyBar.js';
 import { PublishModal } from './components/PublishModal.js';
 import { ReviewInbox } from './components/ReviewInbox.js';
+import { ReviewReportView } from './components/ReviewReportView.js';
 import { SplitView } from './components/SplitView.js';
 import {
   cancelJob,
@@ -40,9 +43,11 @@ import {
   setPrStarred,
   subscribeEvents,
   triggerBatchReview,
+  triggerCrossCheck,
   triggerPrReview,
   updateDraft,
 } from './lib/api.js';
+import type { RawTraceInput } from './lib/tool-trace.js';
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -75,11 +80,24 @@ export function App() {
   const [focusDiff, setFocusDiff] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
 
+  const [activeTab, setActiveTab] = useState<StageTab>('report');
+  const [filesTabVisitSeq, setFilesTabVisitSeq] = useState(0);
+  const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
+  const [diffJumpTarget, setDiffJumpTarget] = useState<DiffJumpTarget | null>(
+    null,
+  );
+
   const [selectedHarnessId, setSelectedHarnessId] = useState('agy');
   const [modelInput, setModelInput] = useState('');
   const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
   const [runningJobId, setRunningJobId] = useState<string | null>(null);
   const [isReviewRunning, setIsReviewRunning] = useState(false);
+  const [crossCheckRunning, setCrossCheckRunning] = useState(false);
+  const [crossCheckProgress, setCrossCheckProgress] = useState<
+    Record<string, 'started' | 'completed' | 'failed'>
+  >({});
+  const [crossCheckResult, setCrossCheckResult] =
+    useState<CrossCheckResult | null>(null);
   const [streamingText, setStreamingText] = useState('');
   const [liveActivity, setLiveActivity] = useState<LiveActivityItem[]>([]);
 
@@ -89,9 +107,13 @@ export function App() {
   runningSessionIdRef.current = runningSessionId;
   const runningJobIdRef = useRef(runningJobId);
   runningJobIdRef.current = runningJobId;
+  const crossCheckRunningRef = useRef(crossCheckRunning);
+  crossCheckRunningRef.current = crossCheckRunning;
   const bundleRequestIdRef = useRef(0);
 
-  const [publishMode, setPublishMode] = useState<'pending' | 'publish' | null>(null);
+  const [publishMode, setPublishMode] = useState<'pending' | 'publish' | null>(
+    null,
+  );
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -104,6 +126,17 @@ export function App() {
     setTimeout(() => {
       setToast((cur) => (cur === msg ? null : cur));
     }, 4000);
+  }, []);
+
+  const switchTab = useCallback((nextTab: StageTab) => {
+    setDiffJumpTarget(null);
+    setActiveTab(nextTab);
+    if (nextTab === 'files') {
+      setFilesTabVisitSeq((s) => s + 1);
+    }
+    if (nextTab === 'chat') {
+      setChatDrawerOpen(false);
+    }
   }, []);
 
   const loadInbox = useCallback(async () => {
@@ -169,10 +202,14 @@ export function App() {
 
   useEffect(() => {
     setIsReviewRunning(false);
+    setCrossCheckRunning(false);
+    setCrossCheckProgress({});
+    setCrossCheckResult(null);
     setRunningSessionId(null);
     setRunningJobId(null);
     setStreamingText('');
     setLiveActivity([]);
+    setDiffJumpTarget(null);
     if (!selectedRef) return;
     void loadBundle(selectedRef.owner, selectedRef.repo, selectedRef.number);
   }, [selectedRef, loadBundle]);
@@ -185,7 +222,7 @@ export function App() {
         const curSid = runningSessionIdRef.current;
 
         if (ev.type === 'session_started') {
-          if (curPr && ev.prId === curPr.prId) {
+          if (curPr && ev.prId === curPr.prId && !crossCheckRunningRef.current) {
             runningSessionIdRef.current = ev.sessionId;
             setRunningSessionId(ev.sessionId);
             setIsReviewRunning(true);
@@ -199,7 +236,7 @@ export function App() {
         } else if (ev.type === 'tool_call') {
           if (curSid && ev.sessionId === curSid) {
             setLiveActivity((prev) => [
-              ...prev.slice(-60),
+              ...prev.slice(-80),
               {
                 id: `${Date.now()}-${Math.random()}`,
                 kind: 'tool',
@@ -211,7 +248,7 @@ export function App() {
         } else if (ev.type === 'permission_request') {
           if (curSid && ev.sessionId === curSid) {
             setLiveActivity((prev) => [
-              ...prev.slice(-60),
+              ...prev.slice(-80),
               {
                 id: `${Date.now()}-${Math.random()}`,
                 kind: 'perm',
@@ -222,18 +259,45 @@ export function App() {
             ]);
           }
         } else if (ev.type === 'session_completed') {
-          if (ev.session.id === curSid || (curPr && ev.session.prId === curPr.prId)) {
+          if (
+            !crossCheckRunningRef.current &&
+            (ev.session.id === curSid || (curPr && ev.session.prId === curPr.prId))
+          ) {
             setIsReviewRunning(false);
             setRunningSessionId(null);
             setRunningJobId(null);
             setStreamingText('');
           }
-          if (curPr && ev.session.prId === curPr.prId) {
+          if (
+            !crossCheckRunningRef.current &&
+            curPr &&
+            ev.session.prId === curPr.prId
+          ) {
             void loadBundle(curPr.owner, curPr.repo, curPr.number);
+          }
+          if (!crossCheckRunningRef.current) {
+            void loadInbox();
+          }
+        } else if (ev.type === 'crosscheck_progress') {
+          if (curPr && ev.prId === curPr.prId) {
+            setCrossCheckProgress((prev) => ({
+              ...prev,
+              [ev.harnessId]: ev.status,
+            }));
+          }
+        } else if (ev.type === 'crosscheck_completed') {
+          if (curPr && ev.prId === curPr.prId) {
+            setCrossCheckRunning(false);
+            setRunningJobId(null);
+            setCrossCheckResult(ev.result);
+            void loadBundle(curPr.owner, curPr.repo, curPr.number);
+            showToast(
+              `Cross-check finished: ${ev.result.consensusFindings.length} consensus finding(s)`,
+            );
           }
           void loadInbox();
         } else if (ev.type === 'session_error') {
-          if (!curSid || ev.sessionId === curSid) {
+          if (!crossCheckRunningRef.current && (!curSid || ev.sessionId === curSid)) {
             setIsReviewRunning(false);
             setRunningSessionId(null);
             setRunningJobId(null);
@@ -245,6 +309,7 @@ export function App() {
             (curPr && ev.prId === curPr.prId)
           ) {
             setIsReviewRunning(false);
+            setCrossCheckRunning(false);
             setRunningSessionId(null);
             setRunningJobId(null);
             showToast(ev.error);
@@ -274,12 +339,13 @@ export function App() {
     [bundle, showToast],
   );
 
-  // Keyboard shortcuts: j/k PR nav, s star Deep Dive, d focus diff, Esc close modal
+  // Keyboard shortcuts: j/k PR nav, 1/2/3 tabs, c Ask AI drawer, s star, d focus diff, Esc
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setPublishMode(null);
         setShowShortcuts(false);
+        setChatDrawerOpen(false);
         return;
       }
       if (isEditableElement(e.target) || e.metaKey || e.ctrlKey || e.altKey) {
@@ -310,7 +376,28 @@ export function App() {
         }
       } else if (e.key === 'd') {
         e.preventDefault();
-        setFocusDiff((prev) => !prev);
+        setFocusDiff((prev) => {
+          const next = !prev;
+          if (next) {
+            switchTab('files');
+            setChatDrawerOpen(false);
+          }
+          return next;
+        });
+      } else if (e.key === 'c') {
+        e.preventDefault();
+        if (activeTab !== 'chat') {
+          setChatDrawerOpen((o) => !o);
+        }
+      } else if (e.key === '1') {
+        e.preventDefault();
+        switchTab('report');
+      } else if (e.key === '2') {
+        e.preventDefault();
+        switchTab('files');
+      } else if (e.key === '3') {
+        e.preventDefault();
+        switchTab('chat');
       } else if (e.key === '?') {
         e.preventDefault();
         setShowShortcuts((prev) => !prev);
@@ -318,7 +405,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [inbox, selectedRef, handleToggleStar]);
+  }, [inbox, selectedRef, activeTab, handleToggleStar, switchTab]);
 
   const activeSession = bundle?.sessions[0] ?? null;
   const activeMessages = activeSession
@@ -329,6 +416,31 @@ export function App() {
     () => health?.harnesses ?? [],
     [health],
   );
+
+  // Combine persisted session tool trace with live SSE activity
+  const combinedTraceItems: RawTraceInput[] = useMemo(() => {
+    const persisted: RawTraceInput[] = (activeSession?.toolTrace ?? []).map(
+      (entry, idx) => ({
+        id: `persisted-${idx}`,
+        kind: entry.kind,
+        label: entry.toolName,
+        detail: entry.detail,
+        granted: entry.granted,
+      }),
+    );
+
+    if (isReviewRunning && liveActivity.length > 0) {
+      if (runningSessionId && activeSession?.id === runningSessionId) {
+        return [...persisted, ...liveActivity];
+      }
+      return liveActivity;
+    }
+
+    if (persisted.length > 0) {
+      return persisted;
+    }
+    return liveActivity;
+  }, [activeSession, isReviewRunning, runningSessionId, liveActivity]);
 
   const handleOpenPrRef = async (ref: string) => {
     const resolved = await resolvePrRef(ref);
@@ -410,9 +522,29 @@ export function App() {
     );
   };
 
+  const handleJumpToDraftFromReport = (draft: DraftComment) => {
+    setDiffJumpTarget({
+      draftId: draft.id,
+      file: draft.file,
+      line: draft.line,
+      side: draft.side,
+      seq: Date.now() + Math.random(),
+    });
+    setActiveTab('files');
+  };
+
+  const drafts = bundle?.drafts ?? [];
+  const enabledDraftCount = drafts.filter((d) => d.enabled).length;
+  const followUpCount = Math.max(0, activeMessages.length - 2);
+  const verdict =
+    crossCheckResult?.combinedVerdict ??
+    activeSession?.verdict ??
+    bundle?.localState?.latestVerdict ??
+    null;
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--rh-bg)] text-[var(--rh-text)]">
-      {/* Top Bar */}
+      {/* Minimal Top Bar */}
       <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3">
         <div className="flex items-center gap-2.5">
           {!sidebarOpen && !focusDiff && (
@@ -441,7 +573,7 @@ export function App() {
             <span className="truncate font-mono text-xs text-[var(--rh-muted)]">
               {bundle.pr.owner}/{bundle.pr.repo}#{bundle.pr.number}
             </span>
-            <span className="max-w-md truncate text-xs font-medium">
+            <span className="max-w-lg truncate text-xs font-medium">
               {bundle.pr.title}
             </span>
             <a
@@ -457,30 +589,18 @@ export function App() {
         )}
 
         <div className="flex items-center gap-1.5">
-          {bundle && (
-            <>
-              <button
-                type="button"
-                onClick={() => setPublishMode('pending')}
-                className="inline-flex items-center gap-1 rounded border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-2.5 py-1 text-xs font-medium hover:border-[var(--rh-accent)]"
-              >
-                <Lock className="h-3 w-3 text-amber-500" />
-                Save Pending
-              </button>
-              <button
-                type="button"
-                onClick={() => setPublishMode('publish')}
-                className="inline-flex items-center gap-1 rounded bg-[var(--rh-accent)] px-2.5 py-1 text-xs font-medium text-white hover:opacity-90"
-              >
-                <Send className="h-3 w-3" />
-                Publish
-              </button>
-            </>
-          )}
-
           <button
             type="button"
-            onClick={() => setFocusDiff((f) => !f)}
+            onClick={() =>
+              setFocusDiff((f) => {
+                const next = !f;
+                if (next) {
+                  switchTab('files');
+                  setChatDrawerOpen(false);
+                }
+                return next;
+              })
+            }
             title="Toggle Diff Focus Mode (d)"
             className={`rounded p-1.5 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)] ${
               focusDiff ? 'text-[var(--rh-accent)]' : ''
@@ -528,7 +648,7 @@ export function App() {
         </div>
       </header>
 
-      {/* Main 3-Pane Cockpit */}
+      {/* Main 2-Column Layout: Collapsible Inbox + 3-Tab Right Stage */}
       <main className="flex min-h-0 flex-1 overflow-hidden">
         {sidebarOpen && !focusDiff && (
           <ReviewInbox
@@ -553,87 +673,200 @@ export function App() {
         )}
 
         {bundle ? (
-          <>
-            <SplitView
-              files={bundle.diff.files}
-              drafts={bundle.drafts}
-              threads={bundle.threads}
-              hideFileTree={focusDiff}
-              onCreateDraft={handleCreateDraft}
-              onUpdateDraft={handleUpdateDraft}
-              onDeleteDraft={handleDeleteDraft}
-            />
-            {!focusDiff && (
-              <ChatPane
-                theme={theme}
-                harnesses={harnesses}
-                selectedHarnessId={selectedHarnessId}
-                onSelectHarnessId={setSelectedHarnessId}
-                modelInput={modelInput}
-                onChangeModelInput={setModelInput}
-                session={activeSession}
-                messages={activeMessages}
-                localState={bundle.localState}
-                isRunning={isReviewRunning}
-                streamingText={streamingText}
-                liveActivity={liveActivity}
-                onRunReview={async () => {
-                  if (!selectedRef) return;
-                  setIsReviewRunning(true);
-                  setStreamingText('');
-                  setLiveActivity([]);
-                  try {
-                    const started = await triggerPrReview(
-                      selectedRef.owner,
-                      selectedRef.repo,
-                      selectedRef.number,
-                      {
-                        harnessId: selectedHarnessId,
-                        model: modelInput.trim() || undefined,
-                      },
-                    );
-                    setRunningJobId(started.jobId);
-                  } catch (err) {
-                    setIsReviewRunning(false);
-                    setRunningJobId(null);
-                    showToast(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-                onCancelReview={async () => {
-                  try {
-                    if (runningJobId) {
-                      await cancelJob(runningJobId);
-                    } else if (runningSessionId) {
-                      await cancelSession(runningSessionId);
-                    }
-                  } finally {
-                    setIsReviewRunning(false);
-                    setRunningJobId(null);
-                    setRunningSessionId(null);
-                  }
-                }}
-                onSendFollowUp={async (q) => {
-                  if (!activeSession) return;
-                  setIsReviewRunning(true);
-                  setRunningSessionId(activeSession.id);
-                  runningSessionIdRef.current = activeSession.id;
-                  setStreamingText('');
-                  try {
-                    const started = await sendSessionFollowUp(activeSession.id, {
-                      question: q,
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            {/* 3-Tab + Harness & Cross-Check Toolbar */}
+            <HarnessToolbar
+              activeTab={activeTab}
+              onSelectTab={switchTab}
+              changedFilesCount={bundle.diff.files.length}
+              draftCount={drafts.length}
+              enabledDraftCount={enabledDraftCount}
+              followUpCount={followUpCount}
+              verdict={verdict}
+              harnesses={harnesses}
+              selectedHarnessId={selectedHarnessId}
+              onSelectHarnessId={setSelectedHarnessId}
+              modelInput={modelInput}
+              onChangeModelInput={setModelInput}
+              isRunning={isReviewRunning}
+              crossCheckRunning={crossCheckRunning}
+              crossCheckProgress={crossCheckProgress}
+              chatDrawerOpen={chatDrawerOpen}
+              onToggleChatDrawer={() => setChatDrawerOpen((o) => !o)}
+              onRunReview={async () => {
+                if (!selectedRef) return;
+                setIsReviewRunning(true);
+                setCrossCheckResult(null);
+                setStreamingText('');
+                setLiveActivity([]);
+                try {
+                  const started = await triggerPrReview(
+                    selectedRef.owner,
+                    selectedRef.repo,
+                    selectedRef.number,
+                    {
+                      harnessId: selectedHarnessId,
                       model: modelInput.trim() || undefined,
-                    });
-                    setRunningJobId(started.jobId);
-                  } catch (err) {
-                    setIsReviewRunning(false);
-                    setRunningJobId(null);
-                    setRunningSessionId(null);
-                    showToast(err instanceof Error ? err.message : String(err));
+                    },
+                  );
+                  setRunningJobId(started.jobId);
+                } catch (err) {
+                  setIsReviewRunning(false);
+                  setRunningJobId(null);
+                  showToast(err instanceof Error ? err.message : String(err));
+                }
+              }}
+              onCancelReview={async () => {
+                try {
+                  if (runningJobId) {
+                    await cancelJob(runningJobId);
+                  } else if (runningSessionId) {
+                    await cancelSession(runningSessionId);
                   }
-                }}
-              />
-            )}
-          </>
+                } finally {
+                  setIsReviewRunning(false);
+                  setCrossCheckRunning(false);
+                  setCrossCheckProgress({});
+                  setRunningJobId(null);
+                  setRunningSessionId(null);
+                }
+              }}
+              onRunCrossCheck={async (harnessIds) => {
+                if (!selectedRef) return;
+                setCrossCheckRunning(true);
+                setCrossCheckResult(null);
+                setCrossCheckProgress(
+                  Object.fromEntries(harnessIds.map((id) => [id, 'started'])),
+                );
+                try {
+                  const started = await triggerCrossCheck(
+                    selectedRef.owner,
+                    selectedRef.repo,
+                    selectedRef.number,
+                    {
+                      harnessIds,
+                      model: modelInput.trim() || undefined,
+                    },
+                  );
+                  setRunningJobId(started.jobId);
+                  showToast(`Started Cross-Check: ${harnessIds.join(' + ')}`);
+                } catch (err) {
+                  setCrossCheckRunning(false);
+                  setCrossCheckProgress({});
+                  setRunningJobId(null);
+                  showToast(err instanceof Error ? err.message : String(err));
+                }
+              }}
+            />
+
+            {/* Stage Content + Optional Slide-Over Ask AI Drawer */}
+            <div className="relative flex min-h-0 flex-1 overflow-hidden">
+              {activeTab === 'report' && (
+                <ReviewReportView
+                  theme={theme}
+                  session={activeSession}
+                  localState={bundle.localState}
+                  drafts={drafts}
+                  isRunning={isReviewRunning}
+                  crossCheckRunning={crossCheckRunning}
+                  streamingText={streamingText}
+                  traceItems={combinedTraceItems}
+                  crossCheckResult={crossCheckResult}
+                  onJumpToDraft={handleJumpToDraftFromReport}
+                  onJumpToFiles={() => switchTab('files')}
+                  onUpdateDraft={handleUpdateDraft}
+                  onDeleteDraft={handleDeleteDraft}
+                />
+              )}
+
+              {activeTab === 'files' && (
+                <SplitView
+                  key={bundle.pr.id}
+                  files={bundle.diff.files}
+                  drafts={drafts}
+                  threads={bundle.threads}
+                  jumpTarget={diffJumpTarget}
+                  autoScrollKey={`${bundle.pr.id}:${filesTabVisitSeq}`}
+                  onCreateDraft={handleCreateDraft}
+                  onUpdateDraft={handleUpdateDraft}
+                  onDeleteDraft={handleDeleteDraft}
+                />
+              )}
+
+              {activeTab === 'chat' && (
+                <ChatPane
+                  variant="tab"
+                  theme={theme}
+                  session={activeSession}
+                  messages={activeMessages}
+                  isRunning={isReviewRunning || crossCheckRunning}
+                  streamingText={streamingText}
+                  traceItems={combinedTraceItems}
+                  onSendFollowUp={async (q) => {
+                    if (!activeSession) return;
+                    setIsReviewRunning(true);
+                    setRunningSessionId(activeSession.id);
+                    runningSessionIdRef.current = activeSession.id;
+                    setStreamingText('');
+                    setLiveActivity([]);
+                    try {
+                      const started = await sendSessionFollowUp(activeSession.id, {
+                        question: q,
+                        model: modelInput.trim() || undefined,
+                      });
+                      setRunningJobId(started.jobId);
+                    } catch (err) {
+                      setIsReviewRunning(false);
+                      setRunningJobId(null);
+                      setRunningSessionId(null);
+                      showToast(err instanceof Error ? err.message : String(err));
+                    }
+                  }}
+                />
+              )}
+
+              {chatDrawerOpen && activeTab !== 'chat' && !focusDiff && (
+                <ChatPane
+                  variant="drawer"
+                  theme={theme}
+                  session={activeSession}
+                  messages={activeMessages}
+                  isRunning={isReviewRunning || crossCheckRunning}
+                  streamingText={streamingText}
+                  traceItems={combinedTraceItems}
+                  onClose={() => setChatDrawerOpen(false)}
+                  onSendFollowUp={async (q) => {
+                    if (!activeSession) return;
+                    setIsReviewRunning(true);
+                    setRunningSessionId(activeSession.id);
+                    runningSessionIdRef.current = activeSession.id;
+                    setStreamingText('');
+                    setLiveActivity([]);
+                    try {
+                      const started = await sendSessionFollowUp(activeSession.id, {
+                        question: q,
+                        model: modelInput.trim() || undefined,
+                      });
+                      setRunningJobId(started.jobId);
+                    } catch (err) {
+                      setIsReviewRunning(false);
+                      setRunningJobId(null);
+                      setRunningSessionId(null);
+                      showToast(err instanceof Error ? err.message : String(err));
+                    }
+                  }}
+                />
+              )}
+            </div>
+
+            {/* Bottom Private Sticky Bar */}
+            <PrivateStickyBar
+              enabledCount={enabledDraftCount}
+              totalCount={drafts.length}
+              onSavePending={() => setPublishMode('pending')}
+              onPublish={() => setPublishMode('publish')}
+            />
+          </div>
         ) : (
           <div className="flex flex-1 items-center justify-center text-xs text-[var(--rh-muted)]">
             {bundleLoading
@@ -663,13 +896,13 @@ export function App() {
             );
           }}
           onConfirmPublish={async (input) => {
-            const { result, drafts } = await publishReview(
+            const { result, drafts: nextDrafts } = await publishReview(
               bundle.pr.owner,
               bundle.pr.repo,
               bundle.pr.number,
               input,
             );
-            setBundle((prev) => (prev ? { ...prev, drafts } : prev));
+            setBundle((prev) => (prev ? { ...prev, drafts: nextDrafts } : prev));
             showToast(
               `Published GitHub review (${result.state}, ${result.publishedCommentCount} comment(s))`,
             );
@@ -694,6 +927,14 @@ export function App() {
                 <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">j / k</kbd>
               </li>
               <li className="flex justify-between">
+                <span>Switch Tabs (Report / Files / Chat)</span>
+                <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">1 / 2 / 3</kbd>
+              </li>
+              <li className="flex justify-between">
+                <span>Toggle Ask AI Drawer</span>
+                <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">c</kbd>
+              </li>
+              <li className="flex justify-between">
                 <span>Star Deep Dive</span>
                 <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">s</kbd>
               </li>
@@ -706,7 +947,7 @@ export function App() {
                 <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">Cmd/Ctrl+Enter</kbd>
               </li>
               <li className="flex justify-between">
-                <span>Close modal</span>
+                <span>Close modal / drawer</span>
                 <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">Esc</kbd>
               </li>
             </ul>
@@ -715,7 +956,7 @@ export function App() {
       )}
 
       {toast && (
-        <div className="fixed bottom-4 right-4 z-50 max-w-sm rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] px-3 py-2 text-xs shadow-lg">
+        <div className="fixed bottom-16 right-4 z-50 max-w-sm rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] px-3 py-2 text-xs shadow-lg">
           {toast}
         </div>
       )}

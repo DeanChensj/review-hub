@@ -224,7 +224,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
             queue.push({
               type: 'tool_call',
               toolName,
-              inputSummary: summarizeToolInput(block.input),
+              inputSummary: summarizeToolInput(block.input, cwd),
             });
           }
         }

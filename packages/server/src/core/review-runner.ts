@@ -1,11 +1,22 @@
 import {
+  CommentSeverity,
+  CommentSide,
+  CrossCheckFinding,
+  CrossCheckResult,
   DraftComment,
   PullRequestDetail,
+  PullRequestDiff,
   ReviewActionPlan,
   ReviewHubConfig,
   ReviewSession,
+  ReviewSessionMode,
+  ReviewThread,
+  ReviewVerdict,
+  RiskLevel,
   StreamEvent,
+  ToolTraceEntry,
 } from '@review-hub/shared';
+import crypto from 'node:crypto';
 import { ForgeProvider } from '../forge/provider.js';
 import { HarnessDriver, HarnessEvent, HarnessRegistry } from '../harness/driver.js';
 import { ReviewHubStore } from '../store/db.js';
@@ -25,11 +36,32 @@ export interface ReviewRunnerDependencies {
   config: ReviewHubConfig;
 }
 
+export interface PreparedPrContext {
+  pr: PullRequestDetail;
+  diff: PullRequestDiff;
+  threads: ReviewThread[];
+  worktreePath: string;
+  rules: DiscoverRepoRulesResult;
+}
+
 export interface RunPrReviewOptions {
   owner: string;
   repo: string;
   number: number;
   harnessId?: string;
+  model?: string;
+  signal?: AbortSignal;
+  onEvent?: (event: StreamEvent) => void;
+  mode?: ReviewSessionMode;
+  skipDraftSync?: boolean;
+  preparedContext?: PreparedPrContext;
+}
+
+export interface CrossCheckPullRequestOptions {
+  owner: string;
+  repo: string;
+  number: number;
+  harnessIds: string[];
   model?: string;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
@@ -110,10 +142,12 @@ export class ReviewRunner {
     externalSessionId: string | null;
     fullText: string;
     errorMessage: string | null;
+    toolTrace: ToolTraceEntry[];
   }> {
     let externalSessionId: string | null = null;
     let fullText = '';
     let errorMessage: string | null = null;
+    const toolTrace: ToolTraceEntry[] = [];
 
     for await (const ev of stream) {
       switch (ev.type) {
@@ -125,6 +159,11 @@ export class ReviewRunner {
           onEvent?.({ type: 'text_delta', sessionId, delta: ev.delta });
           break;
         case 'tool_call':
+          toolTrace.push({
+            kind: 'tool',
+            toolName: ev.toolName,
+            detail: ev.inputSummary,
+          });
           onEvent?.({
             type: 'tool_call',
             sessionId,
@@ -133,6 +172,12 @@ export class ReviewRunner {
           });
           break;
         case 'permission_request':
+          toolTrace.push({
+            kind: 'perm',
+            toolName: ev.toolName,
+            granted: ev.granted,
+            detail: ev.reason,
+          });
           onEvent?.({
             type: 'permission_request',
             sessionId,
@@ -152,14 +197,14 @@ export class ReviewRunner {
       }
     }
 
-    return { externalSessionId, fullText, errorMessage };
+    return { externalSessionId, fullText, errorMessage, toolTrace };
   }
 
-  async reviewPullRequest(
-    opts: RunPrReviewOptions,
-  ): Promise<RunPrReviewResult> {
-    const driver = await this.resolveDriver(opts.harnessId);
-
+  private async preparePrContext(opts: {
+    owner: string;
+    repo: string;
+    number: number;
+  }): Promise<PreparedPrContext> {
     const pr = await this.forge.getPullRequest(
       opts.owner,
       opts.repo,
@@ -192,6 +237,29 @@ export class ReviewRunner {
       rubricGlobs: this.config.rubricGlobs,
     });
 
+    return {
+      pr,
+      diff,
+      threads,
+      worktreePath: wt.worktreePath,
+      rules,
+    };
+  }
+
+  async reviewPullRequest(
+    opts: RunPrReviewOptions,
+  ): Promise<RunPrReviewResult> {
+    const driver = await this.resolveDriver(opts.harnessId);
+
+    const ctx =
+      opts.preparedContext ??
+      (await this.preparePrContext({
+        owner: opts.owner,
+        repo: opts.repo,
+        number: opts.number,
+      }));
+    const { pr, diff, threads, worktreePath, rules } = ctx;
+
     const prompt = buildInitialReviewPrompt({
       pr,
       diff,
@@ -203,7 +271,7 @@ export class ReviewRunner {
       prId: pr.id,
       headSha: pr.headSha,
       harnessId: driver.id,
-      mode: 'full',
+      mode: opts.mode ?? 'full',
       status: 'running',
     });
     this.store.appendSessionMessage(session.id, 'user', prompt);
@@ -217,10 +285,11 @@ export class ReviewRunner {
     let externalSessionId: string | null = null;
     let fullText = '';
     let errorMessage: string | null = null;
+    let toolTrace: ToolTraceEntry[] = [];
 
     try {
       const stream = driver.startSession({
-        cwd: wt.worktreePath,
+        cwd: worktreePath,
         prompt,
         readOnly: true,
         model: opts.model,
@@ -235,12 +304,14 @@ export class ReviewRunner {
       externalSessionId = consumed.externalSessionId;
       fullText = consumed.fullText;
       errorMessage = consumed.errorMessage;
+      toolTrace = consumed.toolTrace;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.store.updateSession(session.id, {
         externalSessionId,
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: fullText,
+        toolTrace,
       });
       opts.onEvent?.({
         type: 'session_error',
@@ -255,6 +326,7 @@ export class ReviewRunner {
         externalSessionId,
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: fullText,
+        toolTrace,
       });
       opts.onEvent?.({
         type: 'session_error',
@@ -280,10 +352,11 @@ export class ReviewRunner {
         summary: parsed.actionPlan?.summary ?? null,
         walkthroughMarkdown: parsed.walkthroughMarkdown,
         actionPlan: parsed.actionPlan,
+        toolTrace,
       }) ?? session;
 
     let drafts: DraftComment[] = this.store.listDraftsByPr(pr.id);
-    if (parsed.actionPlan) {
+    if (parsed.actionPlan && !opts.skipDraftSync) {
       drafts = this.store.syncActionPlanDrafts(
         pr.id,
         session.id,
@@ -313,7 +386,7 @@ export class ReviewRunner {
 
     return {
       pr,
-      worktreePath: wt.worktreePath,
+      worktreePath,
       session: updatedSession,
       actionPlan: parsed.actionPlan,
       drafts,
@@ -359,6 +432,7 @@ export class ReviewRunner {
 
     let fullText = '';
     let errorMessage: string | null = null;
+    let followUpTrace: ToolTraceEntry[] = [];
     try {
       const stream = driver.sendFollowUp({
         sessionId: existing.externalSessionId,
@@ -376,6 +450,7 @@ export class ReviewRunner {
       );
       fullText = consumed.fullText;
       errorMessage = consumed.errorMessage;
+      followUpTrace = consumed.toolTrace;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.store.updateSession(existing.id, { status: existing.status });
@@ -402,6 +477,7 @@ export class ReviewRunner {
     this.store.appendSessionMessage(existing.id, 'assistant', answerMarkdown);
 
     const updatedActionPlan = parsed.actionPlan ?? existing.actionPlan;
+    const combinedTrace = [...(existing.toolTrace ?? []), ...followUpTrace];
     // Preserve Turn 1's walkthrough while appending Q&A context if desired, or keep Turn 1's walkthrough intact.
     const updatedSession =
       this.store.updateSession(existing.id, {
@@ -411,6 +487,7 @@ export class ReviewRunner {
         summary: updatedActionPlan?.summary ?? existing.summary,
         walkthroughMarkdown: existing.walkthroughMarkdown,
         actionPlan: updatedActionPlan,
+        toolTrace: combinedTrace,
       }) ?? existing;
 
     let drafts = currentDrafts;
@@ -447,5 +524,266 @@ export class ReviewRunner {
       drafts,
       warnings: parsed.warnings,
     };
+  }
+
+  async crossCheckPullRequest(
+    opts: CrossCheckPullRequestOptions,
+  ): Promise<CrossCheckResult> {
+    const uniqueHarnesses = Array.from(
+      new Set(opts.harnessIds.map((h) => h.trim()).filter(Boolean)),
+    );
+    if (uniqueHarnesses.length < 2) {
+      throw new Error('Cross-check requires at least 2 distinct harnesses');
+    }
+
+    await Promise.all(uniqueHarnesses.map((id) => this.resolveDriver(id)));
+
+    const preparedContext = await this.preparePrContext({
+      owner: opts.owner,
+      repo: opts.repo,
+      number: opts.number,
+    });
+    const { pr } = preparedContext;
+
+    const settled = await Promise.allSettled(
+      uniqueHarnesses.map(async (harnessId) => {
+        opts.onEvent?.({
+          type: 'crosscheck_progress',
+          prId: pr.id,
+          harnessId,
+          status: 'started',
+        });
+        try {
+          const result = await this.reviewPullRequest({
+            owner: opts.owner,
+            repo: opts.repo,
+            number: opts.number,
+            harnessId,
+            model: opts.model,
+            signal: opts.signal,
+            mode: 'crosscheck',
+            skipDraftSync: true,
+            preparedContext,
+            onEvent: opts.onEvent,
+          });
+          opts.onEvent?.({
+            type: 'crosscheck_progress',
+            prId: pr.id,
+            harnessId,
+            status: 'completed',
+          });
+          return { harnessId, result };
+        } catch (err) {
+          opts.onEvent?.({
+            type: 'crosscheck_progress',
+            prId: pr.id,
+            harnessId,
+            status: 'failed',
+            message: err instanceof Error ? err.message : String(err),
+          });
+          throw err;
+        }
+      }),
+    );
+
+    const successes: Array<{ harnessId: string; result: RunPrReviewResult }> = [];
+    const failures: string[] = [];
+    for (const outcome of settled) {
+      if (outcome.status === 'fulfilled') {
+        successes.push(outcome.value);
+      } else {
+        failures.push(
+          outcome.reason instanceof Error
+            ? outcome.reason.message
+            : String(outcome.reason),
+        );
+      }
+    }
+
+    if (successes.length === 0) {
+      throw new Error(
+        `All cross-check harnesses failed: ${failures.join('; ')}`,
+      );
+    }
+
+    const sessionIds: Record<string, string> = {};
+    for (const s of successes) {
+      sessionIds[s.harnessId] = s.result.session.id;
+    }
+
+    interface ClusterItem {
+      harnessId: string;
+      file: string;
+      line: number;
+      side: CommentSide;
+      severity: CommentSeverity;
+      message: string;
+    }
+
+    interface FindingCluster {
+      file: string;
+      line: number;
+      side: CommentSide;
+      severity: CommentSeverity;
+      items: ClusterItem[];
+    }
+
+    const severityRank: Record<CommentSeverity, number> = {
+      style: 1,
+      nit: 2,
+      blocking: 3,
+    };
+    const verdictRank: Record<ReviewVerdict, number> = {
+      LGTM: 1,
+      'LGTM with Nits': 2,
+      'Needs Work': 3,
+    };
+    const riskRank: Record<RiskLevel, number> = {
+      Low: 1,
+      Medium: 2,
+      High: 3,
+    };
+
+    const clusters: FindingCluster[] = [];
+    for (const s of successes) {
+      const comments = s.result.actionPlan?.draft_comments ?? [];
+      for (const c of comments) {
+        const side = c.side ?? 'RIGHT';
+        const severity = c.severity ?? 'nit';
+        const existingCluster = clusters.find(
+          (cl) =>
+            cl.file === c.file &&
+            cl.side === side &&
+            Math.abs(cl.line - c.line) <= 3 &&
+            !cl.items.some((it) => it.harnessId === s.harnessId),
+        );
+        if (existingCluster) {
+          existingCluster.items.push({
+            harnessId: s.harnessId,
+            file: c.file,
+            line: c.line,
+            side,
+            severity,
+            message: c.message,
+          });
+          if (severityRank[severity] > severityRank[existingCluster.severity]) {
+            existingCluster.severity = severity;
+          }
+        } else {
+          clusters.push({
+            file: c.file,
+            line: c.line,
+            side,
+            severity,
+            items: [
+              {
+                harnessId: s.harnessId,
+                file: c.file,
+                line: c.line,
+                side,
+                severity,
+                message: c.message,
+              },
+            ],
+          });
+        }
+      }
+    }
+
+    const consensusFindings: CrossCheckFinding[] = [];
+    const singleHarnessFindings: CrossCheckFinding[] = [];
+
+    for (const cl of clusters) {
+      const harnessIds = cl.items.map((it) => it.harnessId);
+      const perHarnessMessages: Record<string, string> = {};
+      for (const it of cl.items) {
+        perHarnessMessages[it.harnessId] = it.message;
+      }
+      const primaryMsg = cl.items[0]?.message ?? '';
+      const isConsensus = harnessIds.length >= 2;
+      const finding: CrossCheckFinding = {
+        id: crypto.randomUUID(),
+        file: cl.file,
+        line: cl.line,
+        side: cl.side,
+        severity: cl.severity,
+        message: primaryMsg,
+        consensus: isConsensus,
+        harnessIds,
+        perHarnessMessages,
+      };
+      if (isConsensus) {
+        consensusFindings.push(finding);
+      } else {
+        singleHarnessFindings.push(finding);
+      }
+    }
+
+    let combinedVerdict: ReviewVerdict = 'LGTM';
+    let combinedRisk: RiskLevel = 'Low';
+    const summaries: string[] = [];
+
+    for (const s of successes) {
+      const plan = s.result.actionPlan;
+      if (plan) {
+        if (verdictRank[plan.verdict] > verdictRank[combinedVerdict]) {
+          combinedVerdict = plan.verdict;
+        }
+        if (riskRank[plan.risk] > riskRank[combinedRisk]) {
+          combinedRisk = plan.risk;
+        }
+        if (plan.summary.trim()) {
+          summaries.push(`[${s.harnessId}] ${plan.summary.trim()}`);
+        }
+      }
+    }
+
+    const primarySessionId = successes[0]!.result.session.id;
+    const allFindings = [...consensusFindings, ...singleHarnessFindings];
+    this.store.syncCrossCheckDrafts(
+      pr.id,
+      primarySessionId,
+      allFindings.map((f) => ({
+        file: f.file,
+        line: f.line,
+        side: f.side,
+        severity: f.severity,
+        message: f.message,
+        source: f.consensus ? 'consensus' : 'ai',
+        harnessIds: f.harnessIds,
+      })),
+    );
+
+    const combinedSummary =
+      summaries[0]?.replace(/^\[[^\]]+\]\s*/, '') ??
+      `Cross-check across ${successes.map((s) => s.harnessId).join(' + ')}`;
+
+    this.store.upsertPrState(pr.id, {
+      lastReviewedSha: pr.headSha,
+      lastReviewedAt: new Date().toISOString(),
+      latestVerdict: combinedVerdict,
+      latestRisk: combinedRisk,
+      latestSummary: combinedSummary,
+    });
+
+    const crossCheckResult: CrossCheckResult = {
+      prId: pr.id,
+      headSha: pr.headSha,
+      harnessIds: uniqueHarnesses,
+      sessionIds,
+      consensusFindings,
+      singleHarnessFindings,
+      combinedVerdict,
+      combinedRisk,
+      createdAt: new Date().toISOString(),
+    };
+
+    opts.onEvent?.({
+      type: 'crosscheck_completed',
+      prId: pr.id,
+      result: crossCheckResult,
+    });
+
+    return crossCheckResult;
   }
 }

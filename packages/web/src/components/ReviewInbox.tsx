@@ -150,7 +150,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   };
 
   return (
-    <aside className="flex h-full w-80 shrink-0 flex-col border-r border-[var(--rh-border)] bg-[var(--rh-surface)]">
+    <aside className="flex h-full w-72 shrink-0 flex-col border-r border-[var(--rh-border)] bg-[var(--rh-surface)]">
       <div className="flex items-center justify-between border-b border-[var(--rh-border)] px-3 py-2">
         <div className="flex items-center gap-2">
           <span className="text-xs font-semibold uppercase tracking-wider text-[var(--rh-muted)]">

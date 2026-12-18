@@ -34,10 +34,8 @@ const DEFAULT_MAX_DIFF_CHARS = 60_000;
 const OUTPUT_CONTRACT_INSTRUCTIONS = `
 ## Required Response Structure
 Please provide:
-1. A 1-sentence plain summary of the external behavior change.
-2. Overall Verdict (\`LGTM\` | \`LGTM with Nits\` | \`Needs Work\`) and Risk (\`Low\` | \`Medium\` | \`High\`).
-3. A concise architecture walkthrough referencing the key files/symbols you inspected in the checked-out repository.
-4. At the VERY END of your response, emit a fenced \`\`\`json:review_action_plan block matching this exact schema:
+1. A concise architecture walkthrough referencing the key files/symbols you inspected in the checked-out repository (do NOT repeat the Verdict, Risk, or 1-sentence Summary header in prose — those belong strictly in the trailing JSON block below).
+2. At the VERY END of your response, emit a fenced \`\`\`json:review_action_plan block matching this exact schema:
 
 \`\`\`json:review_action_plan
 {

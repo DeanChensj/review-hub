@@ -6,6 +6,8 @@ import type {
   ReviewThread,
 } from '@review-hub/shared';
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   ChevronRight,
   Columns2,
@@ -13,7 +15,7 @@ import {
   Plus,
   Rows3,
 } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildSplitRows,
   ParsedDiffLine,
@@ -22,11 +24,21 @@ import {
 } from '../lib/diff.js';
 import { InlineDraftStrip } from './InlineDraftStrip.js';
 
+export interface DiffJumpTarget {
+  draftId?: string;
+  file?: string;
+  line?: number;
+  side?: CommentSide;
+  seq: number;
+}
+
 interface DiffViewerProps {
   files: DiffFile[];
   drafts: DraftComment[];
   threads: ReviewThread[];
-  activeFilePath: string | null;
+  jumpTarget?: DiffJumpTarget | null;
+  autoScrollKey?: string;
+  onActiveFileChange?: (filePath: string) => void;
   onCreateDraft: (input: {
     file: string;
     line: number;
@@ -46,6 +58,8 @@ interface ComposerTarget {
   line: number;
   side: CommentSide;
 }
+
+const NARROW_SPLIT_THRESHOLD_PX = 920;
 
 function statusBadge(status: DiffFile['status']): { label: string; cls: string } {
   switch (status) {
@@ -104,7 +118,7 @@ const InlineComposer: React.FC<{
   };
 
   return (
-    <div className="my-1 rounded border border-[var(--rh-accent)] bg-[var(--rh-surface)] p-2.5 text-xs">
+    <div className="my-1 rounded border border-[var(--rh-accent)] bg-[var(--rh-surface)] p-2.5 font-sans text-xs">
       <div className="mb-1.5 flex items-center justify-between">
         <span className="font-mono text-[11px] text-[var(--rh-muted)]">
           New private draft at {target.file}:{target.line} ({target.side})
@@ -158,7 +172,7 @@ const InlineComposer: React.FC<{
 };
 
 const ThreadBox: React.FC<{ thread: ReviewThread }> = ({ thread }) => (
-  <div className="my-1 rounded border border-[var(--rh-border)] bg-[var(--rh-surface-2)]/70 px-2.5 py-1.5 text-xs">
+  <div className="my-1 rounded border border-[var(--rh-border)] bg-[var(--rh-surface-2)]/70 px-2.5 py-1.5 font-sans text-xs">
     <div className="flex items-center justify-between text-[11px] text-[var(--rh-muted)]">
       <span className="inline-flex items-center gap-1 font-medium">
         <MessageSquare className="h-3 w-3" />
@@ -183,13 +197,40 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   files,
   drafts,
   threads,
+  jumpTarget,
+  autoScrollKey,
+  onActiveFileChange,
   onCreateDraft,
   onUpdateDraft,
   onDeleteDraft,
 }) => {
-  const [viewMode, setViewMode] = useState<'split' | 'unified'>('split');
+  const [preferredMode, setPreferredMode] = useState<'split' | 'unified'>('split');
+  const [containerWidth, setContainerWidth] = useState(0);
   const [collapsedFiles, setCollapsedFiles] = useState<Record<string, boolean>>({});
   const [composer, setComposer] = useState<ComposerTarget | null>(null);
+  const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const lastJumpSeqRef = useRef<number>(-1);
+  const lastAutoScrollKeyRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (typeof width === 'number' && width > 0) {
+        setContainerWidth(Math.round(width));
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const isNarrow = containerWidth > 0 && containerWidth < NARROW_SPLIT_THRESHOLD_PX;
+  const viewMode: 'split' | 'unified' = isNarrow ? 'unified' : preferredMode;
+  const attachmentMaxWidth =
+    containerWidth > 0 ? Math.max(320, containerWidth - 28) : undefined;
 
   const draftsByKey = useMemo(() => {
     const map = new Map<string, DraftComment[]>();
@@ -216,30 +257,190 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     return map;
   }, [threads]);
 
-  const parsedFiles = useMemo(
-    () =>
-      files.map((file) => {
-        const hunks = file.isBinary ? [] : parsePatchHunks(file.patch);
+  const parsedFiles = useMemo(() => {
+    return files.map((file) => {
+      const hunks = file.isBinary ? [] : parsePatchHunks(file.patch);
+      const renderedKeys = new Set<string>();
+      const splitHunks = hunks.map((hunk) => {
+        for (const l of hunk.lines) {
+          if (l.leftLine !== null) {
+            renderedKeys.add(`${file.path}:${l.leftLine}:LEFT`);
+          }
+          if (l.type !== 'del' && l.rightLine !== null) {
+            renderedKeys.add(`${file.path}:${l.rightLine}:RIGHT`);
+          }
+        }
         return {
-          file,
-          hunks: hunks.map((hunk) => ({
-            hunk,
-            splitRows: buildSplitRows(hunk.lines),
-          })),
+          hunk,
+          splitRows: buildSplitRows(hunk.lines),
         };
-      }),
-    [files],
+      });
+
+      const outOfHunkDrafts = drafts.filter(
+        (d) =>
+          d.file === file.path &&
+          !renderedKeys.has(`${d.file}:${d.line}:${d.side}`),
+      );
+
+      return {
+        file,
+        hunks: splitHunks,
+        outOfHunkDrafts,
+      };
+    });
+  }, [files, drafts]);
+
+  const filePathSet = useMemo(() => new Set(files.map((f) => f.path)), [files]);
+
+  const unmatchedFileDrafts = useMemo(
+    () => drafts.filter((d) => !filePathSet.has(d.file)),
+    [drafts, filePathSet],
   );
+
+  // Order all drafts in visual top-to-bottom document order for Draft 1/N stepper
+  const orderedDrafts = useMemo(() => {
+    const fileOrder = new Map(files.map((f, idx) => [f.path, idx]));
+    return [...drafts].sort((a, b) => {
+      const fa = fileOrder.get(a.file) ?? Number.MAX_SAFE_INTEGER;
+      const fb = fileOrder.get(b.file) ?? Number.MAX_SAFE_INTEGER;
+      if (fa !== fb) return fa - fb;
+      if (a.line !== b.line) return a.line - b.line;
+      if (a.side !== b.side) return a.side === 'LEFT' ? -1 : 1;
+      return a.createdAt.localeCompare(b.createdAt);
+    });
+  }, [drafts, files]);
+
+  const scrollToElementById = useCallback(
+    (elementId: string, block: ScrollLogicalPosition = 'center') => {
+      const attempt = (tries: number) => {
+        const el = document.getElementById(elementId);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block });
+          return;
+        }
+        if (tries > 0) {
+          requestAnimationFrame(() => attempt(tries - 1));
+        }
+      };
+      requestAnimationFrame(() => attempt(4));
+    },
+    [],
+  );
+
+  const jumpToDraft = useCallback(
+    (draft: DraftComment) => {
+      setCollapsedFiles((prev) =>
+        prev[draft.file] ? { ...prev, [draft.file]: false } : prev,
+      );
+      setActiveDraftId(draft.id);
+      onActiveFileChange?.(draft.file);
+      scrollToElementById(`diff-draft-${draft.id}`, 'center');
+    },
+    [onActiveFileChange, scrollToElementById],
+  );
+
+  // Explicit jump target from Action Plan Checklist or File Strip
+  useEffect(() => {
+    if (!jumpTarget || jumpTarget.seq === lastJumpSeqRef.current) return;
+    lastJumpSeqRef.current = jumpTarget.seq;
+    // Sync autoScrollKey so switching tabs alongside an explicit jump doesn't override it
+    if (autoScrollKey !== undefined) {
+      lastAutoScrollKeyRef.current = autoScrollKey;
+    }
+
+    if (jumpTarget.draftId) {
+      const match = orderedDrafts.find((d) => d.id === jumpTarget.draftId);
+      if (match) {
+        jumpToDraft(match);
+        return;
+      }
+    }
+
+    if (jumpTarget.file && jumpTarget.line !== undefined && jumpTarget.side) {
+      setCollapsedFiles((prev) =>
+        prev[jumpTarget.file!] ? { ...prev, [jumpTarget.file!]: false } : prev,
+      );
+      onActiveFileChange?.(jumpTarget.file);
+      scrollToElementById(
+        `diff-line-${jumpTarget.file}:${jumpTarget.side}:${jumpTarget.line}`,
+        'center',
+      );
+      return;
+    }
+
+    if (jumpTarget.file) {
+      setCollapsedFiles((prev) =>
+        prev[jumpTarget.file!] ? { ...prev, [jumpTarget.file!]: false } : prev,
+      );
+      onActiveFileChange?.(jumpTarget.file);
+      const firstFileDraft = orderedDrafts.find(
+        (d) => d.file === jumpTarget.file,
+      );
+      if (firstFileDraft) {
+        setActiveDraftId(firstFileDraft.id);
+        scrollToElementById(`diff-draft-${firstFileDraft.id}`, 'center');
+      } else {
+        scrollToElementById(`diff-file-${jumpTarget.file}`, 'start');
+      }
+    }
+  }, [
+    jumpTarget,
+    autoScrollKey,
+    orderedDrafts,
+    jumpToDraft,
+    onActiveFileChange,
+    scrollToElementById,
+  ]);
+
+  // Auto-scroll to first finding when entering Changed Files tab or opening a PR on Changed Files
+  useEffect(() => {
+    if (autoScrollKey === undefined || autoScrollKey === lastAutoScrollKeyRef.current) {
+      return;
+    }
+    lastAutoScrollKeyRef.current = autoScrollKey;
+    const first = orderedDrafts[0];
+    if (first) {
+      jumpToDraft(first);
+    } else {
+      setActiveDraftId(null);
+    }
+  }, [autoScrollKey, orderedDrafts, jumpToDraft]);
+
+  const activeDraftIndex = useMemo(() => {
+    if (orderedDrafts.length === 0) return -1;
+    const idx = activeDraftId
+      ? orderedDrafts.findIndex((d) => d.id === activeDraftId)
+      : -1;
+    return idx >= 0 ? idx : 0;
+  }, [orderedDrafts, activeDraftId]);
+
+  const stepDraft = (delta: 1 | -1) => {
+    if (orderedDrafts.length === 0) return;
+    const hasActive =
+      activeDraftId !== null &&
+      orderedDrafts.some((d) => d.id === activeDraftId);
+    let nextIdx: number;
+    if (!hasActive) {
+      nextIdx = delta === 1 ? 0 : orderedDrafts.length - 1;
+    } else {
+      nextIdx =
+        (activeDraftIndex + delta + orderedDrafts.length) % orderedDrafts.length;
+    }
+    const target = orderedDrafts[nextIdx];
+    if (target) {
+      jumpToDraft(target);
+    }
+  };
 
   const toggleFile = (filePath: string) => {
     setCollapsedFiles((prev) => ({ ...prev, [filePath]: !prev[filePath] }));
   };
 
-  const renderLineAttachments = (
+  const buildAttachmentNodes = (
     filePath: string,
     leftLine: number | null,
     rightLine: number | null,
-  ) => {
+  ): React.ReactNode[] => {
     const items: React.ReactNode[] = [];
     if (leftLine !== null) {
       const ts = threadsByKey.get(`${filePath}:${leftLine}:LEFT`) ?? [];
@@ -250,6 +451,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
           <InlineDraftStrip
             key={`d-${d.id}`}
             draft={d}
+            highlighted={d.id === activeDraftId}
             onUpdate={onUpdateDraft}
             onDelete={onDeleteDraft}
           />,
@@ -284,6 +486,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
           <InlineDraftStrip
             key={`d-${d.id}`}
             draft={d}
+            highlighted={d.id === activeDraftId}
             onUpdate={onUpdateDraft}
             onDelete={onDeleteDraft}
           />,
@@ -309,46 +512,119 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
       }
     }
 
+    return items;
+  };
+
+  const renderAttachmentRow = (
+    key: string,
+    colSpan: number,
+    filePath: string,
+    leftLine: number | null,
+    rightLine: number | null,
+  ) => {
+    const items = buildAttachmentNodes(filePath, leftLine, rightLine);
     if (items.length === 0) return null;
-    return <div className="bg-[var(--rh-bg)] px-3 py-1">{items}</div>;
+    return (
+      <tr key={key} className="bg-[var(--rh-bg)]">
+        <td colSpan={colSpan} className="p-0">
+          <div
+            className="sticky left-0 px-3 py-1.5"
+            style={
+              attachmentMaxWidth
+                ? { maxWidth: `${attachmentMaxWidth}px` }
+                : undefined
+            }
+          >
+            {items}
+          </div>
+        </td>
+      </tr>
+    );
   };
 
   return (
-    <div className="flex flex-col">
-      <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3 py-1.5">
-        <span className="text-xs font-medium text-[var(--rh-muted)]">
-          Changed Files ({files.length})
-        </span>
-        <div className="inline-flex rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-0.5">
-          <button
-            type="button"
-            onClick={() => setViewMode('split')}
-            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
-              viewMode === 'split'
-                ? 'bg-[var(--rh-accent)] text-white'
-                : 'text-[var(--rh-muted)]'
-            }`}
-          >
-            <Columns2 className="h-3 w-3" /> Split
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('unified')}
-            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
-              viewMode === 'unified'
-                ? 'bg-[var(--rh-accent)] text-white'
-                : 'text-[var(--rh-muted)]'
-            }`}
-          >
-            <Rows3 className="h-3 w-3" /> Unified
-          </button>
+    <div ref={rootRef} className="flex flex-col">
+      {/* Sticky Diff Header with Draft 1/N Stepper & Split/Unified Toggle */}
+      <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3 py-1.5">
+        <div className="flex items-center gap-2.5">
+          <span className="text-xs font-medium text-[var(--rh-muted)]">
+            {files.length} changed {files.length === 1 ? 'file' : 'files'}
+          </span>
+
+          {orderedDrafts.length > 0 && (
+            <div className="inline-flex items-center rounded border border-[var(--rh-accent)]/40 bg-[var(--rh-accent)]/10 text-[11px] font-medium text-[var(--rh-accent)]">
+              {orderedDrafts.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => stepDraft(-1)}
+                  title="Previous draft finding"
+                  className="border-r border-[var(--rh-accent)]/25 px-1.5 py-0.5 hover:bg-[var(--rh-accent)]/15"
+                >
+                  <ArrowUp className="h-3 w-3" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => stepDraft(1)}
+                title="Jump to next draft finding"
+                className="inline-flex items-center gap-1 px-2 py-0.5 font-mono hover:bg-[var(--rh-accent)]/15"
+              >
+                <span>
+                  Draft {activeDraftIndex + 1}/{orderedDrafts.length}
+                </span>
+                <ArrowDown className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {isNarrow && (
+            <span
+              className="rounded border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--rh-muted)]"
+              title="Viewport narrower than 920px; automatically switched to Unified diff"
+            >
+              Auto Unified
+            </span>
+          )}
+          <div className="inline-flex rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-0.5">
+            <button
+              type="button"
+              disabled={isNarrow}
+              onClick={() => setPreferredMode('split')}
+              title={
+                isNarrow
+                  ? 'Widen pane (>= 920px) for Split view'
+                  : 'Side-by-side Split diff'
+              }
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium disabled:opacity-40 ${
+                viewMode === 'split'
+                  ? 'bg-[var(--rh-accent)] text-white'
+                  : 'text-[var(--rh-muted)]'
+              }`}
+            >
+              <Columns2 className="h-3 w-3" /> Split
+            </button>
+            <button
+              type="button"
+              onClick={() => setPreferredMode('unified')}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+                viewMode === 'unified'
+                  ? 'bg-[var(--rh-accent)] text-white'
+                  : 'text-[var(--rh-muted)]'
+              }`}
+            >
+              <Rows3 className="h-3 w-3" /> Unified
+            </button>
+          </div>
         </div>
       </div>
 
       <div className="space-y-3 p-3">
-        {parsedFiles.map(({ file, hunks }) => {
+        {parsedFiles.map(({ file, hunks, outOfHunkDrafts }) => {
           const collapsed = !!collapsedFiles[file.path];
           const badge = statusBadge(file.status);
+          const fileDraftCount = drafts.filter((d) => d.file === file.path).length;
 
           return (
             <section
@@ -375,6 +651,11 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                   <span className="truncate font-mono text-xs font-medium">
                     {file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
                   </span>
+                  {fileDraftCount > 0 && (
+                    <span className="rounded bg-[var(--rh-accent)]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--rh-accent)]">
+                      {fileDraftCount} draft{fileDraftCount === 1 ? '' : 's'}
+                    </span>
+                  )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2 font-mono text-[11px]">
                   <span className="text-emerald-600 dark:text-emerald-400">
@@ -385,6 +666,23 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                   </span>
                 </div>
               </button>
+
+              {!collapsed && outOfHunkDrafts.length > 0 && (
+                <div className="border-b border-[var(--rh-border)] bg-[var(--rh-bg)] px-3 py-2">
+                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
+                    File-level / out-of-hunk drafts
+                  </div>
+                  {outOfHunkDrafts.map((d) => (
+                    <InlineDraftStrip
+                      key={`ooh-${d.id}`}
+                      draft={d}
+                      highlighted={d.id === activeDraftId}
+                      onUpdate={onUpdateDraft}
+                      onDelete={onDeleteDraft}
+                    />
+                  ))}
+                </div>
+              )}
 
               {!collapsed && file.isBinary && (
                 <div className="p-3 text-xs text-[var(--rh-muted)]">
@@ -401,191 +699,231 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
               {!collapsed &&
                 !file.isBinary &&
                 hunks.map(({ hunk, splitRows }, hIdx) => (
-                  <div key={hIdx} className="border-t border-[var(--rh-border)] first:border-t-0">
+                  <div
+                    key={hIdx}
+                    className="border-t border-[var(--rh-border)] first:border-t-0"
+                  >
                     <div className="bg-[var(--rh-surface-2)]/40 px-3 py-1 font-mono text-[11px] text-[var(--rh-muted)]">
                       {hunk.header}
                     </div>
 
-                    {viewMode === 'unified' ? (
-                      <div className="font-mono text-[12px] leading-5">
-                        {hunk.lines.map((line: ParsedDiffLine, lIdx: number) => {
-                          const targetLine = line.rightLine ?? line.leftLine;
-                          const targetSide: CommentSide =
-                            line.type === 'del' ? 'LEFT' : 'RIGHT';
-                          const rowBg =
-                            line.type === 'add'
-                              ? 'var(--rh-add-bg)'
-                              : line.type === 'del'
-                                ? 'var(--rh-del-bg)'
-                                : 'transparent';
-                          const prefix =
-                            line.type === 'add'
-                              ? '+'
-                              : line.type === 'del'
-                                ? '-'
-                                : ' ';
+                    <div className="overflow-x-auto">
+                      {viewMode === 'unified' ? (
+                        <table className="w-full border-collapse font-mono text-[12px] leading-5">
+                          <tbody>
+                            {hunk.lines.map((line: ParsedDiffLine, lIdx: number) => {
+                              const targetLine = line.rightLine ?? line.leftLine;
+                              const targetSide: CommentSide =
+                                line.type === 'del' ? 'LEFT' : 'RIGHT';
+                              const rowBg =
+                                line.type === 'add'
+                                  ? 'var(--rh-add-bg)'
+                                  : line.type === 'del'
+                                    ? 'var(--rh-del-bg)'
+                                    : 'transparent';
+                              const prefix =
+                                line.type === 'add'
+                                  ? '+'
+                                  : line.type === 'del'
+                                    ? '-'
+                                    : ' ';
 
-                          return (
-                            <React.Fragment key={lIdx}>
-                              <div
-                                id={`diff-line-${file.path}:${targetSide}:${targetLine ?? 0}`}
-                                style={{ backgroundColor: rowBg }}
-                                className="group flex items-stretch hover:brightness-95 dark:hover:brightness-110"
-                              >
-                                <span className="w-11 shrink-0 select-none border-r border-[var(--rh-border)] px-1.5 text-right text-[11px] text-[var(--rh-muted)]">
-                                  {line.leftLine ?? ''}
-                                </span>
-                                <span className="w-11 shrink-0 select-none border-r border-[var(--rh-border)] px-1.5 text-right text-[11px] text-[var(--rh-muted)]">
-                                  {line.rightLine ?? ''}
-                                </span>
-                                <span className="flex w-6 shrink-0 items-center justify-center">
-                                  {targetLine !== null && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setComposer({
-                                          file: file.path,
-                                          line: targetLine,
-                                          side: targetSide,
-                                        })
-                                      }
-                                      title="Add private draft on this line"
-                                      className="hidden rounded bg-[var(--rh-accent)] p-0.5 text-white group-hover:inline-flex"
-                                    >
-                                      <Plus className="h-2.5 w-2.5" />
-                                    </button>
+                              return (
+                                <React.Fragment key={lIdx}>
+                                  <tr
+                                    id={`diff-line-${file.path}:${targetSide}:${targetLine ?? 0}`}
+                                    style={{ backgroundColor: rowBg }}
+                                    className="group hover:brightness-95 dark:hover:brightness-110"
+                                  >
+                                    <td className="w-11 min-w-[2.75rem] select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] text-[var(--rh-muted)]">
+                                      {line.leftLine ?? ''}
+                                    </td>
+                                    <td className="w-11 min-w-[2.75rem] select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] text-[var(--rh-muted)]">
+                                      {line.rightLine ?? ''}
+                                    </td>
+                                    <td className="w-6 min-w-[1.5rem] text-center align-middle">
+                                      {targetLine !== null && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setComposer({
+                                              file: file.path,
+                                              line: targetLine,
+                                              side: targetSide,
+                                            })
+                                          }
+                                          title="Add private draft on this line"
+                                          className="hidden rounded bg-[var(--rh-accent)] p-0.5 text-white group-hover:inline-flex"
+                                        >
+                                          <Plus className="h-2.5 w-2.5" />
+                                        </button>
+                                      )}
+                                    </td>
+                                    <td className="whitespace-pre px-2 py-0.5 align-top">
+                                      <span className="select-none opacity-60">
+                                        {prefix}
+                                      </span>
+                                      {line.content}
+                                    </td>
+                                  </tr>
+                                  {renderAttachmentRow(
+                                    `att-${lIdx}`,
+                                    4,
+                                    file.path,
+                                    line.leftLine,
+                                    line.type !== 'del' ? line.rightLine : null,
                                   )}
-                                </span>
-                                <pre className="min-w-0 flex-1 whitespace-pre-wrap break-all px-2 py-0.5">
-                                  <span className="select-none opacity-60">{prefix}</span>
-                                  {line.content}
-                                </pre>
-                              </div>
-                              {renderLineAttachments(
-                                file.path,
-                                line.leftLine,
-                                line.type !== 'del' ? line.rightLine : null,
-                              )}
-                            </React.Fragment>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className="font-mono text-[12px] leading-5">
-                        {splitRows.map((row, rIdx) => {
-                          const leftLineNum = row.left?.leftLine ?? null;
-                          const rightLineNum = row.right?.rightLine ?? null;
-                          const leftBg =
-                            row.left?.type === 'del'
-                              ? 'var(--rh-del-bg)'
-                              : 'transparent';
-                          const rightBg =
-                            row.right?.type === 'add'
-                              ? 'var(--rh-add-bg)'
-                              : 'transparent';
+                                </React.Fragment>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <table className="w-full min-w-full border-collapse font-mono text-[12px] leading-5">
+                          <tbody>
+                            {splitRows.map((row, rIdx) => {
+                              const leftLineNum = row.left?.leftLine ?? null;
+                              const rightLineNum = row.right?.rightLine ?? null;
+                              const leftBg =
+                                row.left?.type === 'del'
+                                  ? 'var(--rh-del-bg)'
+                                  : 'transparent';
+                              const rightBg =
+                                row.right?.type === 'add'
+                                  ? 'var(--rh-add-bg)'
+                                  : 'transparent';
 
-                          return (
-                            <React.Fragment key={rIdx}>
-                              <div className="grid grid-cols-2 divide-x divide-[var(--rh-border)]">
-                                {/* LEFT SIDE */}
-                                <div
-                                  id={
-                                    leftLineNum !== null
-                                      ? `diff-line-${file.path}:LEFT:${leftLineNum}`
-                                      : undefined
-                                  }
-                                  style={{ backgroundColor: leftBg }}
-                                  className="group flex min-w-0 items-stretch"
-                                >
-                                  <span className="w-10 shrink-0 select-none border-r border-[var(--rh-border)] px-1.5 text-right text-[11px] text-[var(--rh-muted)]">
-                                    {leftLineNum ?? ''}
-                                  </span>
-                                  <span className="flex w-5 shrink-0 items-center justify-center">
-                                    {leftLineNum !== null && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setComposer({
-                                            file: file.path,
-                                            line: leftLineNum,
-                                            side: 'LEFT',
-                                          })
-                                        }
-                                        title="Add draft on LEFT line"
-                                        className="hidden rounded bg-[var(--rh-accent)] p-0.5 text-white group-hover:inline-flex"
-                                      >
-                                        <Plus className="h-2.5 w-2.5" />
-                                      </button>
-                                    )}
-                                  </span>
-                                  <pre className="min-w-0 flex-1 whitespace-pre-wrap break-all px-2 py-0.5">
-                                    {row.left
-                                      ? renderSegments(
-                                          row.leftWords,
-                                          row.left.content,
-                                          'var(--rh-del-word)',
-                                        )
-                                      : ''}
-                                  </pre>
-                                </div>
+                              return (
+                                <React.Fragment key={rIdx}>
+                                  <tr className="group">
+                                    {/* LEFT SIDE */}
+                                    <td
+                                      id={
+                                        leftLineNum !== null
+                                          ? `diff-line-${file.path}:LEFT:${leftLineNum}`
+                                          : undefined
+                                      }
+                                      style={{ backgroundColor: leftBg }}
+                                      className="w-10 min-w-[2.5rem] select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] text-[var(--rh-muted)]"
+                                    >
+                                      {leftLineNum ?? ''}
+                                    </td>
+                                    <td
+                                      style={{ backgroundColor: leftBg }}
+                                      className="w-5 min-w-[1.25rem] text-center align-middle"
+                                    >
+                                      {leftLineNum !== null && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setComposer({
+                                              file: file.path,
+                                              line: leftLineNum,
+                                              side: 'LEFT',
+                                            })
+                                          }
+                                          title="Add draft on LEFT line"
+                                          className="hidden rounded bg-[var(--rh-accent)] p-0.5 text-white group-hover:inline-flex"
+                                        >
+                                          <Plus className="h-2.5 w-2.5" />
+                                        </button>
+                                      )}
+                                    </td>
+                                    <td
+                                      style={{ backgroundColor: leftBg }}
+                                      className="w-1/2 whitespace-pre border-r border-[var(--rh-border)] px-2 py-0.5 align-top"
+                                    >
+                                      {row.left
+                                        ? renderSegments(
+                                            row.leftWords,
+                                            row.left.content,
+                                            'var(--rh-del-word)',
+                                          )
+                                        : ''}
+                                    </td>
 
-                                {/* RIGHT SIDE */}
-                                <div
-                                  id={
-                                    rightLineNum !== null
-                                      ? `diff-line-${file.path}:RIGHT:${rightLineNum}`
-                                      : undefined
-                                  }
-                                  style={{ backgroundColor: rightBg }}
-                                  className="group flex min-w-0 items-stretch"
-                                >
-                                  <span className="w-10 shrink-0 select-none border-r border-[var(--rh-border)] px-1.5 text-right text-[11px] text-[var(--rh-muted)]">
-                                    {rightLineNum ?? ''}
-                                  </span>
-                                  <span className="flex w-5 shrink-0 items-center justify-center">
-                                    {rightLineNum !== null && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setComposer({
-                                            file: file.path,
-                                            line: rightLineNum,
-                                            side: 'RIGHT',
-                                          })
-                                        }
-                                        title="Add draft on RIGHT line"
-                                        className="hidden rounded bg-[var(--rh-accent)] p-0.5 text-white group-hover:inline-flex"
-                                      >
-                                        <Plus className="h-2.5 w-2.5" />
-                                      </button>
-                                    )}
-                                  </span>
-                                  <pre className="min-w-0 flex-1 whitespace-pre-wrap break-all px-2 py-0.5">
-                                    {row.right
-                                      ? renderSegments(
-                                          row.rightWords,
-                                          row.right.content,
-                                          'var(--rh-add-word)',
-                                        )
-                                      : ''}
-                                  </pre>
-                                </div>
-                              </div>
-                              {renderLineAttachments(
-                                file.path,
-                                leftLineNum,
-                                rightLineNum,
-                              )}
-                            </React.Fragment>
-                          );
-                        })}
-                      </div>
-                    )}
+                                    {/* RIGHT SIDE */}
+                                    <td
+                                      id={
+                                        rightLineNum !== null
+                                          ? `diff-line-${file.path}:RIGHT:${rightLineNum}`
+                                          : undefined
+                                      }
+                                      style={{ backgroundColor: rightBg }}
+                                      className="w-10 min-w-[2.5rem] select-none border-r border-[var(--rh-border)] px-1.5 text-right align-top text-[11px] text-[var(--rh-muted)]"
+                                    >
+                                      {rightLineNum ?? ''}
+                                    </td>
+                                    <td
+                                      style={{ backgroundColor: rightBg }}
+                                      className="w-5 min-w-[1.25rem] text-center align-middle"
+                                    >
+                                      {rightLineNum !== null && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setComposer({
+                                              file: file.path,
+                                              line: rightLineNum,
+                                              side: 'RIGHT',
+                                            })
+                                          }
+                                          title="Add draft on RIGHT line"
+                                          className="hidden rounded bg-[var(--rh-accent)] p-0.5 text-white group-hover:inline-flex"
+                                        >
+                                          <Plus className="h-2.5 w-2.5" />
+                                        </button>
+                                      )}
+                                    </td>
+                                    <td
+                                      style={{ backgroundColor: rightBg }}
+                                      className="w-1/2 whitespace-pre px-2 py-0.5 align-top"
+                                    >
+                                      {row.right
+                                        ? renderSegments(
+                                            row.rightWords,
+                                            row.right.content,
+                                            'var(--rh-add-word)',
+                                          )
+                                        : ''}
+                                    </td>
+                                  </tr>
+                                  {renderAttachmentRow(
+                                    `att-${rIdx}`,
+                                    6,
+                                    file.path,
+                                    leftLineNum,
+                                    rightLineNum,
+                                  )}
+                                </React.Fragment>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
                   </div>
                 ))}
             </section>
           );
         })}
+
+        {unmatchedFileDrafts.length > 0 && (
+          <section className="rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] p-3">
+            <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
+              General / unmatched file drafts
+            </div>
+            {unmatchedFileDrafts.map((d) => (
+              <InlineDraftStrip
+                key={`unmatched-${d.id}`}
+                draft={d}
+                highlighted={d.id === activeDraftId}
+                onUpdate={onUpdateDraft}
+                onDelete={onDeleteDraft}
+              />
+            ))}
+          </section>
+        )}
       </div>
     </div>
   );

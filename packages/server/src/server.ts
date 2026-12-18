@@ -69,6 +69,11 @@ const TriggerReviewSchema = z.object({
   model: z.string().optional(),
 });
 
+const CrossCheckSchema = z.object({
+  harnessIds: z.array(z.string().min(1)).min(2).max(4),
+  model: z.string().optional(),
+});
+
 const FollowUpSchema = z.object({
   question: z.string().min(1),
   model: z.string().optional(),
@@ -513,7 +518,7 @@ export class ReviewHubServer {
       return;
     }
 
-    const prActionMatch = /^\/api\/prs\/([^/]+)\/([^/]+)\/(\d+)\/(star|review|drafts|pending-review|publish-review)$/.exec(
+    const prActionMatch = /^\/api\/prs\/([^/]+)\/([^/]+)\/(\d+)\/(star|review|crosscheck|drafts|pending-review|publish-review)$/.exec(
       pathname,
     );
     if (
@@ -552,6 +557,30 @@ export class ReviewHubServer {
         });
 
         sendJson(res, 202, { started: true, jobId, prId });
+        return;
+      }
+
+      if (action === 'crosscheck') {
+        const body = CrossCheckSchema.parse(await readJsonBody(req));
+        const jobId = crypto.randomUUID();
+        const controller = new AbortController();
+        this.activeJobs.set(jobId, { controller, prId });
+
+        void this.runBackgroundCrossCheck(jobId, {
+          owner,
+          repo,
+          number,
+          harnessIds: body.harnessIds,
+          model: body.model,
+          signal: controller.signal,
+        });
+
+        sendJson(res, 202, {
+          started: true,
+          jobId,
+          prId,
+          harnessIds: body.harnessIds,
+        });
         return;
       }
 
@@ -772,6 +801,44 @@ export class ReviewHubServer {
               job.sessionId = ev.sessionId;
             }
           }
+          this.broadcast(ev);
+        },
+      });
+      return true;
+    } catch (err) {
+      this.broadcast({
+        type: 'job_failed',
+        jobId,
+        prId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    } finally {
+      this.activeJobs.delete(jobId);
+    }
+  }
+
+  private async runBackgroundCrossCheck(
+    jobId: string,
+    opts: {
+      owner: string;
+      repo: string;
+      number: number;
+      harnessIds: string[];
+      model?: string;
+      signal: AbortSignal;
+    },
+  ): Promise<boolean> {
+    const prId = makePrId(opts.owner, opts.repo, opts.number);
+    try {
+      await this.runner.crossCheckPullRequest({
+        owner: opts.owner,
+        repo: opts.repo,
+        number: opts.number,
+        harnessIds: opts.harnessIds,
+        model: opts.model,
+        signal: opts.signal,
+        onEvent: (ev) => {
           this.broadcast(ev);
         },
       });

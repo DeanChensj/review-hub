@@ -21,6 +21,8 @@ import {
   RiskLevel,
   SessionMessage,
   SessionMessageRole,
+  ToolTraceEntry,
+  ToolTraceEntrySchema,
 } from '@review-hub/shared';
 import { getReviewHubHome } from '../config.js';
 
@@ -42,6 +44,7 @@ export interface UpdateSessionPatch {
   summary?: string | null;
   walkthroughMarkdown?: string;
   actionPlan?: ReviewActionPlan | null;
+  toolTrace?: ToolTraceEntry[];
 }
 
 export interface UpsertPrStatePatch {
@@ -111,6 +114,7 @@ interface ReviewSessionRow {
   summary: string | null;
   walkthrough_markdown: string;
   action_plan_json: string | null;
+  tool_trace_json?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -173,6 +177,21 @@ function mapSessionRow(row: ReviewSessionRow): ReviewSession {
     actionPlan = ReviewActionPlanSchema.parse(parsed);
   }
 
+  let toolTrace: ToolTraceEntry[] = [];
+  if (row.tool_trace_json) {
+    try {
+      const parsedTrace: unknown = JSON.parse(row.tool_trace_json);
+      if (Array.isArray(parsedTrace)) {
+        toolTrace = parsedTrace
+          .map((item) => ToolTraceEntrySchema.safeParse(item))
+          .filter((res) => res.success)
+          .map((res) => res.data);
+      }
+    } catch {
+      toolTrace = [];
+    }
+  }
+
   return {
     id: row.id,
     prId: row.pr_id,
@@ -186,6 +205,7 @@ function mapSessionRow(row: ReviewSessionRow): ReviewSession {
     summary: row.summary,
     walkthroughMarkdown: row.walkthrough_markdown,
     actionPlan,
+    toolTrace,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -277,6 +297,7 @@ export class ReviewHubStore {
         summary TEXT,
         walkthrough_markdown TEXT NOT NULL DEFAULT '',
         action_plan_json TEXT,
+        tool_trace_json TEXT NOT NULL DEFAULT '[]',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -333,6 +354,15 @@ export class ReviewHubStore {
         ON precision_events (draft_id, harness_id)
         WHERE draft_id IS NOT NULL;
     `);
+
+    const sessionCols = this.db
+      .prepare('PRAGMA table_info(review_sessions)')
+      .all() as Array<{ name?: string }>;
+    if (!sessionCols.some((c) => c.name === 'tool_trace_json')) {
+      this.db.exec(
+        "ALTER TABLE review_sessions ADD COLUMN tool_trace_json TEXT NOT NULL DEFAULT '[]';",
+      );
+    }
   }
 
   getPrState(prId: string): PrLocalState | null {
@@ -430,8 +460,8 @@ export class ReviewHubStore {
       INSERT INTO review_sessions (
         id, pr_id, head_sha, harness_id, external_session_id,
         mode, status, verdict, risk, summary,
-        walkthrough_markdown, action_plan_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', NULL, ?, ?)
+        walkthrough_markdown, action_plan_json, tool_trace_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', NULL, '[]', ?, ?)
     `);
     stmt.run(
       id,
@@ -467,6 +497,10 @@ export class ReviewHubStore {
     const now = nowIso();
     const nextActionPlan =
       patch.actionPlan !== undefined ? patch.actionPlan : existing.actionPlan;
+    const nextToolTrace =
+      patch.toolTrace !== undefined
+        ? patch.toolTrace
+        : (existing.toolTrace ?? []);
 
     const stmt = this.db.prepare(`
       UPDATE review_sessions SET
@@ -477,6 +511,7 @@ export class ReviewHubStore {
         summary = ?,
         walkthrough_markdown = ?,
         action_plan_json = ?,
+        tool_trace_json = ?,
         updated_at = ?
       WHERE id = ?
     `);
@@ -490,6 +525,7 @@ export class ReviewHubStore {
       patch.summary !== undefined ? patch.summary : existing.summary,
       patch.walkthroughMarkdown ?? existing.walkthroughMarkdown,
       nextActionPlan ? JSON.stringify(nextActionPlan) : null,
+      JSON.stringify(nextToolTrace),
       now,
       id,
     );
@@ -678,6 +714,54 @@ export class ReviewHubStore {
     comments: ActionPlanDraftComment[],
     source: DraftSource = 'ai',
   ): DraftComment[] {
+    return this.reconcileGeneratedDrafts(
+      prId,
+      sessionId,
+      comments.map((c) => ({
+        file: c.file,
+        line: c.line,
+        side: c.side ?? 'RIGHT',
+        severity: c.severity ?? 'nit',
+        message: c.message,
+        source,
+        harnessIds,
+      })),
+    );
+  }
+
+  /**
+   * Reconciles merged cross-check findings (where each finding may be either
+   * `consensus` across multiple harnesses or single-harness `ai`) with existing drafts.
+   */
+  syncCrossCheckDrafts(
+    prId: string,
+    sessionId: string,
+    items: Array<{
+      file: string;
+      line: number;
+      side: CommentSide;
+      severity: CommentSeverity;
+      message: string;
+      source: DraftSource;
+      harnessIds: string[];
+    }>,
+  ): DraftComment[] {
+    return this.reconcileGeneratedDrafts(prId, sessionId, items);
+  }
+
+  private reconcileGeneratedDrafts(
+    prId: string,
+    sessionId: string,
+    items: Array<{
+      file: string;
+      line: number;
+      side: CommentSide;
+      severity: CommentSeverity;
+      message: string;
+      source: DraftSource;
+      harnessIds: string[];
+    }>,
+  ): DraftComment[] {
     const existing = this.listDraftsByPr(prId, { includeInactive: false });
     const existingByLocation = new Map<string, DraftComment[]>();
     for (const draft of existing) {
@@ -693,7 +777,7 @@ export class ReviewHubStore {
     const matchedIds = new Set<string>();
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      for (const item of comments) {
+      for (const item of items) {
         const side = item.side ?? 'RIGHT';
         const severity = item.severity ?? 'nit';
         const key = `${item.file}:${item.line}:${side}`;
@@ -715,8 +799,8 @@ export class ReviewHubStore {
             originalBody: item.message,
             isNit: severity === 'nit',
             enabled: true,
-            source,
-            harnessIds,
+            source: item.source,
+            harnessIds: item.harnessIds,
             status: 'active',
           });
           continue;
@@ -730,9 +814,10 @@ export class ReviewHubStore {
           continue;
         }
 
-        const mergedHarnesses = Array.from(
-          new Set([...match.harnessIds, ...harnessIds]),
-        );
+        const mergedHarnesses =
+          item.source === 'consensus'
+            ? Array.from(new Set(item.harnessIds))
+            : Array.from(new Set([...match.harnessIds, ...item.harnessIds]));
         const stmt = this.db.prepare(`
           UPDATE draft_comments SET
             session_id = ?,
@@ -751,7 +836,7 @@ export class ReviewHubStore {
           item.message,
           item.message,
           severity === 'nit' ? 1 : 0,
-          source,
+          item.source,
           JSON.stringify(mergedHarnesses),
           nowIso(),
           match.id,

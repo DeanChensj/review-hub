@@ -1,9 +1,17 @@
 import type { DraftComment } from '@review-hub/shared';
-import { Check, Pencil, Sparkles, Trash2, X } from 'lucide-react';
-import React, { useState } from 'react';
+import {
+  Check,
+  GitCompareArrows,
+  Pencil,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import React, { useEffect, useState } from 'react';
 
 interface InlineDraftStripProps {
   draft: DraftComment;
+  highlighted?: boolean;
   onUpdate: (
     draftId: string,
     patch: Partial<Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity'>>,
@@ -22,8 +30,20 @@ function severityStyle(severity: DraftComment['severity']): string {
   }
 }
 
+function leftAccentClass(severity: DraftComment['severity']): string {
+  switch (severity) {
+    case 'blocking':
+      return 'border-l-rose-500';
+    case 'style':
+      return 'border-l-sky-500';
+    default:
+      return 'border-l-amber-500';
+  }
+}
+
 export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
   draft,
+  highlighted = false,
   onUpdate,
   onDelete,
 }) => {
@@ -31,7 +51,15 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
   const [text, setText] = useState(draft.body);
   const [saving, setSaving] = useState(false);
 
+  useEffect(() => {
+    if (!editing) {
+      setText(draft.body);
+    }
+  }, [draft.body, editing]);
+
   const hasNitPrefix = /^\s*nit:\s*/i.test(draft.body);
+  const isConsensus =
+    draft.source === 'consensus' || draft.harnessIds.length > 1;
 
   const handleSave = async () => {
     const trimmed = text.trim();
@@ -62,14 +90,17 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
 
   return (
     <div
-      className={`my-1 rounded border px-2.5 py-2 text-xs shadow-xs transition ${
-        draft.enabled
-          ? 'border-[var(--rh-accent)]/40 bg-[var(--rh-surface)]'
-          : 'border-[var(--rh-border)] bg-[var(--rh-surface-2)]/60 opacity-65'
+      id={`diff-draft-${draft.id}`}
+      className={`my-1 rounded border border-l-[3px] px-2.5 py-2 font-sans text-xs shadow-xs transition ${leftAccentClass(draft.severity)} ${
+        highlighted
+          ? 'ring-2 ring-[var(--rh-accent)] bg-[var(--rh-accent)]/5 border-[var(--rh-accent)]/60'
+          : draft.enabled
+            ? 'border-[var(--rh-accent)]/40 bg-[var(--rh-surface)]'
+            : 'border-[var(--rh-border)] bg-[var(--rh-surface-2)]/60 opacity-65'
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <input
             type="checkbox"
             checked={draft.enabled}
@@ -85,6 +116,11 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
           <span className="inline-flex items-center gap-1 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
             {draft.source === 'human' ? (
               'human draft'
+            ) : isConsensus ? (
+              <>
+                <GitCompareArrows className="h-2.5 w-2.5 text-[var(--rh-accent)]" />
+                Consensus · {draft.harnessIds.join('+')}
+              </>
             ) : (
               <>
                 <Sparkles className="h-2.5 w-2.5" />

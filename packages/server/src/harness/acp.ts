@@ -112,21 +112,158 @@ export function isReadOnlyToolCall(toolCall: AcpToolCallInfo | undefined): {
   };
 }
 
-export function summarizeToolInput(rawInput: unknown): string | undefined {
+function normalizePathForTrace(rawPath: string, worktreePath?: string): string {
+  const normalized = rawPath.replace(/\\/g, '/').trim();
+  if (worktreePath) {
+    const wt = worktreePath.replace(/\\/g, '/').replace(/\/+$/, '');
+    if (normalized === wt) return '.';
+    if (normalized.startsWith(`${wt}/`)) {
+      return normalized.slice(wt.length + 1);
+    }
+  }
+  const worktreeMatch = /\/worktrees\/[^/]+\/[^/]+\/(.+)$/.exec(normalized);
+  if (worktreeMatch?.[1]) {
+    return worktreeMatch[1];
+  }
+  return normalized;
+}
+
+function toFiniteLine(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+    return Math.floor(val);
+  }
+  if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
+    const n = Number(val.trim());
+    return n > 0 ? n : null;
+  }
+  return null;
+}
+
+function formatLineSuffix(obj: Record<string, unknown>): string {
+  const start =
+    toFiniteLine(obj.StartLine) ??
+    toFiniteLine(obj.start_line) ??
+    toFiniteLine(obj.startLine) ??
+    toFiniteLine(obj.line) ??
+    toFiniteLine(obj.Line) ??
+    toFiniteLine(obj.offset);
+  const end =
+    toFiniteLine(obj.EndLine) ??
+    toFiniteLine(obj.end_line) ??
+    toFiniteLine(obj.endLine);
+  const limit = toFiniteLine(obj.limit);
+
+  if (start !== null && end !== null && end >= start) {
+    return `:${start}-${end}`;
+  }
+  if (start !== null && limit !== null && obj.offset !== undefined) {
+    return `:${start}-${start + limit - 1}`;
+  }
+  if (start !== null) {
+    return `:${start}`;
+  }
+  return '';
+}
+
+function formatObjectToolInput(
+  obj: Record<string, unknown>,
+  worktreePath?: string,
+): string | undefined {
+  const rawPathVal =
+    obj.Path ??
+    obj.path ??
+    obj.file_path ??
+    obj.filePath ??
+    obj.AbsolutePath ??
+    obj.TargetFile ??
+    obj.file ??
+    obj.filename ??
+    obj.DirectoryPath ??
+    obj.SearchPath ??
+    obj.dir;
+  const relPath =
+    typeof rawPathVal === 'string' && rawPathVal.trim()
+      ? normalizePathForTrace(rawPathVal, worktreePath)
+      : undefined;
+
+  const queryVal = obj.Query ?? obj.query ?? obj.pattern ?? obj.regex ?? obj.glob;
+  const query = typeof queryVal === 'string' && queryVal.trim() ? queryVal.trim() : undefined;
+
+  const cmdVal = obj.command ?? obj.CommandLine ?? obj.cmd;
+  const cmd = typeof cmdVal === 'string' && cmdVal.trim() ? cmdVal.trim() : undefined;
+
+  if (query && relPath) {
+    const out = `"${query}" in ${relPath}`;
+    return out.length > 140 ? `${out.slice(0, 140)}...` : out;
+  }
+  if (query) {
+    const out = `"${query}"`;
+    return out.length > 140 ? `${out.slice(0, 140)}...` : out;
+  }
+  if (relPath) {
+    const out = `${relPath}${formatLineSuffix(obj)}`;
+    return out.length > 140 ? `${out.slice(0, 140)}...` : out;
+  }
+  if (cmd) {
+    const out = worktreePath ? normalizePathForTrace(cmd, worktreePath) : cmd;
+    return out.length > 140 ? `${out.slice(0, 140)}...` : out;
+  }
+
+  const pairs: string[] = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined || v === null || v === '') continue;
+    const text =
+      typeof v === 'string'
+        ? normalizePathForTrace(v, worktreePath)
+        : typeof v === 'number' || typeof v === 'boolean'
+          ? String(v)
+          : Array.isArray(v)
+            ? v.slice(0, 3).map(String).join(',')
+            : '';
+    if (text) {
+      pairs.push(`${k}=${text}`);
+    }
+  }
+  if (pairs.length === 0) {
+    return undefined;
+  }
+  const summary = pairs.join(' · ');
+  return summary.length > 140 ? `${summary.slice(0, 140)}...` : summary;
+}
+
+export function summarizeToolInput(
+  rawInput: unknown,
+  worktreePath?: string,
+): string | undefined {
   if (rawInput === undefined || rawInput === null) {
     return undefined;
   }
   if (typeof rawInput === 'string') {
-    return rawInput.length > 140 ? `${rawInput.slice(0, 140)}...` : rawInput;
-  }
-  if (typeof rawInput === 'object') {
-    const serialized = JSON.stringify(rawInput);
-    if (!serialized || serialized === '{}') {
+    const trimmed = rawInput.trim();
+    if (!trimmed) {
       return undefined;
     }
-    return serialized.length > 140
-      ? `${serialized.slice(0, 140)}...`
-      : serialized;
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return formatObjectToolInput(
+            parsed as Record<string, unknown>,
+            worktreePath,
+          );
+        }
+      } catch {
+        // Fall through to plain string normalization
+      }
+    }
+    const clean = normalizePathForTrace(trimmed, worktreePath);
+    return clean.length > 140 ? `${clean.slice(0, 140)}...` : clean;
+  }
+  if (typeof rawInput === 'object' && !Array.isArray(rawInput)) {
+    return formatObjectToolInput(
+      rawInput as Record<string, unknown>,
+      worktreePath,
+    );
   }
   return String(rawInput);
 }
@@ -505,11 +642,12 @@ export class AcpHarnessDriver implements HarnessDriver {
           } else if (kind === 'tool_call' || kind === 'tool_call_update') {
             const callId =
               typeof update.toolCallId === 'string' ? update.toolCallId : '';
-            const toolName =
+            const rawToolName =
               (typeof update.title === 'string' && update.title.trim()) ||
               (typeof update.name === 'string' && update.name.trim()) ||
               (typeof update.kind === 'string' && update.kind.trim()) ||
               'tool';
+            const toolName = normalizePathForTrace(rawToolName, params.cwd);
             if (kind === 'tool_call' || (callId && !seenToolCalls.has(callId))) {
               if (callId) {
                 seenToolCalls.add(callId);
@@ -517,7 +655,7 @@ export class AcpHarnessDriver implements HarnessDriver {
               queue.push({
                 type: 'tool_call',
                 toolName,
-                inputSummary: summarizeToolInput(update.rawInput),
+                inputSummary: summarizeToolInput(update.rawInput, params.cwd),
               });
             }
           }
