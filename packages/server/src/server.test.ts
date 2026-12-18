@@ -635,7 +635,7 @@ describe('ReviewHubServer', () => {
     });
     expect(addDupUrl.status).toBe(200);
     expect(await addDupUrl.json()).toEqual({
-      added: 'OSS/upstream',
+      added: 'oss/upstream',
       watchedRepos: ['oss/upstream'],
     });
 

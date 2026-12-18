@@ -45,7 +45,7 @@ const PR_REF_PATTERN =
   /^(?:https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+(?:[/?#].*)?|[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+#\d+)$/i;
 
 const REPO_REF_PATTERN =
-  /^(?:https?:\/\/[^/]+\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?(?:\.git)?(?:\/pulls)?\/?|[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:\.git)?)$/i;
+  /^(?:https?:\/\/[^/]+\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?(?:\.git)?(?:\/pulls)?\/?(?:\?[^#]*)?|[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:\.git)?)$/i;
 
 const SCOPE_OPTIONS: Array<{ value: InboxScope; label: string }> = [
   { value: 'all', label: 'Scope: All' },
@@ -191,7 +191,14 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   const searchRefKind = classifyRef(search);
   const searchAlreadyWatched = useMemo(() => {
     if (searchRefKind !== 'repo') return false;
-    const normalized = search.trim().replace(/^https?:\/\/[^/]+\//i, '').replace(/\/pulls\/?$/i, '').replace(/\.git$/i, '').replace(/\/+$/, '').toLowerCase();
+    const normalized = search
+      .trim()
+      .replace(/[?#].*$/, '')
+      .replace(/^https?:\/\/[^/]+\//i, '')
+      .replace(/\/pulls\/?$/i, '')
+      .replace(/\.git$/i, '')
+      .replace(/\/+$/, '')
+      .toLowerCase();
     return watchedRepos.some((r) => r.toLowerCase() === normalized);
   }, [search, searchRefKind, watchedRepos]);
 

@@ -509,18 +509,22 @@ export class ReviewHubServer {
       if (!parsed) {
         throw new HttpError(400, `Invalid repository reference: ${body.ref}`);
       }
-      const alreadyExists = this.config.watchedRepos.some(
+      const existing = this.config.watchedRepos.find(
         (r) => r.toLowerCase() === parsed.slug.toLowerCase(),
       );
-      if (!alreadyExists) {
+      if (!existing) {
         if (this.config.watchedRepos.length >= 50) {
           throw new HttpError(400, 'Maximum of 50 watched repositories reached');
         }
-        this.config.watchedRepos.push(parsed.slug);
-        await saveConfig(this.config, this.configHomeDir);
+        const nextWatched = [...this.config.watchedRepos, parsed.slug];
+        await saveConfig(
+          { ...this.config, watchedRepos: nextWatched },
+          this.configHomeDir,
+        );
+        this.config.watchedRepos = nextWatched;
       }
       sendJson(res, 200, {
-        added: parsed.slug,
+        added: existing ?? parsed.slug,
         watchedRepos: this.config.watchedRepos,
       });
       return;
@@ -546,10 +550,14 @@ export class ReviewHubServer {
         );
       }
       const targetLower = `${owner}/${repo}`.toLowerCase();
-      this.config.watchedRepos = this.config.watchedRepos.filter(
+      const nextWatched = this.config.watchedRepos.filter(
         (r) => r.toLowerCase() !== targetLower,
       );
-      await saveConfig(this.config, this.configHomeDir);
+      await saveConfig(
+        { ...this.config, watchedRepos: nextWatched },
+        this.configHomeDir,
+      );
+      this.config.watchedRepos = nextWatched;
       sendJson(res, 200, {
         removed: `${owner}/${repo}`,
         watchedRepos: this.config.watchedRepos,

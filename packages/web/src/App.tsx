@@ -140,6 +140,7 @@ export function App() {
   runningJobIdRef.current = runningJobId;
   const crossCheckRunningRef = useRef(crossCheckRunning);
   crossCheckRunningRef.current = crossCheckRunning;
+  const inboxRequestIdRef = useRef(0);
   const bundleRequestIdRef = useRef(0);
 
   const [publishMode, setPublishMode] = useState<'pending' | 'publish' | null>(
@@ -183,10 +184,12 @@ export function App() {
 
   const loadInbox = useCallback(
     async (scopeOverride?: InboxScope) => {
+      const reqId = ++inboxRequestIdRef.current;
       const effectiveScope = scopeOverride ?? inboxScope;
       setInboxLoading(true);
       try {
         const res = await fetchInbox(30, effectiveScope);
+        if (inboxRequestIdRef.current !== reqId) return;
         setInbox(res.prs);
         if (Array.isArray(res.watchedRepos)) {
           setWatchedRepos(res.watchedRepos);
@@ -201,9 +204,13 @@ export function App() {
           });
         }
       } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err));
+        if (inboxRequestIdRef.current === reqId) {
+          showToast(err instanceof Error ? err.message : String(err));
+        }
       } finally {
-        setInboxLoading(false);
+        if (inboxRequestIdRef.current === reqId) {
+          setInboxLoading(false);
+        }
       }
     },
     [inboxScope, showToast],
@@ -552,7 +559,11 @@ export function App() {
     const res = await addWatchedRepo(ref);
     setWatchedRepos(res.watchedRepos);
     showToast(`Watching ${res.added}`);
-    await loadInbox();
+    if (inboxScope !== 'all') {
+      setInboxScope('all');
+    } else {
+      await loadInbox('all');
+    }
   };
 
   const handleRemoveWatchedRepo = async (slug: string) => {
