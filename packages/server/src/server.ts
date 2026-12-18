@@ -444,14 +444,12 @@ export class ReviewHubServer {
         this.forge.checkAuth(),
         this.harnesses.detectAll(),
       ]);
-      const precisionStats = this.store.getHarnessPrecisionStats();
       sendJson(res, 200, {
         ok: true,
         version: SERVER_VERSION,
         auth,
         harnesses,
         config: this.config,
-        precisionStats,
       });
       return;
     }

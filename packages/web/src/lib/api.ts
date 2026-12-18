@@ -34,7 +34,6 @@ export interface HealthResponse {
   auth: { authenticated: boolean; username?: string; host: string; reason?: string };
   harnesses: HarnessInfo[];
   config: ReviewHubConfig;
-  precisionStats: HarnessPrecisionStats[];
 }
 
 export interface PullRequestBundleResponse {

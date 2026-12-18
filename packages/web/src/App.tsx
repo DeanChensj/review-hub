@@ -7,7 +7,6 @@ import type {
   InboxScope,
 } from '@review-hub/shared';
 import {
-  BarChart3,
   ExternalLink,
   Maximize2,
   Minimize2,
@@ -33,7 +32,6 @@ import {
   deleteDraft,
   fetchHealth,
   fetchInbox,
-  fetchPrecisionStats,
   fetchPullRequestBundle,
   HealthResponse,
   InboxPullRequest,
@@ -530,14 +528,6 @@ export function App() {
     }
   }, [selectedRef, selectedHarnessId, modelInput, showToast]);
 
-  const refreshPrecisionStats = useCallback(() => {
-    void fetchPrecisionStats()
-      .then(({ stats }) => {
-        setHealth((prev) => (prev ? { ...prev, precisionStats: stats } : prev));
-      })
-      .catch(() => undefined);
-  }, []);
-
   const handleOpenPrRef = async (ref: string) => {
     const resolved = await resolvePrRef(ref);
     setSelectedRef({
@@ -640,7 +630,6 @@ export function App() {
         ? { ...prev, drafts: prev.drafts.filter((d) => d.id !== draftId) }
         : prev,
     );
-    refreshPrecisionStats();
   };
 
   const handleJumpToDraftFromReport = (draft: DraftComment) => {
@@ -737,15 +726,6 @@ export function App() {
             ) : (
               <Maximize2 className="h-4 w-4" />
             )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowPrecisionStats(true)}
-            title="Local Harness Precision Stats"
-            className="rounded p-1.5 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)] hover:text-[var(--rh-text)]"
-          >
-            <BarChart3 className="h-4 w-4" />
           </button>
 
           <SettingsMenu
@@ -998,7 +978,6 @@ export function App() {
             showToast(
               `Published GitHub review (${result.state}, ${result.publishedCommentCount} comment(s))`,
             );
-            refreshPrecisionStats();
             if (input.resolveThreadIds.length > 0) {
               void loadBundle(bundle.pr.owner, bundle.pr.repo, bundle.pr.number);
             }
