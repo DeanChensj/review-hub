@@ -36,6 +36,7 @@ const VerifyFixesSchema = z.object({
 const CrossCheckSchema = z.object({
   harnessIds: z.array(z.string().min(1)).min(2).max(4),
   model: z.string().optional(),
+  models: z.record(z.string(), z.string().trim().min(1)).optional(),
 });
 
 const ChatPrSchema = z.object({
@@ -191,6 +192,7 @@ export async function handlePrRoutes(
         number,
         harnessIds: body.harnessIds,
         model: body.model,
+        models: body.models,
         signal: controller.signal,
         onEvent,
       });

@@ -1,4 +1,8 @@
-import type { HarnessInfo, ReviewVerdict } from '@review-hub/shared';
+import type {
+  HarnessInfo,
+  HarnessModelOption,
+  ReviewVerdict,
+} from '@review-hub/shared';
 import {
   CheckCircle2,
   ChevronDown,
@@ -11,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ModelSelector } from './ModelSelector.js';
 
 export type StageTab = 'report' | 'files';
 
@@ -23,8 +28,13 @@ interface HarnessToolbarProps {
   harnesses: HarnessInfo[];
   selectedHarnessId: string;
   onSelectHarnessId: (id: string) => void;
-  modelInput: string;
-  onChangeModelInput: (val: string) => void;
+  selectedModel: string;
+  onSelectModel: (modelId: string) => void;
+  models: HarnessModelOption[];
+  modelsLoading: boolean;
+  modelsError?: string | null;
+  onEnsureModels: (harnessId: string) => void;
+  onRefreshModels: () => void;
   isRunning: boolean;
   isChatRunning?: boolean;
   crossCheckRunning: boolean;
@@ -59,8 +69,13 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   harnesses,
   selectedHarnessId,
   onSelectHarnessId,
-  modelInput,
-  onChangeModelInput,
+  selectedModel,
+  onSelectModel,
+  models,
+  modelsLoading,
+  modelsError = null,
+  onEnsureModels,
+  onRefreshModels,
   isRunning,
   isChatRunning = false,
   crossCheckRunning,
@@ -80,11 +95,14 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
     () => harnesses.filter((h) => h.available),
     [harnesses],
   );
+  const selectedHarnessAvailable = harnesses.some(
+    (h) => h.id === selectedHarnessId && h.available,
+  );
 
   useEffect(() => {
     if (!menuOpen) return;
     const defaults = new Set<string>();
-    if (harnesses.some((h) => h.id === selectedHarnessId && h.available)) {
+    if (selectedHarnessAvailable) {
       defaults.add(selectedHarnessId);
     }
     for (const h of availableHarnesses) {
@@ -92,7 +110,12 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
       defaults.add(h.id);
     }
     setPickedHarnesses(Array.from(defaults));
-  }, [menuOpen, selectedHarnessId, harnesses, availableHarnesses]);
+  }, [menuOpen, selectedHarnessId, selectedHarnessAvailable, availableHarnesses]);
+
+  useEffect(() => {
+    if (!menuOpen || !selectedHarnessAvailable) return;
+    onEnsureModels(selectedHarnessId);
+  }, [menuOpen, selectedHarnessId, selectedHarnessAvailable, onEnsureModels]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -106,6 +129,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         setMenuOpen(false);
       }
     };
@@ -125,6 +149,13 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
 
   const progressEntries = Object.entries(crossCheckProgress);
   const busy = isRunning || isChatRunning || crossCheckRunning;
+  const selectedModelLabel = useMemo(() => {
+    if (!selectedModel) return '';
+    return models.find((m) => m.id === selectedModel)?.label ?? selectedModel;
+  }, [models, selectedModel]);
+  const runReviewTitle = selectedModelLabel
+    ? `Run review with ${selectedHarnessId} · ${selectedModelLabel}`
+    : `Run review with ${selectedHarnessId}`;
 
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3">
@@ -224,6 +255,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
           <div className="relative inline-flex" ref={popoverRef}>
             <button
               type="button"
+              title={runReviewTitle}
               onClick={() => void onRunReview()}
               className="inline-flex items-center gap-1.5 rounded-l-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
             >
@@ -236,9 +268,15 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
               title="Configure engine, model, or multi-agent Compare"
               aria-label="Configure engine, model, or Compare"
               aria-expanded={menuOpen}
-              className="inline-flex items-center rounded-r-md border-l border-[var(--rh-btn-primary-divider)] bg-[var(--rh-btn-primary-bg)] px-1.5 py-1 text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
+              className="relative inline-flex items-center rounded-r-md border-l border-[var(--rh-btn-primary-divider)] bg-[var(--rh-btn-primary-bg)] px-1.5 py-1 text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
             >
               <ChevronDown className="h-3.5 w-3.5" />
+              {selectedModel !== '' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-white/90"
+                />
+              )}
             </button>
 
             {menuOpen && (
@@ -288,18 +326,15 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                     </div>
                   </div>
 
-                  <div>
-                    <label className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
-                      Model Override (optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={modelInput}
-                      onChange={(e) => onChangeModelInput(e.target.value)}
-                      placeholder="Default model"
-                      className="w-full rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)]"
-                    />
-                  </div>
+                  <ModelSelector
+                    harnessId={selectedHarnessId}
+                    value={selectedModel}
+                    onChange={onSelectModel}
+                    models={models}
+                    loading={modelsLoading}
+                    error={modelsError}
+                    onRefresh={onRefreshModels}
+                  />
                 </div>
 
                 <div className="my-3 border-t border-[var(--rh-border)]" />

@@ -24,6 +24,8 @@ describe('ReviewHubServer', () => {
   let pendingSavedCount = 0;
   let publishedCalls = 0;
   let inboxCallOpts: ListReviewRequestsOptions[] = [];
+  let modelFetchCalls = 0;
+  let recordedModelsByHarness: Record<string, string | undefined> = {};
 
   beforeEach(async () => {
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'review-hub-srv-'));
@@ -50,6 +52,8 @@ describe('ReviewHubServer', () => {
     pendingSavedCount = 0;
     publishedCalls = 0;
     inboxCallOpts = [];
+    modelFetchCalls = 0;
+    recordedModelsByHarness = {};
 
     const mockForge: ForgeProvider = {
       name: 'github',
@@ -186,7 +190,15 @@ describe('ReviewHubServer', () => {
       async detect() {
         return { available: true, version: '1.5.17' };
       },
-      async *startSession(): AsyncIterable<HarnessEvent> {
+      async listModels() {
+        modelFetchCalls += 1;
+        return [
+          { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+          { id: 'gemini-4-neon-low', label: 'Gemini Neon (Low)' },
+        ];
+      },
+      async *startSession(opts): AsyncIterable<HarnessEvent> {
+        recordedModelsByHarness.agy = opts.model;
         yield { type: 'session_id', sessionId: 'ext-srv-1' };
         yield {
           type: 'text_delta',
@@ -221,7 +233,11 @@ describe('ReviewHubServer', () => {
       async detect() {
         return { available: true, version: '0.1.0' };
       },
-      async *startSession(): AsyncIterable<HarnessEvent> {
+      async listModels() {
+        return [{ id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra' }];
+      },
+      async *startSession(opts): AsyncIterable<HarnessEvent> {
+        recordedModelsByHarness.codex = opts.model;
         yield { type: 'session_id', sessionId: 'ext-codex-1' };
         yield {
           type: 'text_delta',
@@ -740,6 +756,92 @@ describe('ReviewHubServer', () => {
     expect(chatMessages[0]).toMatchObject({
       role: 'user',
       content: 'Where is a exported?',
+    });
+  });
+
+  it('serves GET /api/harnesses/:id/models with auth, 404, caching, and ?refresh=1', async () => {
+    const unauth = await fetch(`${baseUrl}/api/harnesses/agy/models`);
+    expect(unauth.status).toBe(401);
+
+    const authHeaders = { Authorization: `Bearer ${token}` };
+
+    const badId = await fetch(`${baseUrl}/api/harnesses/..%2Fevil/models`, {
+      headers: authHeaders,
+    });
+    expect(badId.status).toBe(400);
+
+    const missing = await fetch(`${baseUrl}/api/harnesses/unknown/models`, {
+      headers: authHeaders,
+    });
+    expect(missing.status).toBe(404);
+
+    const res1 = await fetch(`${baseUrl}/api/harnesses/agy/models`, {
+      headers: authHeaders,
+    });
+    expect(res1.status).toBe(200);
+    expect(await res1.json()).toEqual({
+      harnessId: 'agy',
+      models: [
+        { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+        { id: 'gemini-4-neon-low', label: 'Gemini Neon (Low)' },
+      ],
+    });
+    expect(modelFetchCalls).toBe(1);
+
+    // Cached call
+    const res2 = await fetch(`${baseUrl}/api/harnesses/agy/models`, {
+      headers: authHeaders,
+    });
+    expect(res2.status).toBe(200);
+    expect(modelFetchCalls).toBe(1);
+
+    // Bypass cache with ?refresh=1
+    const res3 = await fetch(`${baseUrl}/api/harnesses/agy/models?refresh=1`, {
+      headers: authHeaders,
+    });
+    expect(res3.status).toBe(200);
+    expect(modelFetchCalls).toBe(2);
+  });
+
+  it('routes per-harness models map on POST /api/prs/:o/:r/:n/crosscheck', async () => {
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    const sseController = new AbortController();
+    const sseRes = await fetch(`${baseUrl}/api/events`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: sseController.signal,
+    });
+    expect(sseRes.status).toBe(200);
+
+    const res = await fetch(`${baseUrl}/api/prs/acme/app/7/crosscheck`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        harnessIds: ['agy', 'codex'],
+        models: {
+          agy: 'gemini-4-neon-high',
+          codex: 'gpt-6.3-astra',
+        },
+      }),
+    });
+    expect(res.status).toBe(202);
+
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let sseBuf = '';
+    while (!sseBuf.includes('"crosscheck_completed"')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      sseBuf += decoder.decode(value, { stream: true });
+    }
+    sseController.abort();
+
+    expect(recordedModelsByHarness).toEqual({
+      agy: 'gemini-4-neon-high',
+      codex: 'gpt-6.3-astra',
     });
   });
 });

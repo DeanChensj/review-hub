@@ -2,8 +2,12 @@ import {
   execFile as nodeExecFile,
   spawn as nodeSpawn,
 } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import readline from 'node:readline';
 import { promisify } from 'node:util';
+import { HarnessModelOption } from '@review-hub/shared';
 import { ExecFileFn } from '../forge/github.js';
 import { AsyncEventQueue, SpawnFn, summarizeToolInput } from './acp.js';
 import {
@@ -17,6 +21,7 @@ import {
   HarnessEvent,
   HarnessFollowUpOptions,
   HarnessStartSessionOptions,
+  mergeModelOptions,
 } from './driver.js';
 
 const execFileAsync = promisify(nodeExecFile);
@@ -25,9 +30,57 @@ const CODEX_LOGGED_OUT_REGEX =
   /not logged in|logged out|no active session|login required/i;
 const CODEX_LOGGED_IN_REGEX = /logged in/i;
 
+export function parseCodexModelsCache(raw: string): HarnessModelOption[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    return [];
+  }
+  const rawModels = (parsed as { models?: unknown }).models;
+  if (!Array.isArray(rawModels)) {
+    return [];
+  }
+
+  const candidates: Array<{ priority: number; option: HarnessModelOption }> = [];
+  for (const entry of rawModels) {
+    if (!entry || typeof entry !== 'object') continue;
+    const m = entry as Record<string, unknown>;
+    const slug = typeof m.slug === 'string' ? m.slug.trim() : '';
+    if (!slug) continue;
+    if (m.visibility === 'hide') continue;
+    if (m.supported_in_api === false) continue;
+
+    const displayName =
+      typeof m.display_name === 'string' ? m.display_name.trim() : '';
+    const description =
+      typeof m.description === 'string' ? m.description.trim() : '';
+    const priority =
+      typeof m.priority === 'number' && Number.isFinite(m.priority)
+        ? m.priority
+        : Number.MAX_SAFE_INTEGER;
+
+    candidates.push({
+      priority,
+      option: {
+        id: slug,
+        label: displayName || slug,
+        ...(description ? { description } : {}),
+      },
+    });
+  }
+
+  candidates.sort((a, b) => a.priority - b.priority);
+  return mergeModelOptions(candidates.map((c) => c.option));
+}
+
 export interface CodexHarnessDriverOptions {
   command?: string;
   fallbackCommands?: string[];
+  codexHome?: string;
   env?: NodeJS.ProcessEnv;
   spawnFn?: SpawnFn;
   execFileFn?: ExecFileFn;
@@ -40,6 +93,7 @@ export class CodexHarnessDriver implements HarnessDriver {
   private readonly command: string;
   private resolvedCommand: string;
   private readonly fallbackCommands: string[];
+  private readonly codexHome?: string;
   private readonly env?: NodeJS.ProcessEnv;
   private readonly spawnFn: SpawnFn;
   private readonly execFileFn: ExecFileFn;
@@ -50,6 +104,7 @@ export class CodexHarnessDriver implements HarnessDriver {
     this.fallbackCommands =
       opts.fallbackCommands ??
       (!opts.command ? defaultFallbackCommands('codex') : []);
+    this.codexHome = opts.codexHome;
     this.env = opts.env;
     this.spawnFn =
       opts.spawnFn ??
@@ -147,6 +202,22 @@ export class CodexHarnessDriver implements HarnessDriver {
         available: true,
         version: probe.version,
       };
+    }
+  }
+
+  async listModels(): Promise<HarnessModelOption[]> {
+    const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...(this.env ?? {}) };
+    const codexHome =
+      this.codexHome?.trim() ||
+      mergedEnv.CODEX_HOME?.trim() ||
+      path.join(os.homedir(), '.codex');
+    const cachePath = path.join(codexHome, 'models_cache.json');
+    try {
+      const raw = await fs.readFile(cachePath, 'utf8');
+      return parseCodexModelsCache(raw);
+    } catch {
+      // Best-effort internal cache read; degrade cleanly to Default + Custom
+      return [];
     }
   }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   HarnessInfoSchema,
+  HarnessModelOptionSchema,
   InboxScopeSchema,
   makePrId,
   parsePrId,
@@ -90,5 +91,13 @@ describe('shared schemas & PR ID helpers', () => {
     expect(() =>
       ReviewHubConfigSchema.parse({ harnessCommands: { codex: '   ' } }),
     ).toThrow();
+
+    const modelOption = HarnessModelOptionSchema.parse({
+      id: 'gemini-4-neon-high',
+      label: 'Gemini Neon (High)',
+      description: 'High reasoning depth',
+    });
+    expect(modelOption.id).toBe('gemini-4-neon-high');
+    expect(() => HarnessModelOptionSchema.parse({ id: '', label: 'X' })).toThrow();
   });
 });

@@ -202,8 +202,13 @@ export function App() {
               harnesses={hub.harnesses}
               selectedHarnessId={hub.selectedHarnessId}
               onSelectHarnessId={hub.setSelectedHarnessId}
-              modelInput={hub.modelInput}
-              onChangeModelInput={hub.setModelInput}
+              selectedModel={hub.selectedModel}
+              onSelectModel={hub.handleSelectModel}
+              models={hub.selectedHarnessModels}
+              modelsLoading={hub.selectedHarnessModelsLoading}
+              modelsError={hub.selectedHarnessModelsError}
+              onEnsureModels={hub.ensureHarnessModelsLoaded}
+              onRefreshModels={hub.refreshSelectedModels}
               isRunning={hub.isReviewRunning}
               isChatRunning={hub.isChatRunning}
               crossCheckRunning={hub.crossCheckRunning}

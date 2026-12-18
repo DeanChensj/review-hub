@@ -64,6 +64,7 @@ export interface CrossCheckPullRequestOptions {
   number: number;
   harnessIds: string[];
   model?: string;
+  models?: Record<string, string>;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
 }
@@ -599,7 +600,7 @@ export class ReviewRunner {
             repo: opts.repo,
             number: opts.number,
             harnessId,
-            model: opts.model,
+            model: opts.models?.[harnessId] ?? opts.model,
             signal: opts.signal,
             mode: 'crosscheck',
             skipDraftSync: true,

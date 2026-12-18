@@ -4,9 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createDemoDataset,
+  DEMO_MODELS_BY_HARNESS,
   DemoDataset,
   generateDemoChatReply,
   HarnessInfo,
+  HarnessModelOption,
   makePrId,
   parsePrId,
   PullRequestDetail,
@@ -255,6 +257,10 @@ class DemoHarnessDriver implements HarnessDriver {
       version: this.info.version,
       reason: this.info.reason,
     };
+  }
+
+  async listModels(): Promise<HarnessModelOption[]> {
+    return (DEMO_MODELS_BY_HARNESS[this.id] ?? []).map((m) => ({ ...m }));
   }
 
   private isChatPrompt(prompt: string): boolean {

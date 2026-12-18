@@ -1,6 +1,7 @@
 import type {
   DraftComment,
   HarnessInfo,
+  HarnessModelOption,
   HarnessPrecisionStats,
   InboxScope,
   PrLocalState,
@@ -119,6 +120,17 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
 export function fetchHealth(): Promise<HealthResponse> {
   if (isStaticDemoMode()) return demoApi.demoFetchHealth();
   return apiRequest<HealthResponse>('/api/health');
+}
+
+export function fetchHarnessModels(
+  harnessId: string,
+  opts: { refresh?: boolean } = {},
+): Promise<{ harnessId: string; models: HarnessModelOption[] }> {
+  if (isStaticDemoMode()) return demoApi.demoFetchHarnessModels(harnessId);
+  const qs = opts.refresh ? '?refresh=1' : '';
+  return apiRequest(
+    `/api/harnesses/${encodeURIComponent(harnessId)}/models${qs}`,
+  );
 }
 
 export function fetchInbox(
@@ -258,7 +270,11 @@ export function triggerCrossCheck(
   owner: string,
   repo: string,
   number: number,
-  input: { harnessIds: string[]; model?: string },
+  input: {
+    harnessIds: string[];
+    model?: string;
+    models?: Record<string, string>;
+  },
 ): Promise<{ started: boolean; jobId: string; prId: string; harnessIds: string[] }> {
   if (isStaticDemoMode()) return demoApi.demoTriggerCrossCheck(owner, repo, number, input);
   return apiRequest(

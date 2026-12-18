@@ -2,6 +2,7 @@ import type {
   CrossCheckResult,
   DraftComment,
   HarnessInfo,
+  HarnessModelOption,
   HarnessPrecisionStats,
   PrLocalState,
   PullRequestDetail,
@@ -32,6 +33,23 @@ export interface DemoDataset {
   precisionStats: HarnessPrecisionStats[];
   prs: DemoPrFixture[];
 }
+
+export const DEMO_MODELS_BY_HARNESS: Record<string, HarnessModelOption[]> = {
+  agy: [
+    { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+    { id: 'gemini-4-neon-medium', label: 'Gemini Neon (Medium)' },
+    { id: 'gemini-4-carbon-high', label: 'Gemini Carbon (High)' },
+  ],
+  claude: [
+    { id: 'sonnet', label: 'Claude Sonnet (latest)' },
+    { id: 'opus', label: 'Claude Opus (latest)' },
+    { id: 'haiku', label: 'Claude Haiku (latest)' },
+  ],
+  codex: [
+    { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra' },
+    { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol' },
+  ],
+};
 
 const DEMO_NOW = '2026-12-18T19:42:00.000Z';
 const DEMO_EARLIER = '2026-12-18T18:10:00.000Z';

@@ -28,7 +28,7 @@ const execFileAsync = promisify(nodeExecFile);
 export type ExecFileFn = (
   file: string,
   args: string[],
-  options?: { env?: NodeJS.ProcessEnv; maxBuffer?: number },
+  options?: { env?: NodeJS.ProcessEnv; maxBuffer?: number; timeout?: number },
 ) => Promise<{ stdout: string; stderr: string }>;
 
 export interface GitHubForgeProviderOptions {

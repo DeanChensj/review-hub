@@ -1,9 +1,11 @@
 import {
   createDemoDataset,
+  DEMO_MODELS_BY_HARNESS,
   DemoDataset,
   DemoPrFixture,
   DraftComment,
   generateDemoChatReply,
+  HarnessModelOption,
   HarnessPrecisionStats,
   InboxScope,
   makePrId,
@@ -103,6 +105,15 @@ function buildBundle(fixture: DemoPrFixture): PullRequestBundleResponse {
     },
     suggestedResolveThreadIds: fixture.suggestedResolveThreadIds ?? [],
   };
+}
+
+export async function demoFetchHarnessModels(
+  harnessId: string,
+): Promise<{ harnessId: string; models: HarnessModelOption[] }> {
+  const models = (DEMO_MODELS_BY_HARNESS[harnessId] ?? []).map((m) => ({
+    ...m,
+  }));
+  return { harnessId, models };
 }
 
 export async function demoFetchHealth(): Promise<HealthResponse> {

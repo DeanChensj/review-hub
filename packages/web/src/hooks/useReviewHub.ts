@@ -4,6 +4,7 @@ import type {
   CrossCheckResult,
   DraftComment,
   HarnessInfo,
+  HarnessModelOption,
   InboxScope,
 } from '@review-hub/shared';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -17,6 +18,7 @@ import {
   cancelSession,
   createHumanDraft,
   deleteDraft,
+  fetchHarnessModels,
   fetchHealth,
   fetchInbox,
   fetchPullRequestBundle,
@@ -124,7 +126,43 @@ export function useReviewHub() {
   const [diffJumpTarget, setDiffJumpTarget] = useState<DiffJumpTarget | null>(null);
 
   const [selectedHarnessId, setSelectedHarnessId] = useState('agy');
-  const [modelInput, setModelInput] = useState('');
+  const [selectedModelByHarness, setSelectedModelByHarness] = useState<
+    Record<string, string>
+  >(() => {
+    try {
+      const raw = localStorage.getItem('rh-harness-models');
+      if (!raw) return {};
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return {};
+      }
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'string' && v.trim()) {
+          out[k] = v.trim();
+        }
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  });
+  const [modelsByHarness, setModelsByHarness] = useState<
+    Record<string, HarnessModelOption[]>
+  >({});
+  const [modelsLoadingByHarness, setModelsLoadingByHarness] = useState<
+    Record<string, boolean>
+  >({});
+  const [modelsErrorByHarness, setModelsErrorByHarness] = useState<
+    Record<string, string | null>
+  >({});
+  const modelRequestSeqRef = useRef<Record<string, number>>({});
+  const modelsByHarnessRef = useRef(modelsByHarness);
+  modelsByHarnessRef.current = modelsByHarness;
+  const modelsLoadingByHarnessRef = useRef(modelsLoadingByHarness);
+  modelsLoadingByHarnessRef.current = modelsLoadingByHarness;
+  const healthRef = useRef(health);
+  healthRef.current = health;
   const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
   const [runningJobId, setRunningJobId] = useState<string | null>(null);
   const [isReviewRunning, setIsReviewRunning] = useState(false);
@@ -275,6 +313,79 @@ export function useReviewHub() {
   useEffect(() => {
     localStorage.setItem('rh-inbox-scope', inboxScope);
   }, [inboxScope]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'rh-harness-models',
+        JSON.stringify(selectedModelByHarness),
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [selectedModelByHarness]);
+
+  const loadHarnessModels = useCallback(
+    async (harnessId: string, opts: { refresh?: boolean } = {}) => {
+      if (!harnessId) return;
+      const nextSeq = (modelRequestSeqRef.current[harnessId] ?? 0) + 1;
+      modelRequestSeqRef.current[harnessId] = nextSeq;
+      setModelsLoadingByHarness((prev) => ({ ...prev, [harnessId]: true }));
+      setModelsErrorByHarness((prev) => ({ ...prev, [harnessId]: null }));
+      try {
+        const res = await fetchHarnessModels(harnessId, opts);
+        if (modelRequestSeqRef.current[harnessId] !== nextSeq) return;
+        setModelsByHarness((prev) => ({ ...prev, [harnessId]: res.models }));
+      } catch (err) {
+        if (modelRequestSeqRef.current[harnessId] !== nextSeq) return;
+        setModelsErrorByHarness((prev) => ({
+          ...prev,
+          [harnessId]: err instanceof Error ? err.message : String(err),
+        }));
+      } finally {
+        if (modelRequestSeqRef.current[harnessId] === nextSeq) {
+          setModelsLoadingByHarness((prev) => ({ ...prev, [harnessId]: false }));
+        }
+      }
+    },
+    [],
+  );
+
+  const selectedModel = selectedModelByHarness[selectedHarnessId] ?? '';
+  const handleSelectModel = useCallback(
+    (modelId: string) => {
+      setSelectedModelByHarness((prev) => {
+        const trimmed = modelId.trim();
+        if (!trimmed) {
+          if (!(selectedHarnessId in prev)) return prev;
+          const next = { ...prev };
+          delete next[selectedHarnessId];
+          return next;
+        }
+        return { ...prev, [selectedHarnessId]: trimmed };
+      });
+    },
+    [selectedHarnessId],
+  );
+
+  const ensureHarnessModelsLoaded = useCallback(
+    (harnessId: string) => {
+      const info = healthRef.current?.harnesses.find((h) => h.id === harnessId);
+      if (!info?.available) return;
+      if (
+        harnessId in modelsByHarnessRef.current ||
+        modelsLoadingByHarnessRef.current[harnessId]
+      ) {
+        return;
+      }
+      void loadHarnessModels(harnessId);
+    },
+    [loadHarnessModels],
+  );
+
+  const refreshSelectedModels = useCallback(() => {
+    void loadHarnessModels(selectedHarnessId, { refresh: true });
+  }, [loadHarnessModels, selectedHarnessId]);
 
   useEffect(() => {
     void (async () => {
@@ -505,7 +616,7 @@ export function useReviewHub() {
           runningSessionIdRef.current = activeSession.id;
           const started = await sendSessionFollowUp(activeSession.id, {
             question: q,
-            model: modelInput.trim() || undefined,
+            model: selectedModelByHarness[activeSession.harnessId] || undefined,
           });
           setRunningJobId(started.jobId);
         } else {
@@ -516,7 +627,7 @@ export function useReviewHub() {
             {
               question: q,
               harnessId: selectedHarnessId,
-              model: modelInput.trim() || undefined,
+              model: selectedModel || undefined,
             },
           );
           setRunningJobId(started.jobId);
@@ -531,7 +642,14 @@ export function useReviewHub() {
         showToast(err instanceof Error ? err.message : String(err));
       }
     },
-    [selectedRef, activeSession, selectedHarnessId, modelInput, showToast],
+    [
+      selectedRef,
+      activeSession,
+      selectedHarnessId,
+      selectedModel,
+      selectedModelByHarness,
+      showToast,
+    ],
   );
 
   const handleCancelActive = useCallback(async () => {
@@ -670,7 +788,7 @@ export function useReviewHub() {
         selectedRef.number,
         {
           harnessId: selectedHarnessId,
-          model: modelInput.trim() || undefined,
+          model: selectedModel || undefined,
         },
       );
       setRunningJobId(started.jobId);
@@ -679,7 +797,7 @@ export function useReviewHub() {
       setRunningJobId(null);
       showToast(err instanceof Error ? err.message : String(err));
     }
-  }, [selectedRef, selectedHarnessId, modelInput, showToast]);
+  }, [selectedRef, selectedHarnessId, selectedModel, showToast]);
 
   const handleVerifyFixes = useCallback(async () => {
     if (!selectedRef) return;
@@ -696,7 +814,7 @@ export function useReviewHub() {
         selectedRef.number,
         {
           harnessId: selectedHarnessId,
-          model: modelInput.trim() || undefined,
+          model: selectedModel || undefined,
         },
       );
       setRunningJobId(started.jobId);
@@ -710,7 +828,7 @@ export function useReviewHub() {
       setRunningJobId(null);
       showToast(err instanceof Error ? err.message : String(err));
     }
-  }, [selectedRef, selectedHarnessId, modelInput, showToast]);
+  }, [selectedRef, selectedHarnessId, selectedModel, showToast]);
 
   const handleRunCrossCheck = useCallback(
     async (harnessIds: string[]) => {
@@ -721,13 +839,22 @@ export function useReviewHub() {
         Object.fromEntries(harnessIds.map((id) => [id, 'started'])),
       );
       try {
+        const perHarnessModels: Record<string, string> = {};
+        for (const id of harnessIds) {
+          const m = selectedModelByHarness[id]?.trim();
+          if (m) {
+            perHarnessModels[id] = m;
+          }
+        }
         const started = await triggerCrossCheck(
           selectedRef.owner,
           selectedRef.repo,
           selectedRef.number,
           {
             harnessIds,
-            model: modelInput.trim() || undefined,
+            ...(Object.keys(perHarnessModels).length > 0
+              ? { models: perHarnessModels }
+              : {}),
           },
         );
         setRunningJobId(started.jobId);
@@ -739,7 +866,7 @@ export function useReviewHub() {
         showToast(err instanceof Error ? err.message : String(err));
       }
     },
-    [selectedRef, modelInput, showToast],
+    [selectedRef, selectedModelByHarness, showToast],
   );
 
   const handleOpenPrRef = useCallback(async (ref: string) => {
@@ -797,7 +924,7 @@ export function useReviewHub() {
             number: p.number,
           })),
           harnessId: selectedHarnessId,
-          model: modelInput.trim() || undefined,
+          model: selectedModel || undefined,
         });
         showToast(`Started batch review on ${prsToReview.length} PR(s)`);
       } catch (err) {
@@ -806,7 +933,7 @@ export function useReviewHub() {
         setBatchRunning(false);
       }
     },
-    [selectedHarnessId, modelInput, showToast],
+    [selectedHarnessId, selectedModel, showToast],
   );
 
   const handleCreateDraft = useCallback(
@@ -959,8 +1086,15 @@ export function useReviewHub() {
     diffJumpTarget,
     selectedHarnessId,
     setSelectedHarnessId,
-    modelInput,
-    setModelInput,
+    selectedModel,
+    handleSelectModel,
+    selectedHarnessModels: modelsByHarness[selectedHarnessId] ?? [],
+    selectedHarnessModelsLoading: Boolean(
+      modelsLoadingByHarness[selectedHarnessId],
+    ),
+    selectedHarnessModelsError: modelsErrorByHarness[selectedHarnessId] ?? null,
+    ensureHarnessModelsLoaded,
+    refreshSelectedModels,
     isReviewRunning,
     isChatRunning,
     pendingChatQuestion,

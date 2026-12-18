@@ -68,6 +68,17 @@ describe('demo runtime', () => {
       const stats = (await statsRes.json()) as { stats: Array<{ harnessId: string }> };
       expect(stats.stats.length).toBeGreaterThanOrEqual(3);
 
+      const modelsRes = await fetch(`${info.url}/api/harnesses/agy/models`, {
+        headers,
+      });
+      expect(modelsRes.status).toBe(200);
+      const modelsData = (await modelsRes.json()) as {
+        harnessId: string;
+        models: Array<{ id: string; label: string }>;
+      };
+      expect(modelsData.harnessId).toBe('agy');
+      expect(modelsData.models.length).toBeGreaterThan(0);
+
       expect(demo.forge.parsePrUrl('github:acme/payments-api#142')).toEqual({
         owner: 'acme',
         repo: 'payments-api',

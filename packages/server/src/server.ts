@@ -324,7 +324,7 @@ export class ReviewHubServer {
     }
 
     const ctx = this.routeContext;
-    if (await handleHealthRoutes(ctx, method, pathname, res)) return;
+    if (await handleHealthRoutes(ctx, method, pathname, urlObj, res)) return;
     if (await handleInboxRoutes(ctx, method, pathname, urlObj, req, res)) return;
     if (await handleDraftRoutes(ctx, method, pathname, req, res)) return;
     if (await handlePrRoutes(ctx, method, pathname, req, res)) return;

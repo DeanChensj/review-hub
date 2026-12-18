@@ -111,4 +111,63 @@ describe('HarnessRegistry', () => {
       (registry.get('copilot') as unknown as { command: string }).command,
     ).toBe('/cfg/copilot');
   });
+
+  it('caches and deduplicates listModels calls, supports refresh, and does not cache failures', async () => {
+    let calls = 0;
+    let shouldFail = false;
+    const registry = new HarnessRegistry();
+    registry.register({
+      id: 'agy',
+      label: 'Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true };
+      },
+      async listModels() {
+        calls += 1;
+        await new Promise((r) => setTimeout(r, 20));
+        if (shouldFail) {
+          throw new Error('boom');
+        }
+        return [
+          { id: 'm1', label: 'Model 1' },
+          { id: 'm2', label: 'Model 2' },
+        ];
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        yield { type: 'done', fullText: '' };
+      },
+    });
+
+    // Concurrent calls should deduplicate into a single driver.listModels call
+    const [r1, r2] = await Promise.all([
+      registry.listModels('agy'),
+      registry.listModels('agy'),
+    ]);
+    expect(calls).toBe(1);
+    expect(r1).toEqual([
+      { id: 'm1', label: 'Model 1' },
+      { id: 'm2', label: 'Model 2' },
+    ]);
+    expect(r2).toEqual(r1);
+
+    // Subsequent call hits cache
+    await registry.listModels('agy');
+    expect(calls).toBe(1);
+
+    // refresh: true bypasses cache; failure returns [] without caching failure
+    shouldFail = true;
+    const errRes = await registry.listModels('agy', { refresh: true });
+    expect(calls).toBe(2);
+    expect(errRes).toEqual([]);
+
+    // Next call retries because failure was not cached
+    shouldFail = false;
+    const recovered = await registry.listModels('agy');
+    expect(calls).toBe(3);
+    expect(recovered).toEqual(r1);
+  });
 });

@@ -170,6 +170,13 @@ export const DraftCommentSchema = z.object({
 });
 export type DraftComment = z.infer<typeof DraftCommentSchema>;
 
+export const HarnessModelOptionSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  description: z.string().optional(),
+});
+export type HarnessModelOption = z.infer<typeof HarnessModelOptionSchema>;
+
 export const HarnessInfoSchema = z.object({
   id: z.string(),
   label: z.string(),

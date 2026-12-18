@@ -5,6 +5,7 @@ import {
 } from 'node:child_process';
 import readline from 'node:readline';
 import { promisify } from 'node:util';
+import { HarnessModelOption } from '@review-hub/shared';
 import { ExecFileFn } from '../forge/github.js';
 import {
   defaultFallbackCommands,
@@ -17,6 +18,7 @@ import {
   HarnessEvent,
   HarnessFollowUpOptions,
   HarnessStartSessionOptions,
+  mergeModelOptions,
 } from './driver.js';
 
 const execFileAsync = promisify(nodeExecFile);
@@ -34,9 +36,41 @@ export interface AcpHarnessDriverOptions {
   fallbackCommands?: string[];
   args: string[];
   detectArgs?: string[];
+  listModelsArgs?: string[];
   env?: NodeJS.ProcessEnv;
   spawnFn?: SpawnFn;
   execFileFn?: ExecFileFn;
+}
+
+const ANSI_ESCAPE_REGEX = /\x1b\[[0-9;]*[A-Za-z]/g;
+const MODEL_WARNING_LINE_REGEX =
+  /^(?:WARNING|WARN|Warning|DeprecationWarning)\b/i;
+const MODEL_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/;
+
+export function parseAgyModelsOutput(stdout: string): HarnessModelOption[] {
+  const cleaned = stdout.replace(ANSI_ESCAPE_REGEX, '');
+  const seen = new Set<string>();
+  const models: HarnessModelOption[] = [];
+
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const segment = rawLine.includes('\r')
+      ? (rawLine.split('\r').pop() ?? '')
+      : rawLine;
+    const line = segment.trim();
+    if (!line) continue;
+    if (MODEL_WARNING_LINE_REGEX.test(line)) continue;
+    if (line.includes('Fetching available models')) continue;
+
+    const parts = line.split(/\t+|\s{2,}/);
+    const id = parts[0]?.trim() ?? '';
+    if (!id || !MODEL_ID_REGEX.test(id) || seen.has(id)) continue;
+
+    seen.add(id);
+    const label = parts.slice(1).join(' ').trim() || id;
+    models.push({ id, label });
+  }
+
+  return models;
 }
 
 interface JsonRpcRequest {
@@ -355,6 +389,8 @@ export class AcpHarnessDriver implements HarnessDriver {
   private readonly fallbackCommands: string[];
   private readonly args: string[];
   private readonly detectArgs: string[];
+  private readonly listModelsArgs?: string[];
+  private hasDetected = false;
   private readonly env?: NodeJS.ProcessEnv;
   private readonly spawnFn: SpawnFn;
   private readonly execFileFn: ExecFileFn;
@@ -367,6 +403,7 @@ export class AcpHarnessDriver implements HarnessDriver {
     this.fallbackCommands = opts.fallbackCommands ?? [];
     this.args = opts.args;
     this.detectArgs = opts.detectArgs ?? ['--version'];
+    this.listModelsArgs = opts.listModelsArgs;
     this.env = opts.env;
     this.spawnFn =
       opts.spawnFn ??
@@ -382,6 +419,7 @@ export class AcpHarnessDriver implements HarnessDriver {
         const res = await execFileAsync(file, args, {
           env: options?.env,
           maxBuffer: options?.maxBuffer ?? 5 * 1024 * 1024,
+          timeout: options?.timeout,
         });
         return { stdout: res.stdout, stderr: res.stderr };
       });
@@ -406,10 +444,37 @@ export class AcpHarnessDriver implements HarnessDriver {
       };
     }
     this.resolvedCommand = probe.command;
+    this.hasDetected = true;
     return {
       available: true,
       version: probe.version,
     };
+  }
+
+  async listModels(): Promise<HarnessModelOption[]> {
+    if (!this.listModelsArgs || this.listModelsArgs.length === 0) {
+      return [];
+    }
+    if (!this.hasDetected) {
+      const detected = await this.detect();
+      if (!detected.available) {
+        return [];
+      }
+    }
+    const mergedEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...(this.env ?? {}),
+    };
+    try {
+      const { stdout } = await this.execFileFn(
+        this.resolvedCommand,
+        this.listModelsArgs,
+        { env: mergedEnv, timeout: 10_000 },
+      );
+      return mergeModelOptions(parseAgyModelsOutput(stdout));
+    } catch {
+      return [];
+    }
   }
 
   startSession(opts: HarnessStartSessionOptions): AsyncIterable<HarnessEvent> {
@@ -778,6 +843,7 @@ export function createAgyHarnessDriver(
       (!opts.command ? defaultFallbackCommands('agy') : []),
     args: ['acp', '--stdio', '--disable-telemetry', '--sandbox'],
     detectArgs: ['--version'],
+    listModelsArgs: ['models'],
     env: opts.env,
     spawnFn: opts.spawnFn,
     execFileFn: opts.execFileFn,
