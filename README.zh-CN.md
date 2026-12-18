@@ -135,13 +135,13 @@ Review Hub 在你本机 `127.0.0.1` 上启动一个轻量的 Node.js 守护进�
 
 ```bash
 # 无需登录 gh 或安装 Agent，先用内置模拟数据秒起体验
-npx @deanchensj/review-hub serve --demo
+npx @review-hub/cli serve --demo
 
 # 检查 gh 登录态与本机自动检测到的 Agent 引擎
-npx @deanchensj/review-hub doctor
+npx @review-hub/cli doctor
 
 # 启动本地驾驶舱（默认 http://127.0.0.1:4317；macOS 与 Linux 自动打开浏览器）
-npx @deanchensj/review-hub
+npx @review-hub/cli
 ```
 
 也可以直接点击 **[▶ 10 秒在线可点 Demo](https://deanchensj.github.io/review-hub/)** 在浏览器里体验（GitHub Pages 静态构建，零安装）。

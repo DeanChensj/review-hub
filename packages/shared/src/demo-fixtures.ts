@@ -920,7 +920,7 @@ export function generateDemoChatReply(question: string): string {
       '',
       ...bullets,
       '',
-      '*(Interactive demo reply — run `npx @deanchensj/review-hub` locally to execute your own Claude, Codex, or ACP CLI against real repos.)*',
+      '*(Interactive demo reply — run `npx @review-hub/cli` locally to execute your own Claude, Codex, or ACP CLI against real repos.)*',
     ].join('\n');
   }
 

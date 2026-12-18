@@ -19,4 +19,4 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - run: npm pack --dry-run -w @deanchensj/review-hub
+      - run: npm pack --dry-run -w @review-hub/cli

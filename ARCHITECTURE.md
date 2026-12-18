@@ -21,7 +21,7 @@
 ```text
 packages/
 ├── cli/
-│   ├── package.json            # Publishable `@deanchensj/review-hub` (`npx @deanchensj/review-hub`)
+│   ├── package.json            # Publishable `@review-hub/cli` (`npx @review-hub/cli`)
 │   └── build.mjs               # Bundles server CLI via esbuild + copies `web-dist`, README, LICENSE
 ├── shared/src/
 │   ├── index.ts                # Re-exports types & demo fixtures

@@ -135,13 +135,13 @@ Review Hub runs a lightweight Node.js daemon strictly on `127.0.0.1` paired with
 
 ```bash
 # Try immediately with simulated demo data (no gh login or agent CLI required)
-npx @deanchensj/review-hub serve --demo
+npx @review-hub/cli serve --demo
 
 # Check gh authentication and auto-detected local agent harnesses
-npx @deanchensj/review-hub doctor
+npx @review-hub/cli doctor
 
 # Start the localhost cockpit on http://127.0.0.1:4317 (auto-opens browser on macOS and Linux)
-npx @deanchensj/review-hub
+npx @review-hub/cli
 ```
 
 Or click **[▶ Try the 10-Second Interactive Demo](https://deanchensj.github.io/review-hub/)** right in your browser (static GitHub Pages build, zero install).

@@ -148,7 +148,7 @@ export function App() {
           </div>
           <div className="flex shrink-0 items-center gap-2.5">
             <code className="hidden rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--rh-text)] sm:inline">
-              npx @deanchensj/review-hub
+              npx @review-hub/cli
             </code>
             <a
               href="https://github.com/DeanChensj/review-hub"

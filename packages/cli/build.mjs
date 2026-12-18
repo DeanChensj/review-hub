@@ -51,7 +51,7 @@ async function main() {
   await fs.writeFile(path.join(cliDir, 'README.md'), npmReadme, 'utf8');
   await fs.copyFile(path.join(repoRoot, 'LICENSE'), path.join(cliDir, 'LICENSE'));
 
-  console.log(`Built @deanchensj/review-hub CLI bundle -> ${outFile}`);
+  console.log(`Built @review-hub/cli CLI bundle -> ${outFile}`);
 }
 
 main().catch((err) => {
