@@ -368,6 +368,13 @@ export function App() {
             curPr &&
             ev.session.prId === curPr.prId
           ) {
+            setBundle((prev) => {
+              if (!prev || prev.pr.id !== ev.session.prId) return prev;
+              const remaining = prev.sessions.filter(
+                (s) => s.id !== ev.session.id,
+              );
+              return { ...prev, sessions: [ev.session, ...remaining] };
+            });
             if (isMatchingSession && wasChat && finishedText) {
               setPendingChatAnswer(finishedText);
             } else {
@@ -620,17 +627,27 @@ export function App() {
       }),
     );
 
-    if ((isReviewRunning || isChatRunning) && liveActivity.length > 0) {
+    if (isReviewRunning && liveActivity.length > 0) {
       if (runningSessionId && reportSession?.id === runningSessionId) {
         return [...persisted, ...liveActivity];
       }
       return liveActivity;
     }
 
+    if (
+      isChatRunning &&
+      liveActivity.length > 0 &&
+      runningSessionId &&
+      reportSession?.id === runningSessionId &&
+      reportSession.mode !== 'chat'
+    ) {
+      return [...persisted, ...liveActivity];
+    }
+
     if (persisted.length > 0) {
       return persisted;
     }
-    return liveActivity;
+    return isReviewRunning ? liveActivity : [];
   }, [reportSession, isReviewRunning, isChatRunning, runningSessionId, liveActivity]);
 
   const handleRunReview = useCallback(async () => {
