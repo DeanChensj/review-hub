@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import {
   CiStatus,
   CommentSide,
+  InboxScope,
   makePrId,
   parsePrId,
   PrReviewState,
@@ -59,6 +60,63 @@ export function assertValidSha(sha: string, label = 'commit SHA'): string {
     throw new Error(`Invalid ${label}: ${sha}`);
   }
   return sha;
+}
+
+export interface ParsedRepoReference {
+  owner: string;
+  repo: string;
+  slug: string;
+}
+
+export function parseRepoRef(urlOrRef: string): ParsedRepoReference | null {
+  const trimmed = urlOrRef.trim();
+  if (!trimmed || trimmed.includes('#')) {
+    return null;
+  }
+
+  let owner: string | undefined;
+  let repo: string | undefined;
+
+  const shortMatch = /^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?$/.exec(
+    trimmed,
+  );
+  if (shortMatch?.[1] && shortMatch[2]) {
+    owner = shortMatch[1];
+    repo = shortMatch[2];
+  } else {
+    try {
+      const url = new URL(trimmed);
+      if (/\/pull\/\d+(?:\/|$)/.test(url.pathname)) {
+        return null;
+      }
+      const urlMatch = /^\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?:\/pulls)?\/?$/.exec(
+        url.pathname,
+      );
+      if (urlMatch?.[1] && urlMatch[2]) {
+        owner = urlMatch[1];
+        repo = urlMatch[2];
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  if (!owner || !repo) {
+    return null;
+  }
+
+  try {
+    assertValidSlug(owner, 'owner');
+    assertValidSlug(repo, 'repo');
+  } catch {
+    return null;
+  }
+
+  return {
+    owner,
+    repo,
+    slug: `${owner}/${repo}`,
+  };
 }
 
 interface GraphQLResponse<T> {
@@ -569,10 +627,10 @@ export class GitHubForgeProvider implements ForgeProvider {
     }
   }
 
-  async listReviewRequests(
-    opts: ListReviewRequestsOptions = {},
+  private async searchPullRequests(
+    query: string,
+    limit: number,
   ): Promise<PullRequestSummary[]> {
-    const limit = Math.min(Math.max(opts.limit ?? 30, 1), 100);
     const data = await this.graphql<{
       viewer: { login: string };
       search: {
@@ -598,7 +656,7 @@ export class GitHubForgeProvider implements ForgeProvider {
         >;
       };
     }>(SEARCH_REVIEW_REQUESTS_QUERY, {
-      query: 'is:pr is:open review-requested:@me archived:false sort:updated-desc',
+      query,
       limit,
     });
 
@@ -619,6 +677,64 @@ export class GitHubForgeProvider implements ForgeProvider {
     }
 
     return results;
+  }
+
+  async listReviewRequests(
+    opts: ListReviewRequestsOptions = {},
+  ): Promise<PullRequestSummary[]> {
+    const limit = Math.min(Math.max(opts.limit ?? 30, 1), 100);
+    const scope: InboxScope = opts.scope ?? 'all';
+
+    const queries: string[] = [];
+    if (scope === 'requested') {
+      queries.push(
+        'is:pr is:open review-requested:@me archived:false sort:updated-desc',
+      );
+    } else if (scope === 'my_repos') {
+      queries.push('is:pr is:open user:@me archived:false sort:updated-desc');
+    } else if (scope === 'authored') {
+      queries.push('is:pr is:open author:@me archived:false sort:updated-desc');
+    } else {
+      queries.push(
+        'is:pr is:open review-requested:@me archived:false sort:updated-desc',
+        'is:pr is:open user:@me archived:false sort:updated-desc',
+      );
+
+      const seenRepos = new Set<string>();
+      const validWatched: string[] = [];
+      for (const entry of opts.watchedRepos ?? []) {
+        const parsed = parseRepoRef(entry);
+        if (!parsed) continue;
+        const key = parsed.slug.toLowerCase();
+        if (seenRepos.has(key)) continue;
+        seenRepos.add(key);
+        validWatched.push(parsed.slug);
+      }
+
+      for (let i = 0; i < validWatched.length; i += 10) {
+        const chunk = validWatched.slice(i, i + 10);
+        const repoQualifiers = chunk.map((slug) => `repo:${slug}`).join(' ');
+        queries.push(
+          `is:pr is:open ${repoQualifiers} archived:false sort:updated-desc`,
+        );
+      }
+    }
+
+    const batches = await Promise.all(
+      queries.map((q) => this.searchPullRequests(q, limit)),
+    );
+    const byId = new Map<string, PullRequestSummary>();
+    for (const batch of batches) {
+      for (const pr of batch) {
+        if (!byId.has(pr.id)) {
+          byId.set(pr.id, pr);
+        }
+      }
+    }
+
+    return Array.from(byId.values())
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      .slice(0, limit);
   }
 
   async getPullRequest(

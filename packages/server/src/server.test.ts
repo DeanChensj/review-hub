@@ -5,7 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WorktreeManager } from './core/worktree.js';
-import { ForgeProvider } from './forge/provider.js';
+import { ForgeProvider, ListReviewRequestsOptions } from './forge/provider.js';
 import { HarnessDriver, HarnessEvent, HarnessRegistry } from './harness/driver.js';
 import { ReviewHubServer } from './server.js';
 import { ReviewHubStore } from './store/db.js';
@@ -23,6 +23,7 @@ describe('ReviewHubServer', () => {
   let token: string;
   let pendingSavedCount = 0;
   let publishedCalls = 0;
+  let inboxCallOpts: ListReviewRequestsOptions[] = [];
 
   beforeEach(async () => {
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'review-hub-srv-'));
@@ -48,13 +49,15 @@ describe('ReviewHubServer', () => {
     store = new ReviewHubStore(':memory:');
     pendingSavedCount = 0;
     publishedCalls = 0;
+    inboxCallOpts = [];
 
     const mockForge: ForgeProvider = {
       name: 'github',
       async checkAuth() {
         return { authenticated: true, username: 'tester', host: 'github.com' };
       },
-      async listReviewRequests() {
+      async listReviewRequests(opts) {
+        inboxCallOpts.push(opts ?? {});
         return [
           {
             id: 'github:acme/app#7',
@@ -243,9 +246,11 @@ describe('ReviewHubServer', () => {
       harnesses,
       config: {
         linkedRepos: { 'acme/app': localRepo },
+        watchedRepos: [],
         customAcpHarnesses: [],
         rubricGlobs: ['AGENTS.md'],
       },
+      configHomeDir: path.join(tmpRoot, 'rh-home'),
       port: 0,
       token: 'test-session-token-1234',
       staticDir,
@@ -599,5 +604,85 @@ describe('ReviewHubServer', () => {
     };
     expect(bundle4.deltaInfo?.available).toBe(true);
     expect(bundle4.suggestedResolveThreadIds).toEqual([]);
+  });
+
+  it('supports inbox scopes and watchedRepos add/delete persistence', async () => {
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    const badScope = await fetch(`${baseUrl}/api/inbox?scope=bogus`, {
+      headers: authHeaders,
+    });
+    expect(badScope.status).toBe(400);
+
+    const addShort = await fetch(`${baseUrl}/api/inbox/watched-repos`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ ref: 'oss/upstream' }),
+    });
+    expect(addShort.status).toBe(200);
+    expect(await addShort.json()).toEqual({
+      added: 'oss/upstream',
+      watchedRepos: ['oss/upstream'],
+    });
+
+    const addDupUrl = await fetch(`${baseUrl}/api/inbox/watched-repos`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ ref: 'https://github.com/OSS/upstream' }),
+    });
+    expect(addDupUrl.status).toBe(200);
+    expect(await addDupUrl.json()).toEqual({
+      added: 'oss/upstream',
+      watchedRepos: ['oss/upstream'],
+    });
+
+    const badRepo = await fetch(`${baseUrl}/api/inbox/watched-repos`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ ref: 'oss/upstream#12' }),
+    });
+    expect(badRepo.status).toBe(400);
+
+    const scopedRes = await fetch(`${baseUrl}/api/inbox?scope=my_repos`, {
+      headers: authHeaders,
+    });
+    expect(scopedRes.status).toBe(200);
+    const scopedBody = (await scopedRes.json()) as {
+      scope: string;
+      watchedRepos: string[];
+    };
+    expect(scopedBody.scope).toBe('my_repos');
+    expect(scopedBody.watchedRepos).toEqual(['oss/upstream']);
+    expect(inboxCallOpts.at(-1)).toEqual({
+      limit: 30,
+      scope: 'my_repos',
+      watchedRepos: ['oss/upstream'],
+    });
+
+    const persisted1 = JSON.parse(
+      await fs.readFile(path.join(tmpRoot, 'rh-home', 'config.json'), 'utf8'),
+    ) as { watchedRepos: string[] };
+    expect(persisted1.watchedRepos).toEqual(['oss/upstream']);
+
+    const delRes = await fetch(
+      `${baseUrl}/api/inbox/watched-repos/OSS/upstream`,
+      {
+        method: 'DELETE',
+        headers: authHeaders,
+      },
+    );
+    expect(delRes.status).toBe(200);
+    expect(await delRes.json()).toEqual({
+      removed: 'OSS/upstream',
+      watchedRepos: [],
+    });
+
+    const persisted2 = JSON.parse(
+      await fs.readFile(path.join(tmpRoot, 'rh-home', 'config.json'), 'utf8'),
+    ) as { watchedRepos: string[] };
+    expect(persisted2.watchedRepos).toEqual([]);
   });
 });

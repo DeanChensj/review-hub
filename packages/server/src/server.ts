@@ -5,16 +5,22 @@ import http, { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  InboxScopeSchema,
   makePrId,
   PublishReviewRequestSchema,
   ReviewHubConfig,
   StreamEvent,
 } from '@review-hub/shared';
 import { z } from 'zod';
+import { saveConfig } from './config.js';
 import { computeDeltaStatus, DeltaVerifier } from './core/delta.js';
 import { ReviewRunner } from './core/review-runner.js';
 import { WorktreeManager } from './core/worktree.js';
-import { assertValidPrNumber, assertValidSlug } from './forge/github.js';
+import {
+  assertValidPrNumber,
+  assertValidSlug,
+  parseRepoRef,
+} from './forge/github.js';
 import { DraftThreadInput, ForgeProvider } from './forge/provider.js';
 import { HarnessRegistry } from './harness/driver.js';
 import { ReviewHubStore } from './store/db.js';
@@ -40,6 +46,7 @@ export interface ReviewHubServerOptions {
   worktrees: WorktreeManager;
   harnesses: HarnessRegistry;
   config: ReviewHubConfig;
+  configHomeDir?: string;
   port?: number;
   token?: string;
   staticDir?: string;
@@ -59,6 +66,10 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 const ResolvePrSchema = z.object({
+  ref: z.string().min(1),
+});
+
+const WatchedRepoBodySchema = z.object({
   ref: z.string().min(1),
 });
 
@@ -198,6 +209,7 @@ export class ReviewHubServer {
   private readonly worktrees: WorktreeManager;
   private readonly harnesses: HarnessRegistry;
   private readonly config: ReviewHubConfig;
+  private readonly configHomeDir?: string;
   private readonly runner: ReviewRunner;
   private readonly deltaVerifier: DeltaVerifier;
   private readonly requestedPort: number;
@@ -220,6 +232,7 @@ export class ReviewHubServer {
     this.worktrees = opts.worktrees;
     this.harnesses = opts.harnesses;
     this.config = opts.config;
+    this.configHomeDir = opts.configHomeDir;
     this.requestedPort = opts.port ?? 4317;
     this.token = opts.token ?? crypto.randomBytes(32).toString('hex');
     this.staticDir = path.resolve(opts.staticDir ?? defaultStaticDir());
@@ -456,7 +469,18 @@ export class ReviewHubServer {
         Number.isFinite(limitParam) && limitParam > 0
           ? Math.min(limitParam, 100)
           : 30;
-      const prs = await this.forge.listReviewRequests({ limit });
+      const scopeResult = InboxScopeSchema.safeParse(
+        urlObj.searchParams.get('scope') ?? 'all',
+      );
+      if (!scopeResult.success) {
+        throw new HttpError(400, 'Invalid inbox scope');
+      }
+      const scope = scopeResult.data;
+      const prs = await this.forge.listReviewRequests({
+        limit,
+        scope,
+        watchedRepos: this.config.watchedRepos,
+      });
       const states = this.store.listPrStates(prs.map((p) => p.id));
       const stateMap = new Map(states.map((s) => [s.prId, s]));
 
@@ -471,7 +495,73 @@ export class ReviewHubServer {
         };
       });
 
-      sendJson(res, 200, { prs: enriched });
+      sendJson(res, 200, {
+        prs: enriched,
+        scope,
+        watchedRepos: this.config.watchedRepos,
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/inbox/watched-repos') {
+      const body = WatchedRepoBodySchema.parse(await readJsonBody(req));
+      const parsed = parseRepoRef(body.ref);
+      if (!parsed) {
+        throw new HttpError(400, `Invalid repository reference: ${body.ref}`);
+      }
+      const existing = this.config.watchedRepos.find(
+        (r) => r.toLowerCase() === parsed.slug.toLowerCase(),
+      );
+      if (!existing) {
+        if (this.config.watchedRepos.length >= 50) {
+          throw new HttpError(400, 'Maximum of 50 watched repositories reached');
+        }
+        const nextWatched = [...this.config.watchedRepos, parsed.slug];
+        await saveConfig(
+          { ...this.config, watchedRepos: nextWatched },
+          this.configHomeDir,
+        );
+        this.config.watchedRepos = nextWatched;
+      }
+      sendJson(res, 200, {
+        added: existing ?? parsed.slug,
+        watchedRepos: this.config.watchedRepos,
+      });
+      return;
+    }
+
+    const watchedRepoMatch = /^\/api\/inbox\/watched-repos\/([^/]+)\/([^/]+)$/.exec(
+      pathname,
+    );
+    if (
+      method === 'DELETE' &&
+      watchedRepoMatch?.[1] &&
+      watchedRepoMatch[2]
+    ) {
+      let owner: string;
+      let repo: string;
+      try {
+        owner = assertValidSlug(decodeURIComponent(watchedRepoMatch[1]), 'owner');
+        repo = assertValidSlug(decodeURIComponent(watchedRepoMatch[2]), 'repo');
+      } catch (err) {
+        throw new HttpError(
+          400,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+      const targetLower = `${owner}/${repo}`.toLowerCase();
+      const nextWatched = this.config.watchedRepos.filter(
+        (r) => r.toLowerCase() !== targetLower,
+      );
+      await saveConfig(
+        { ...this.config, watchedRepos: nextWatched },
+        this.configHomeDir,
+      );
+      this.config.watchedRepos = nextWatched;
+      sendJson(res, 200, {
+        removed: `${owner}/${repo}`,
+        watchedRepos: this.config.watchedRepos,
+      });
       return;
     }
 

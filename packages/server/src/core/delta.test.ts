@@ -381,6 +381,7 @@ describe('Delta Verify Fixes', () => {
       harnesses,
       config: {
         linkedRepos: { 'acme/app': localRepo },
+        watchedRepos: [],
         customAcpHarnesses: [],
         rubricGlobs: ['AGENTS.md'],
       },
@@ -564,6 +565,7 @@ describe('Delta Verify Fixes', () => {
       harnesses,
       config: {
         linkedRepos: { 'acme/app': localRepo },
+        watchedRepos: [],
         customAcpHarnesses: [],
         rubricGlobs: ['AGENTS.md'],
       },

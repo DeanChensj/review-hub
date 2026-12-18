@@ -1,3 +1,4 @@
+import type { InboxScope } from '@review-hub/shared';
 import {
   CheckCircle2,
   CircleDot,
@@ -27,6 +28,11 @@ interface ReviewInboxProps {
   selectedPrId: string | null;
   loading: boolean;
   batchRunning: boolean;
+  scope: InboxScope;
+  onChangeScope: (scope: InboxScope) => void;
+  watchedRepos: string[];
+  onAddWatchedRepo: (ref: string) => Promise<void>;
+  onRemoveWatchedRepo: (slug: string) => Promise<void>;
   onSelectPr: (pr: InboxPullRequest) => void;
   onRefresh: () => void;
   onToggleStar: (pr: InboxPullRequest, starred: boolean) => void;
@@ -37,6 +43,24 @@ interface ReviewInboxProps {
 
 const PR_REF_PATTERN =
   /^(?:https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+(?:[/?#].*)?|[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+#\d+)$/i;
+
+const REPO_REF_PATTERN =
+  /^(?:https?:\/\/[^/]+\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?(?:\.git)?(?:\/pulls)?\/?(?:\?[^#]*)?|[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(?:\.git)?)$/i;
+
+const SCOPE_OPTIONS: Array<{ value: InboxScope; label: string }> = [
+  { value: 'all', label: 'Scope: All' },
+  { value: 'requested', label: 'Requested' },
+  { value: 'my_repos', label: 'My Repos' },
+  { value: 'authored', label: 'My PRs' },
+];
+
+function classifyRef(input: string): 'pr' | 'repo' | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  if (PR_REF_PATTERN.test(trimmed)) return 'pr';
+  if (REPO_REF_PATTERN.test(trimmed)) return 'repo';
+  return null;
+}
 
 function verdictBadgeClass(verdict: string | null | undefined): string {
   switch (verdict) {
@@ -78,6 +102,11 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   selectedPrId,
   loading,
   batchRunning,
+  scope,
+  onChangeScope,
+  watchedRepos,
+  onAddWatchedRepo,
+  onRemoveWatchedRepo,
   onSelectPr,
   onRefresh,
   onToggleStar,
@@ -151,15 +180,40 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
     [unreviewedFiltered, topN],
   );
 
-  const searchLooksLikePrRef = PR_REF_PATTERN.test(search.trim());
+  const repoDisplayMode = useMemo<'number' | 'repo' | 'full'>(() => {
+    const fullSet = new Set(prs.map((p) => `${p.owner}/${p.repo}`));
+    if (fullSet.size <= 1) return 'number';
+    const nameSet = new Set(prs.map((p) => p.repo));
+    return nameSet.size < fullSet.size ? 'full' : 'repo';
+  }, [prs]);
 
-  const submitPrRef = async (rawRef: string, fromSearch = false) => {
+  const inputRefKind = classifyRef(prRefInput);
+  const searchRefKind = classifyRef(search);
+  const searchAlreadyWatched = useMemo(() => {
+    if (searchRefKind !== 'repo') return false;
+    const normalized = search
+      .trim()
+      .replace(/[?#].*$/, '')
+      .replace(/^https?:\/\/[^/]+\//i, '')
+      .replace(/\/pulls\/?$/i, '')
+      .replace(/\.git$/i, '')
+      .replace(/\/+$/, '')
+      .toLowerCase();
+    return watchedRepos.some((r) => r.toLowerCase() === normalized);
+  }, [search, searchRefKind, watchedRepos]);
+
+  const submitRef = async (rawRef: string, fromSearch = false) => {
     const val = rawRef.trim();
     if (!val) return;
+    const kind = classifyRef(val);
     setResolvingRef(true);
     setRefError(null);
     try {
-      await onOpenPrRef(val);
+      if (kind === 'repo') {
+        await onAddWatchedRepo(val);
+      } else {
+        await onOpenPrRef(val);
+      }
       if (fromSearch) {
         setSearch('');
       } else {
@@ -192,7 +246,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
               setRefError(null);
               setOpenBoxVisible((v) => !v);
             }}
-            title="Open PR by URL or owner/repo#number"
+            title="Open PR or watch repository"
             className={`rounded p-1 transition ${
               openBoxVisible
                 ? 'bg-[var(--rh-accent)]/15 text-[var(--rh-accent)]'
@@ -223,12 +277,12 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
         </div>
       </div>
 
-      {/* On-demand Open PR Ref input */}
+      {/* On-demand Open PR or Watch Repo input */}
       {openBoxVisible && (
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void submitPrRef(prRefInput);
+            void submitRef(prRefInput);
           }}
           className="border-b border-[var(--rh-border)] bg-[var(--rh-surface-2)]/40 p-2"
         >
@@ -245,7 +299,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                   setRefError(null);
                 }
               }}
-              placeholder="owner/repo#123 or GitHub PR URL..."
+              placeholder="owner/repo#123, owner/repo, or URL..."
               className="min-w-0 flex-1 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-xs outline-none focus:border-[var(--rh-accent)]"
             />
             <button
@@ -253,7 +307,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
               disabled={resolvingRef || !prRefInput.trim()}
               className="rounded bg-[var(--rh-accent)] px-2 py-1 text-xs font-medium text-white disabled:opacity-40"
             >
-              Open
+              {inputRefKind === 'repo' ? 'Watch' : 'Open'}
             </button>
             <button
               type="button"
@@ -286,23 +340,30 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                 if (refError) setRefError(null);
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && searchLooksLikePrRef) {
+                if (
+                  e.key === 'Enter' &&
+                  (searchRefKind === 'pr' ||
+                    (searchRefKind === 'repo' &&
+                      !searchAlreadyWatched &&
+                      filtered.length === 0))
+                ) {
                   e.preventDefault();
-                  void submitPrRef(search, true);
+                  void submitRef(search, true);
                 }
               }}
-              placeholder="Filter or paste PR URL..."
+              placeholder="Filter, PR URL, or owner/repo..."
               className="w-full rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] py-1 pl-7 pr-2 text-xs outline-none focus:border-[var(--rh-accent)]"
             />
           </div>
-          {searchLooksLikePrRef && (
+          {(searchRefKind === 'pr' ||
+            (searchRefKind === 'repo' && !searchAlreadyWatched)) && (
             <button
               type="button"
               disabled={resolvingRef}
-              onClick={() => void submitPrRef(search, true)}
+              onClick={() => void submitRef(search, true)}
               className="shrink-0 rounded bg-[var(--rh-accent)] px-2 py-1 text-xs font-medium text-white disabled:opacity-40"
             >
-              Open
+              {searchRefKind === 'repo' ? 'Watch' : 'Open'}
             </button>
           )}
         </div>
@@ -310,22 +371,58 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
           <p className="truncate text-[11px] text-rose-500">{refError}</p>
         )}
 
-        <div className="flex items-center justify-between gap-2">
+        <div className="grid grid-cols-2 gap-1.5">
+          <select
+            value={scope}
+            onChange={(e) => onChangeScope(e.target.value as InboxScope)}
+            aria-label="Inbox repository scope"
+            className="min-w-0 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-[11px] text-[var(--rh-text)] outline-none focus:border-[var(--rh-accent)]"
+          >
+            {SCOPE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
           <select
             value={filter}
             onChange={(e) => setFilter(e.target.value as InboxFilter)}
             aria-label="Filter PRs by review status"
-            className="w-full rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-[11px] text-[var(--rh-text)] outline-none focus:border-[var(--rh-accent)]"
+            className="min-w-0 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-[11px] text-[var(--rh-text)] outline-none focus:border-[var(--rh-accent)]"
           >
             {availableFilters.map((f) => (
               <option key={f} value={f}>
-                {f === 'All'
-                  ? `Filter: All (${filterCounts.All})`
-                  : `${f === 'Starred' ? '★ Deep Dive' : f} (${filterCounts[f]})`}
+                {f === 'Starred'
+                  ? `★ Deep Dive (${filterCounts[f]})`
+                  : `${f} (${filterCounts[f]})`}
               </option>
             ))}
           </select>
         </div>
+
+        {watchedRepos.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+            {watchedRepos.map((slug) => (
+              <span
+                key={slug}
+                className="inline-flex items-center gap-1 rounded border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]"
+              >
+                <span className="max-w-[160px] truncate" title={`Watching ${slug}`}>
+                  {slug}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void onRemoveWatchedRepo(slug)}
+                  aria-label={`Unwatch ${slug}`}
+                  title={`Stop watching ${slug}`}
+                  className="rounded text-[var(--rh-muted)] hover:text-[var(--rh-text)]"
+                >
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
 
         {/* Batch Review shown only when > 1 unreviewed PR exists */}
         {unreviewedFiltered.length > 1 && (
@@ -418,7 +515,16 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
 
                 <div className="mt-1.5 flex items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-1.5 truncate text-[11px] text-[var(--rh-muted)]">
-                    <span className="font-mono">#{pr.number}</span>
+                    <span
+                      className="truncate font-mono"
+                      title={`${pr.owner}/${pr.repo}#${pr.number}`}
+                    >
+                      {repoDisplayMode === 'number'
+                        ? `#${pr.number}`
+                        : repoDisplayMode === 'full'
+                          ? `${pr.owner}/${pr.repo}#${pr.number}`
+                          : `${pr.repo}#${pr.number}`}
+                    </span>
                     <span>·</span>
                     <span className="truncate">@{pr.author.login}</span>
                     <span>·</span>
