@@ -1,57 +1,135 @@
-# Review Hub
+<p align="center">
+  <img src="./docs/assets/logo.svg" width="88" height="88" alt="Review Hub logo" />
+</p>
 
-[English](./README.md) | 简体中文
+<h1 align="center">Review Hub</h1>
 
-**Review Hub** 是一个本地优先（Local-first）、不绑定特定 Agent（Harness-agnostic）的 GitHub AI Pull Request Review 驾驶舱。它将高密度 React Web 界面与本地 Node.js 守护进程结合，直接复用你本机的 GitHub CLI（`gh`）登录态以及本地编码 Agent CLI（`agy`、`claude`、`codex` 或任意自定义 ACP JSON-RPC CLI）。
+<p align="center">
+  <strong>把你本机的 Claude Code、Codex 和 Antigravity 变成一个私人 GitHub PR 审阅驾驶舱。</strong><br />
+  没有 SaaS 账号、没有 API 加价、不会在团队 PR 里刷屏、也不碰你改到一半的本地分支——所有 AI 草稿先留在本地 SQLite，等你亲手改好、点确认再发给 GitHub。
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Node.js-%3E%3D22.0.0-339933?logo=nodedotjs&logoColor=white" alt="Node.js >= 22.0.0" />
+  <img src="https://img.shields.io/badge/存储-100%25%20本地%20SQLite-0969DA" alt="100% 本地 SQLite" />
+  <img src="https://img.shields.io/badge/支持引擎-Claude%20%C2%B7%20Codex%20%C2%B7%20Agy%20%C2%B7%20ACP-1F6FEB" alt="支持引擎：Claude, Codex, Agy, ACP" />
+  <img src="https://img.shields.io/badge/平台-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey" alt="平台：macOS, Linux, Windows" />
+  <a href="https://github.com/DeanChensj/review-hub/stargazers"><img src="https://img.shields.io/github/stars/DeanChensj/review-hub.svg" alt="GitHub stars" /></a>
+  <a href="./AGENTS.md"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg" alt="PRs Welcome" /></a>
+</p>
+
+<p align="center">
+  <a href="./README.md">English</a> ·
+  <strong>简体中文</strong>
+</p>
+
+<p align="center">
+  <a href="#为什么做-review-hub">为什么用</a> ·
+  <a href="#目前支持什么">支持引擎</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#日常审阅流程">审阅流程</a> ·
+  <a href="#隐私与安全">隐私安全</a> ·
+  <a href="#常见问题">FAQ</a> ·
+  <a href="#参与贡献">参与贡献</a>
+</p>
+
+<p align="center">
+  <img src="./docs/assets/demo.gif" width="840" alt="Review Hub 实操演示动图：多仓库收件箱分诊、AI 总结与行动清单、多引擎 Cross-Check 共识合并、Split Diff 行内草稿编辑、Ask AI 只读追问，以及带 AI 验证修复标记的安全发布确认" />
+</p>
+
+<table>
+  <tbody>
+    <tr valign="top">
+      <td align="center" width="50%">
+        <strong>多仓库收件箱 &amp; AI 报告</strong><br />
+        <sub>PR 分诊、Delta 变更提醒与结构化 Action Plan</sub>
+      </td>
+      <td align="center" width="50%">
+        <strong>代码 Diff、私人草稿 &amp; Ask AI</strong><br />
+        <sub>发布前随时改措辞、切 <code>nit:</code> 或就地追问边界情况</sub>
+      </td>
+    </tr>
+    <tr valign="middle">
+      <td align="center" width="50%">
+        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub 浅色主题界面：左侧多仓库 Inbox、顶部 Delta Verify 提示、AI Walkthrough 与 Action Plan 清单" />
+      </td>
+      <td align="center" width="50%">
+        <img src="./docs/assets/diff-drafts.png" width="420" alt="Diff 视图：行内 Consensus 私人草稿条、未解决 GitHub 线程与右侧 Ask AI 只读追问抽屉" />
+      </td>
+    </tr>
+    <tr valign="top">
+      <td align="center" width="50%">
+        <strong>多引擎交叉验证（Cross-Check）</strong><br />
+        <sub>Claude + Codex 并发审同一个 PR，共识 Bug 一眼高亮</sub>
+      </td>
+      <td align="center" width="50%">
+        <strong>增量复核 &amp; 安全发布把关</strong><br />
+        <sub>自动标出 AI 已验证修复的线程，确认后再发往 GitHub</sub>
+      </td>
+    </tr>
+    <tr valign="middle">
+      <td align="center" width="50%">
+        <img src="./docs/assets/crosscheck.png" width="420" alt="多引擎 Cross-Check 对比视图，展示 Claude 与 Codex 的共识问题和单引擎发现拆分" />
+      </td>
+      <td align="center" width="50%">
+        <img src="./docs/assets/delta-publish.png" width="420" alt="Publish GitHub Review 确认弹窗，展示待发布草稿清单与 AI verified fixed 已修复线程标记" />
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ---
 
-## 核心特性
+## 为什么做 Review Hub
 
-- **默认私密（零 GitHub 刷屏）**：AI 总结、行内草稿评论、结构化行动计划以及追问对话全部保存在本地 SQLite（`~/.review-hub/`）。除非你主动审阅、编辑、勾选并确认 **Save GitHub Pending Review** 或 **Publish Review / Approve**，否则不会向 GitHub 写入任何内容。
-- **自带 Agent 引擎（BYO-Agent）**：自动检测本机已安装的编码 Agent CLI（`agy acp`、`claude --permission-mode plan`、`codex --sandbox read-only`），并支持在配置中添加自定义 ACP 命令——无需额外 SaaS 账号或 API 加价。
-- **只读 Worktree 隔离与仓库规则注入**：将 PR 精确的 `headSha` 检出到 `~/.review-hub/worktrees/` 下的游离只读 git worktree 中，不污染你当前的工作区；同时自动注入仓库内的审阅规范（`AGENTS.md`、`CLAUDE.md`、`.github/review*.md`）。
-- **高密度审阅驾驶舱**：
-  - **多仓库 Inbox**：支持按范围筛选（`all`、`requested`、`my_repos`、`authored`）、关注仓库（Watched Repos）、排序过滤以及按仓库折叠分组。
-  - **双栏 + 双标签工作台**：在 **AI Review Report** 与 **Files & Diff** 之间快速切换，支持行内草稿实时编辑、Diff 专注模式以及可折叠的 **Ask AI** 抽屉对话。
-  - **多引擎交叉验证（Cross-Check）**：在同一 PR worktree 上并发运行 2 个及以上引擎，将多引擎共识问题（**Consensus Findings**）与单引擎独立发现（**Single-Harness Findings**）清晰区分展示。
-  - **增量验证修复（Delta Verify Fixes）**：针对新增提交范围（`lastReviewedSha..headSha`）和未解决的评审线程进行增量复核，并在发布弹窗中给出 AI 建议关闭的线程。
-- **本地安全与零外部遥测**：服务端严格绑定在 `127.0.0.1`，通过每会话随机 Bearer Token 与 `Origin` / `Sec-Fetch-Site` 校验保护接口；子进程统一采用 `shell: false` 参数数组调用；所有采纳率统计（`kept_verbatim`、`edited`、`dropped`）100% 留存在本地 SQLite 中。
+- **不再让 AI Bot 在团队 PR 里刷屏** — AI 写的 Walkthrough、行内草稿和追问对话全部只存在本机 SQLite。删掉废话、改成你自己的语气、顺手点一下 `nit:`，在你按下确认前，GitHub 上不会多一个字。
+- **直接用你已经买过的 Agent，不交二次税** — 自动复用本机 `gh` CLI 登录态以及已经装好的 `claude`、`codex`、`agy`（或自定义 ACP CLI），零额外 API 加价、零第三方云账号。
+- **绝不弄脏你当前写代码的目录** — 自动把 PR 精确的 `headSha` 检出到 `~/.review-hub/worktrees/` 下的游离只读 git worktree，同时读入仓库里的 `AGENTS.md`、`CLAUDE.md`、`.github/review*.md` 规则，严格禁止文件写入和危险命令。
+- **两个脑子交叉验毒（Cross-Check）** — 一键让 2 个及以上引擎同时审同一个 PR worktree。两边都抓到的真问题直接合并成 **Consensus（共识）** 草稿，单边脑补也能按引擎一眼分辨。
+- **作者补提交后，只验“到底修没修好”（Delta Verify Fixes）** — 新 commit 一推送进来，收件箱立即亮起 `Delta` 标记；只看 `lastReviewedSha..headSha` 的增量改动和未解决线程，并在发布弹窗里帮你把已修好的线程标上 **AI verified fixed**。
 
 ---
 
-## 环境要求
+## 工作原理
 
-- **Node.js** `>= 22.0.0`（使用 Node 内置 `node:sqlite`，无需 C++ 原生编译）
-- **Git** 与已通过 `gh auth login` 完成登录的 **GitHub CLI（`gh`）**
-- 至少安装一个本地编码 Agent CLI（`agy`、`claude`、`codex` 或自定义 ACP 兼容 CLI）
+Review Hub 在你本机 `127.0.0.1` 上启动一个轻量的 Node.js 守护进程和 React 驾驶舱界面。点开任意 PR 时，它通过本机 `gh` CLI 拉取 diff 与评论线程，把目标提交检出到一个隔离只读 worktree，再在其中拉起你选定的 Coding Agent CLI。分析结果通过 SSE 实时流回界面并落进本地 SQLite 草稿——在你点击 **Save Pending Review** 或 **Publish Review** 并二次确认前，GitHub 端完全无感知。
+
+---
+
+## 目前支持什么
+
+| 集成对象 | 连接方式 | 支持能力 | 状态 |
+| :--- | :--- | :--- | :--- |
+| **Claude Code** (`claude`) | 本地 CLI（`--permission-mode plan`） | 全仓库只读检查、追问对话、Cross-Check、Delta Verify | **已就绪** |
+| **OpenAI Codex** (`codex`) | 本地 CLI（`--sandbox read-only`） | 全仓库只读检查、追问对话、Cross-Check、Delta Verify | **已就绪** |
+| **Antigravity** (`agy acp`) | ACP JSON-RPC 2.0（stdio） | 交互式只读工具轨迹、会话恢复、Cross-Check、Delta Verify | **已就绪** |
+| **自定义 ACP CLI** | 配置里的 `customAcpHarnesses` | 接入任意兼容 ACP 协议的编码 Agent CLI | **已就绪** |
+| **GitHub** | 本机 `gh` 登录态 + REST / GraphQL | 多仓库收件箱、Diff 行号校验、`PENDING` 与正式发布、线程 Resolve | **已就绪** |
+| **GitLab / Bitbucket** | `ForgeProvider` 抽象接口 | 核心流程已通过 `forge/provider.ts` 解耦 | **计划中** — 欢迎贡献 |
 
 ---
 
 ## 快速开始
 
+**环境要求：** Node.js `>= 22.0.0`（使用内置 `node:sqlite`，零 C++ 原生编译）、`git`、已完成 `gh auth login` 的 GitHub CLI，以及至少一个本地 Agent CLI（`claude`、`codex`、`agy` 或自定义 ACP）。
+
 ```bash
 git clone https://github.com/DeanChensj/review-hub.git
-cd review-hub
-npm ci
-npm run build
+cd review-hub && npm ci && npm run build
 
-# 检查 GitHub CLI 认证状态及检测到的本地 Agent 引擎
+# 检查 gh 登录态与本机自动检测到的 Agent 引擎
 node packages/server/dist/cli.js doctor
 
-# 启动本地服务（默认 http://127.0.0.1:4317；macOS 会自动打开浏览器，其余平台请手动访问终端输出的地址）
+# 启动本地驾驶舱（默认 http://127.0.0.1:4317；macOS 会自动打开浏览器）
 npm start
 ```
 
-可选：全局链接 CLI，之后可在任意目录直接使用 `review-hub` 命令：
+可选：执行 `npm link -w @review-hub/server` 后，即可在任意目录直接运行 `review-hub`。
 
-```bash
-npm link -w @review-hub/server
-```
+<details>
+<summary>CLI 命令、快捷键、配置说明（config.json）与开发命令</summary>
 
----
-
-## CLI 命令参考
+### CLI 命令参考
 
 | 命令 | 说明 |
 | :--- | :--- |
@@ -62,14 +140,12 @@ npm link -w @review-hub/server
 | `review-hub verify <url\|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>]` | 运行增量 Delta Verify Fixes 修复核验 |
 | `review-hub stats` | 打印本地各引擎采纳精度统计 |
 
----
-
-## 快捷键
+### 快捷键
 
 | 快捷键 | 功能 |
 | :--- | :--- |
 | `j` / `k` | 切换到上一个 / 下一个 PR |
-| `1` / `2` | 切换标签页（**AI Review Report** / **Files & Diff**） |
+| `1` / `2` | 切换标签页（**Report** / **Files**） |
 | `c` | 打开 / 收起 **Ask AI** 对话抽屉 |
 | `s` | 收藏 / 标记深度审阅当前 PR |
 | `d` | 切换 Diff 专注模式 |
@@ -77,9 +153,7 @@ npm link -w @review-hub/server
 | `?` | 显示快捷键帮助面板 |
 | `Esc` | 关闭当前弹窗或抽屉 |
 
----
-
-## 配置说明（`~/.review-hub/config.json`）
+### 配置说明（`~/.review-hub/config.json`）
 
 本地状态、裸仓库缓存、游离 worktree、SQLite 数据库与配置文件默认存放在 `~/.review-hub/`（可通过环境变量 `REVIEW_HUB_HOME` 覆盖）。
 
@@ -108,18 +182,6 @@ npm link -w @review-hub/server
 }
 ```
 
----
-
-## 架构与开发
-
-Review Hub 是一个包含三个子包的 TypeScript Monorepo：
-
-- `packages/shared`：Zod Schema 与共享 TypeScript 契约（`PullRequest`、`ReviewSession`、`ReviewActionPlan`、`DraftComment`、`StreamEvent`、`CrossCheckResult`、`HarnessPrecisionStats`）。
-- `packages/server`：本地 HTTP/SSE 服务、CLI、SQLite 存储（`node:sqlite`）、GitHub Provider、Agent 引擎驱动（`acp`、`claude`、`codex`）、游离 worktree 池、规则加载器、Action Plan 解析器及 Delta 核验器。
-- `packages/web`：React + Vite + Tailwind CSS 驾驶舱前端。
-
-更多系统架构图与工程契约请参阅 [ARCHITECTURE.md](./ARCHITECTURE.md)，仓库协作与 Git Worktree / PR 工作流规范请参阅 [AGENTS.md](./AGENTS.md)。
-
 ### 常用开发命令
 
 ```bash
@@ -128,3 +190,63 @@ npm run typecheck   # 构建 shared 类型并对 server + web 进行类型检查
 npm test            # 运行 Vitest 全量测试
 npm run test:watch  # 以监听模式运行 Vitest
 ```
+
+</details>
+
+---
+
+## 日常审阅流程
+
+1. **分诊多仓库收件箱** — 在 `All`、`Requested`、`My Repos`、`Authored` 间切换，添加自己关注的仓库，并一眼锁定带 `Delta` 标记的新增提交 PR。
+2. **单引擎速审或双引擎 Cross-Check** — 查看 AI 给出的整体 Verdict / Risk、Walkthrough、可折叠的只读工具调用轨迹，以及 **Action Plan Checklist**。
+3. **在 Split Diff 里改草稿、用 Ask AI 挖边界** — 点进 `Files` 对照源码，随手开关某条评论、切 `nit:` 语气，或按 `c` 拉出侧边栏，对着当前只读 worktree 直接追问逻辑漏洞。
+4. **先存 Pending 或确认后直接发布** — 在底部私密栏点发布，统一核对所有启用的评论与 **AI verified fixed** 线程后再真正提交到 GitHub。
+
+---
+
+## 隐私与安全
+
+Review Hub 从架构层确保你的代码与审阅草稿只留在自己的机器上：
+
+- **严格回环绑定 + 每会话鉴权** — HTTP/SSE 服务仅监听 `127.0.0.1`，所有 `/api/*` 请求均强制校验每次启动随机生成的 Bearer Token，以及 `Origin` 和 `Sec-Fetch-Site` 来源头。
+- **只读沙箱执行** — 所有 Agent 均在游离 worktree 中以只读权限启动，默认拒绝文件修改和危险 Shell 请求。
+- **零 Shell 字符串拼接** — `git`、`gh` 与各 Agent CLI 均通过 `execFile` / `spawn`（`shell: false`）以参数数组调用，并对仓库名、PR 号和 SHA 做严格格式校验。
+- **零外部遥测** — 本机各引擎的采纳率统计（`kept_verbatim`、`edited`、`dropped`）只保存在本地 SQLite 中（可通过 `review-hub stats` 查看），绝不向外发送任何数据。
+
+---
+
+## 常见问题
+
+### Review Hub 会把我的私有代码发给第三方中转服务器吗？
+
+不会。Review Hub 完全运行在你本机的 `127.0.0.1` 上：GitHub 读写直接走你本机的 `gh` CLI 凭据，AI 审阅直接调用你本机安装的 Agent CLI，中间没有任何 Review Hub 云端服务。
+
+### 我已经有 Claude Code、Codex 或 Antigravity 了，还需要配额外 API Key 吗？
+
+不需要。只要 `claude`、`codex` 或 `agy` 在你终端里本身能跑通，Review Hub 就能通过 `review-hub doctor` 自动识别并直接复用你现有的登录态或订阅。
+
+### 审别人的 PR 会把我本地没提交的分支切乱吗？
+
+绝对不会。Review Hub 要么基于本地仓库另外拉出一个游离 worktree（精准停在 PR 的 `headSha`），要么在 `~/.review-hub/repos/` 维护独立裸仓库缓存。你当前工作的目录和未提交改动丝毫不受影响。
+
+### PR 作者又推了新 commit 甚至 force-push 怎么办？
+
+Review Hub 会持续比对 `lastReviewedSha` 和最新的 `headSha`，一旦变化就在列表和报告页显示 `Delta` 提醒。点击 **Verify Fixes** 只会聚焦新提交区间与未解决线程；即使遇到 force-push 重写历史，也会平滑回退到完整 diff 复核。
+
+### 同时跑两个引擎 Cross-Check 会不会刷出一堆重复评论？
+
+不会。多引擎并发跑完后，Review Hub 会按文件路径、相近行号窗口（`±3` 行）和语义词法重合度自动归并去重，把两边都认定的问题合并成一条 **Consensus** 草稿，同时保留来源引擎标注。
+
+---
+
+## 参与贡献
+
+欢迎各种 PR —— 尤其是新的 `ForgeProvider` 适配（GitLab、Bitbucket）、更多 ACP 引擎预设以及交互体验打磨。提交前请先阅读 [ARCHITECTURE.md](./ARCHITECTURE.md) 了解架构契约，并遵循 [AGENTS.md](./AGENTS.md) 中的 Git Worktree 与 PR 工作流规范。
+
+---
+
+<p align="center">
+  <strong>觉得 Review Hub 好用？</strong><br />
+  <a href="https://github.com/DeanChensj/review-hub"><strong>★ 点个 Star 支持一下</strong></a>，不错过后续更新。<br /><br />
+  <a href="https://github.com/DeanChensj/review-hub/stargazers"><img src="https://img.shields.io/github/stars/DeanChensj/review-hub.svg?style=social" alt="Star DeanChensj/review-hub on GitHub" /></a>
+</p>
