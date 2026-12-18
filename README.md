@@ -10,10 +10,12 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/DeanChensj/review-hub/actions/workflows/ci.yml"><img src="https://github.com/DeanChensj/review-hub/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.0.0-339933?logo=nodedotjs&logoColor=white" alt="Node.js >= 22.0.0" />
   <img src="https://img.shields.io/badge/storage-100%25%20local%20SQLite-0969DA" alt="100% local SQLite" />
   <img src="https://img.shields.io/badge/harnesses-Claude%20%C2%B7%20Codex%20%C2%B7%20Agy%20%C2%B7%20ACP-1F6FEB" alt="Harnesses: Claude, Codex, Agy, ACP" />
-  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey" alt="Platforms: macOS, Linux, Windows" />
+  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey" alt="Platforms: macOS, Linux" />
   <a href="https://github.com/DeanChensj/review-hub/stargazers"><img src="https://img.shields.io/github/stars/DeanChensj/review-hub.svg" alt="GitHub stars" /></a>
   <a href="./AGENTS.md"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg" alt="PRs Welcome" /></a>
 </p>
@@ -88,6 +90,16 @@
 - **Two heads beat one (`Cross-Check`)** — Launch two or more harnesses concurrently on the same PR worktree. Overlapping bugs get promoted to **Consensus Findings**, while one-off hunches stay clearly labeled by engine.
 - **Know what actually got fixed (`Delta Verify Fixes`)** — When an author pushes follow-up commits, Review Hub diffs `lastReviewedSha..headSha` alongside unresolved threads and pre-checks **AI verified fixed** threads inside the publish modal.
 
+### How Review Hub Compares
+
+| Capability | **Review Hub** | CodeRabbit / Greptile | Graphite | Cerber |
+| :--- | :--- | :--- | :--- | :--- |
+| **Zero public PR spam** | ✅ Local SQLite drafts + explicit GitHub publish | ❌ Bot posts directly on team PRs | ⚠️ Stacked PR workflow, cloud comments | ❌ Single-pass bot review |
+| **Zero extra subscription** | ✅ Reuses local `claude` / `codex` / `agy` / ACP CLIs | ❌ Per-seat SaaS fee | ❌ Per-seat SaaS fee | ⚠️ Own API keys / single model |
+| **Multi-engine Cross-Check** | ✅ Consensus dedup across 2+ engines concurrently | ❌ Single vendor pipeline | ❌ Single vendor pipeline | ❌ Single engine |
+| **Worktree + Delta Verify Fixes** | ✅ Detached read-only worktree + incremental thread verify | ⚠️ Cloud clone, noisy re-reviews | ❌ No local agent worktree | ❌ Diff-only |
+| **Local-first privacy & telemetry** | ✅ `127.0.0.1` only, zero external telemetry | ❌ Cloud-hosted code indexing | ❌ Cloud-hosted | ⚠️ Partial / local CLI |
+
 ---
 
 ## How it works
@@ -114,17 +126,26 @@ Review Hub runs a lightweight Node.js daemon strictly on `127.0.0.1` paired with
 **Prerequisites:** Node.js `>= 22.0.0` (uses built-in `node:sqlite`, zero native builds), `git`, `gh` signed in via `gh auth login`, and at least one local agent CLI (`claude`, `codex`, `agy`, or custom ACP).
 
 ```bash
+# Check gh authentication and auto-detected local agent harnesses
+npx @deanchensj/review-hub doctor
+
+# Start the localhost cockpit on http://127.0.0.1:4317 (auto-opens browser on macOS and Linux)
+npx @deanchensj/review-hub
+```
+
+<details>
+<summary>Run from Source (git clone)</summary>
+
+```bash
 git clone https://github.com/DeanChensj/review-hub.git
 cd review-hub && npm ci && npm run build
-
-# Check gh authentication and auto-detected local agent harnesses
 node packages/server/dist/cli.js doctor
-
-# Start the localhost cockpit on http://127.0.0.1:4317 (auto-opens browser on macOS)
 npm start
 ```
 
 Optional: link `review-hub` globally so you can run it from any repository: `npm link -w @review-hub/server`.
+
+</details>
 
 <details>
 <summary>CLI Reference, Keyboard Shortcuts, Configuration &amp; Dev Commands</summary>
@@ -133,12 +154,13 @@ Optional: link `review-hub` globally so you can run it from any repository: `npm
 
 | Command | Description |
 | :--- | :--- |
-| `review-hub [serve] [--port <n>] [--no-open]` | Start localhost daemon & UI (default port: `4317`; auto-opens browser on macOS unless `--no-open`) |
+| `review-hub [serve] [--port <n>] [--no-open]` | Start localhost daemon & UI (default port: `4317`; auto-opens browser on macOS and Linux unless `--no-open`) |
 | `review-hub doctor` | Check `gh` auth and detected coding agent harnesses |
 | `review-hub inbox [--limit <n>] [--scope <all\|requested\|my_repos\|authored>]` | List GitHub PRs in the terminal |
 | `review-hub pr <url\|owner/repo#num> [--harness <id>] [--model <id>]` | Run a single-PR AI review |
 | `review-hub verify <url\|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>]` | Run incremental Delta Verify Fixes |
 | `review-hub stats` | Print local per-harness precision stats |
+| `review-hub --version` / `-v` | Print CLI version |
 
 ### Keyboard Shortcuts
 
@@ -151,7 +173,7 @@ Optional: link `review-hub` globally so you can run it from any repository: `npm
 | `d` | Toggle Diff Focus Mode |
 | `Cmd / Ctrl + Enter` | Save draft edit or send chat message |
 | `?` | Show keyboard shortcuts help |
-| `Esc` | Close active modal or drawer |
+| `Esc` | Close active modal or chat panel |
 
 ### Configuration (`~/.review-hub/config.json`)
 
@@ -185,7 +207,7 @@ State, bare repo caches, detached worktrees, SQLite storage, and config live und
 ### Development Commands
 
 ```bash
-npm run build       # Build shared, server, and web workspaces
+npm run build       # Build shared, server, web, and cli workspaces
 npm run typecheck   # Build shared types and typecheck server + web
 npm test            # Run Vitest test suite once
 npm run test:watch  # Run Vitest in watch mode

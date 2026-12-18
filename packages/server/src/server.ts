@@ -24,21 +24,9 @@ import {
 import { DraftThreadInput, ForgeProvider } from './forge/provider.js';
 import { HarnessRegistry } from './harness/driver.js';
 import { ReviewHubStore } from './store/db.js';
+import { getPackageVersion } from './version.js';
 
-const SERVER_VERSION = (() => {
-  try {
-    const thisDir = path.dirname(fileURLToPath(import.meta.url));
-    const pkgPath = path.resolve(thisDir, '../package.json');
-    const raw = fsSync.readFileSync(pkgPath, 'utf8');
-    const parsed = JSON.parse(raw) as { version?: unknown };
-    if (typeof parsed.version === 'string' && parsed.version.trim()) {
-      return parsed.version.trim();
-    }
-  } catch {
-    // Fall back to default version
-  }
-  return '0.1.0';
-})();
+const SERVER_VERSION = getPackageVersion();
 
 export interface ReviewHubServerOptions {
   forge: ForgeProvider;
@@ -155,6 +143,10 @@ class HttpError extends Error {
 
 function defaultStaticDir(): string {
   const thisDir = path.dirname(fileURLToPath(import.meta.url));
+  const packagedWebDist = path.resolve(thisDir, '../web-dist');
+  if (fsSync.existsSync(packagedWebDist)) {
+    return packagedWebDist;
+  }
   return path.resolve(thisDir, '../../web/dist');
 }
 

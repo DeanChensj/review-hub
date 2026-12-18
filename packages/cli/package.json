@@ -1,0 +1,46 @@
+{
+  "name": "@deanchensj/review-hub",
+  "version": "0.1.0",
+  "private": false,
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Local-first AI PR review cockpit for GitHub — reuse Claude Code, Codex, Antigravity & ACP CLIs with zero bot spam, Cross-Check consensus, and Delta Verify Fixes.",
+  "bin": {
+    "review-hub": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "web-dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "prepack": "node build.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DeanChensj/review-hub.git"
+  },
+  "homepage": "https://github.com/DeanChensj/review-hub#readme",
+  "bugs": {
+    "url": "https://github.com/DeanChensj/review-hub/issues"
+  },
+  "keywords": [
+    "code-review",
+    "github",
+    "pull-request",
+    "claude-code",
+    "codex",
+    "acp",
+    "ai-code-review",
+    "developer-tools",
+    "local-first"
+  ]
+}

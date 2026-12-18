@@ -10,10 +10,12 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/DeanChensj/review-hub/actions/workflows/ci.yml"><img src="https://github.com/DeanChensj/review-hub/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.0.0-339933?logo=nodedotjs&logoColor=white" alt="Node.js >= 22.0.0" />
   <img src="https://img.shields.io/badge/存储-100%25%20本地%20SQLite-0969DA" alt="100% 本地 SQLite" />
   <img src="https://img.shields.io/badge/支持引擎-Claude%20%C2%B7%20Codex%20%C2%B7%20Agy%20%C2%B7%20ACP-1F6FEB" alt="支持引擎：Claude, Codex, Agy, ACP" />
-  <img src="https://img.shields.io/badge/平台-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey" alt="平台：macOS, Linux, Windows" />
+  <img src="https://img.shields.io/badge/平台-macOS%20%7C%20Linux-lightgrey" alt="平台：macOS, Linux" />
   <a href="https://github.com/DeanChensj/review-hub/stargazers"><img src="https://img.shields.io/github/stars/DeanChensj/review-hub.svg" alt="GitHub stars" /></a>
   <a href="./AGENTS.md"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg" alt="PRs Welcome" /></a>
 </p>
@@ -54,7 +56,7 @@
         <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub 浅色主题界面：左侧多仓库 Inbox、顶部 Delta Verify 提示、AI Walkthrough 与 Action Plan 清单" />
       </td>
       <td align="center" width="50%">
-        <img src="./docs/assets/diff-drafts.png" width="420" alt="Diff 视图：行内 Consensus 私人草稿条、未解决 GitHub 线程与右侧 Ask AI 只读追问抽屉" />
+        <img src="./docs/assets/diff-drafts.png" width="420" alt="Diff 视图：行内 Consensus 私人草稿条、未解决 GitHub 线程与底部常驻 AI 对话栏" />
       </td>
     </tr>
     <tr valign="top">
@@ -88,6 +90,16 @@
 - **两个脑子交叉验毒（Cross-Check）** — 一键让 2 个及以上引擎同时审同一个 PR worktree。两边都抓到的真问题直接合并成 **Consensus（共识）** 草稿，单边脑补也能按引擎一眼分辨。
 - **作者补提交后，只验“到底修没修好”（Delta Verify Fixes）** — 新 commit 一推送进来，收件箱立即亮起 `Delta` 标记；只看 `lastReviewedSha..headSha` 的增量改动和未解决线程，并在发布弹窗里帮你把已修好的线程标上 **AI verified fixed**。
 
+### 与主流方案对比
+
+| 核心维度 | **Review Hub** | CodeRabbit / Greptile | Graphite | Cerber |
+| :--- | :--- | :--- | :--- | :--- |
+| **零公屏噪音** | ✅ 本地 SQLite 草稿 + 显式确认后发布 GitHub | ❌ Bot 直接评论在团队 PR | ⚠️ 堆叠 PR 工作流、云端评论 | ❌ 单次 Bot 评论 |
+| **零二次订阅** | ✅ 复用本机 `claude` / `codex` / `agy` / ACP CLI | ❌ 按席位 SaaS 付费 | ❌ 按席位 SaaS 付费 | ⚠️ 需自有 API Key / 单模型 |
+| **多引擎 Cross-Check** | ✅ 多引擎并发审查 + 共识去重降噪 | ❌ 单厂商流水线 | ❌ 单厂商流水线 | ❌ 单引擎 |
+| **隔离 Worktree + Delta 复核** | ✅ 游离只读 Worktree + 增量线程核验 | ⚠️ 云端克隆，重审偏吵 | ❌ 无本地 Agent Worktree | ❌ 仅看 Diff |
+| **本地隐私与遥测** | ✅ 仅监听 `127.0.0.1`，零外部遥测 | ❌ 云端代码索引 | ❌ 云端托管 | ⚠️ 部分本地 CLI |
+
 ---
 
 ## 工作原理
@@ -114,17 +126,26 @@ Review Hub 在你本机 `127.0.0.1` 上启动一个轻量的 Node.js 守护进�
 **环境要求：** Node.js `>= 22.0.0`（使用内置 `node:sqlite`，零 C++ 原生编译）、`git`、已完成 `gh auth login` 的 GitHub CLI，以及至少一个本地 Agent CLI（`claude`、`codex`、`agy` 或自定义 ACP）。
 
 ```bash
+# 检查 gh 登录态与本机自动检测到的 Agent 引擎
+npx @deanchensj/review-hub doctor
+
+# 启动本地驾驶舱（默认 http://127.0.0.1:4317；macOS 与 Linux 自动打开浏览器）
+npx @deanchensj/review-hub
+```
+
+<details>
+<summary>从源码运行（git clone）</summary>
+
+```bash
 git clone https://github.com/DeanChensj/review-hub.git
 cd review-hub && npm ci && npm run build
-
-# 检查 gh 登录态与本机自动检测到的 Agent 引擎
 node packages/server/dist/cli.js doctor
-
-# 启动本地驾驶舱（默认 http://127.0.0.1:4317；macOS 会自动打开浏览器）
 npm start
 ```
 
 可选：执行 `npm link -w @review-hub/server` 后，即可在任意目录直接运行 `review-hub`。
+
+</details>
 
 <details>
 <summary>CLI 命令、快捷键、配置说明（config.json）与开发命令</summary>
@@ -133,12 +154,13 @@ npm start
 
 | 命令 | 说明 |
 | :--- | :--- |
-| `review-hub [serve] [--port <n>] [--no-open]` | 启动本地服务与 Web UI（默认端口 `4317`；macOS 默认自动打开浏览器，传入 `--no-open` 可关闭） |
+| `review-hub [serve] [--port <n>] [--no-open]` | 启动本地服务与 Web UI（默认端口 `4317`；macOS 与 Linux 默认自动打开浏览器，传入 `--no-open` 可关闭） |
 | `review-hub doctor` | 检查 `gh` 登录态与本机可用的编码 Agent 引擎 |
 | `review-hub inbox [--limit <n>] [--scope <all\|requested\|my_repos\|authored>]` | 在终端列出 GitHub PR 收件箱 |
 | `review-hub pr <url\|owner/repo#num> [--harness <id>] [--model <id>]` | 对指定 PR 运行一次单引擎 AI Review |
 | `review-hub verify <url\|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>]` | 运行增量 Delta Verify Fixes 修复核验 |
 | `review-hub stats` | 打印本地各引擎采纳精度统计 |
+| `review-hub --version` / `-v` | 打印 CLI 版本号 |
 
 ### 快捷键
 
@@ -146,12 +168,12 @@ npm start
 | :--- | :--- |
 | `j` / `k` | 切换到上一个 / 下一个 PR |
 | `1` / `2` | 切换标签页（**Report** / **Files**） |
-| `c` | 打开 / 收起 **Ask AI** 对话抽屉 |
+| `c` | 聚焦底部常驻 AI 对话栏 |
 | `s` | 收藏 / 标记深度审阅当前 PR |
 | `d` | 切换 Diff 专注模式 |
 | `Cmd / Ctrl + Enter` | 保存草稿编辑或发送对话 |
 | `?` | 显示快捷键帮助面板 |
-| `Esc` | 关闭当前弹窗或抽屉 |
+| `Esc` | 关闭当前弹窗或对话面板 |
 
 ### 配置说明（`~/.review-hub/config.json`）
 
@@ -185,7 +207,7 @@ npm start
 ### 常用开发命令
 
 ```bash
-npm run build       # 构建 shared、server 与 web 三个包
+npm run build       # 构建 shared、server、web 与 cli 工作区
 npm run typecheck   # 构建 shared 类型并对 server + web 进行类型检查
 npm test            # 运行 Vitest 全量测试
 npm run test:watch  # 以监听模式运行 Vitest
@@ -199,7 +221,7 @@ npm run test:watch  # 以监听模式运行 Vitest
 
 1. **分诊多仓库收件箱** — 在 `All`、`Requested`、`My Repos`、`Authored` 间切换，添加自己关注的仓库，并一眼锁定带 `Delta` 标记的新增提交 PR。
 2. **单引擎速审或双引擎 Cross-Check** — 查看 AI 给出的整体 Verdict / Risk、Walkthrough、可折叠的只读工具调用轨迹，以及 **Action Plan Checklist**。
-3. **在 Split Diff 里改草稿、用 Ask AI 挖边界** — 点进 `Files` 对照源码，随手开关某条评论、切 `nit:` 语气，或按 `c` 拉出侧边栏，对着当前只读 worktree 直接追问逻辑漏洞。
+3. **在 Split Diff 里改草稿、用底部 AI 栏随时追问** — 点进 `Files` 对照源码，随手开关某条评论、切 `nit:` 语气，或按 `c` 聚焦底部常驻 AI 对话栏，对着当前只读 worktree 直接追问逻辑漏洞（无需先跑全量 review）。
 4. **先存 Pending 或确认后直接发布** — 在底部私密栏点发布，统一核对所有启用的评论与 **AI verified fixed** 线程后再真正提交到 GitHub。
 
 ---

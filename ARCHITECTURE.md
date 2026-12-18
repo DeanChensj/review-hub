@@ -114,6 +114,14 @@ All agent integrations implement `HarnessDriver` (`startSession` + optional `sen
 - **`claude` (`claude.ts`)**: Invokes Claude Code CLI with `--permission-mode plan` and restricted read-only tools.
 - **`codex` (`codex.ts`)**: Invokes Codex CLI with `--sandbox read-only` (and `exec --sandbox read-only resume` for follow-ups), and checks `OPENAI_API_KEY` or `codex login status` during detection so unauthenticated installs surface clearly in `review-hub doctor` and `SettingsMenu`.
 
+### Harness Protocol Comparison & Real-World Gotchas
+
+| Driver | Transport & Flags | Session Resume | Read-Only Enforcement | Notable Gotchas Discovered in Practice |
+| :--- | :--- | :--- | :--- | :--- |
+| **`claude`** | `-p --output-format stream-json --verbose --permission-mode plan --allowedTools Read,Glob,Grep,LS` (prompt on `stdin`) | `--resume <session_id>` | Plan mode + explicit tool allowlist (no write/bash) | Streams both `stream_event` deltas and final `assistant` blocks; driver sets `sawStreamEventText` so text is never double-emitted. |
+| **`codex`** | `exec --json --sandbox read-only --skip-git-repo-check -` (prompt on `stdin`) | `exec --sandbox read-only resume --json --skip-git-repo-check <thread_id> -` | OS-level `--sandbox read-only` | `--sandbox read-only` **must** precede the `resume` subcommand or CLI rejects flags. Desktop-bundled installs live under `/Applications/ChatGPT.app/.../codex`, and auth checks must parse `codex login status` in addition to `OPENAI_API_KEY`. |
+| **`agy` / ACP** | JSON-RPC 2.0 NDJSON over stdio (`initialize`, `session/new`, `session/prompt`) | `session/resume` or `session/load` per `agentCapabilities` | `clientCapabilities` disables `fs`/`terminal`; `session/request_permission` denies non-read kinds | History replay emits old `session/update` chunks during `session/load` — guarded with `suppressHistoryReplay`. Permission checks inspect structured tool `name` before display `title` so filenames like `create_user.ts` do not trigger false-positive write denials. |
+
 ### Multi-Harness Cross-Check
 `ReviewRunner.crossCheckPullRequest` launches 2+ harnesses concurrently on the same isolated worktree:
 - Matches findings across harnesses by file, overlapping line window (`±3` lines), and token overlap to surface high-confidence **Consensus Findings** alongside attributed **Single-Harness Findings**.
@@ -146,10 +154,11 @@ All agent integrations implement `HarnessDriver` (`startSession` + optional `sen
 ## 5. CLI Reference
 
 ```bash
-review-hub serve [--port 4317] [--no-open]   # Start localhost daemon + cockpit UI
+review-hub serve [--port 4317] [--no-open]   # Start localhost daemon + cockpit UI (auto-opens browser on macOS & Linux)
 review-hub doctor                            # Verify gh auth, node:sqlite, harnesses, and worktree paths
 review-hub inbox [--limit <n>]               # List open GitHub PR review requests in terminal
 review-hub pr <url|owner/repo#num> [opts]    # Run single-PR review (--harness, --model)
 review-hub verify <url|owner/repo#num>       # Run Delta Verify Fixes (--base <sha>, --harness, --model)
 review-hub stats                             # Print local per-harness acceptance precision table
+review-hub --version | -v                    # Print CLI version
 ```

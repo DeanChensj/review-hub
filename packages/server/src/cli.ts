@@ -7,8 +7,10 @@ import { ReviewRunner } from './core/review-runner.js';
 import { WorktreeManager } from './core/worktree.js';
 import { GitHubForgeProvider } from './forge/github.js';
 import { createDefaultHarnessRegistry } from './harness/registry.js';
+import { getBrowserOpenCommand } from './cli-utils.js';
 import { ReviewHubServer } from './server.js';
 import { ReviewHubStore } from './store/db.js';
+import { getPackageVersion } from './version.js';
 
 function printUsage(): void {
   console.log(
@@ -22,6 +24,7 @@ function printUsage(): void {
       '  review-hub pr <url|owner/repo#num> [--harness <id>] [--model <id>]',
       '  review-hub verify <url|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>]',
       '  review-hub stats',
+      '  review-hub --version | -v',
     ].join('\n'),
   );
 }
@@ -365,8 +368,9 @@ async function runServe(args: string[]): Promise<number> {
   console.log(`Review Hub Cockpit running at ${info.url}`);
   console.log('Localhost-only (127.0.0.1) with per-session Bearer auth.');
 
-  if (!noOpen && process.platform === 'darwin') {
-    execFile('open', [info.url], () => undefined);
+  const openCmd = getBrowserOpenCommand(process.platform);
+  if (!noOpen && openCmd) {
+    execFile(openCmd, [info.url], () => undefined);
   }
 
   await new Promise<void>((resolve) => {
@@ -389,6 +393,12 @@ async function main(): Promise<void> {
 
   if (cmd === '--help' || cmd === '-h') {
     printUsage();
+    process.exitCode = 0;
+    return;
+  }
+
+  if (cmd === '--version' || cmd === '-v') {
+    console.log(`review-hub v${getPackageVersion()}`);
     process.exitCode = 0;
     return;
   }
