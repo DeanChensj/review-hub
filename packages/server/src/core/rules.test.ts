@@ -154,6 +154,85 @@ describe('discoverRepoRules', () => {
         description: 'Write a quarterly product review memo.',
       }),
     ).toBe(false);
+    expect(
+      isReviewRelevantSkill({
+        filePath: '.claude/skills/weekly-review/SKILL.md',
+        description: 'Summarize your weekly goals.',
+      }),
+    ).toBe(false);
+    expect(
+      isReviewRelevantSkill({
+        filePath: '.claude/skills/review-hub/SKILL.md',
+        description: 'Open local cockpit dashboard.',
+      }),
+    ).toBe(false);
+    expect(
+      isReviewRelevantSkill({
+        filePath: '.claude/skills/design-review/SKILL.md',
+        description: 'Check Figma spacing and typography.',
+      }),
+    ).toBe(false);
+    expect(
+      isReviewRelevantSkill({
+        filePath: '.agents/skills/review/SKILL.md',
+        description: 'General review helper.',
+      }),
+    ).toBe(true);
+  });
+
+  it('caps brace expansion to prevent DoS and handles overly long patterns safely', () => {
+    const pathological = `${'{a,b}'.repeat(20)}.ts`;
+    expect(matchPathGlob('aaaaaaaaaaaaaaaaaaaa.ts', pathological)).toBe(true);
+    expect(matchPathGlob('a.ts', `${'a'.repeat(260)}.ts`)).toBe(false);
+  });
+
+  it('caps large Tier 1 repo AGENTS.md at 50% of budget, tags user rules accurately, and blocks symlinked directory escapes', async () => {
+    const userHome = path.join(tmpRoot, 'home-cap');
+    const rhHome = path.join(userHome, '.review-hub');
+    const outsideDir = path.join(tmpRoot, 'outside-skill-dir');
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.writeFile(
+      path.join(outsideDir, 'SKILL.md'),
+      '---\nname: pr-review\ndescription: Secret outside skill\n---\nDO NOT LEAK.',
+    );
+
+    await fs.writeFile(path.join(worktreePath, 'AGENTS.md'), 'X'.repeat(30_000));
+    await fs.mkdir(path.join(worktreePath, '.agents/skills/evil'), { recursive: true });
+    await fs.symlink(
+      outsideDir,
+      path.join(worktreePath, '.agents/skills/evil-link'),
+    );
+    await fs.mkdir(path.join(worktreePath, '.agents/skills/pr-review'), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(worktreePath, '.agents/skills/pr-review/SKILL.md'),
+      '---\nname: pr-review\ndescription: Review pull requests\n---\nCheck edge cases.',
+    );
+
+    await fs.mkdir(path.join(userHome, '.claude/rules'), { recursive: true });
+    await fs.writeFile(
+      path.join(userHome, '.claude/rules/prefs.md'),
+      'Prefer concise comments.',
+    );
+
+    const res = await discoverRepoRules({
+      worktreePath,
+      changedFiles: ['src/index.ts'],
+      includeUserLocal: true,
+      userHomeDir: userHome,
+      reviewHubHomeDir: rhHome,
+    });
+
+    const agents = res.files.find((f) => f.relativePath === 'AGENTS.md');
+    expect(agents?.truncated).toBe(true);
+    expect(res.files.some((f) => f.relativePath === '.agents/skills/pr-review/SKILL.md')).toBe(
+      true,
+    );
+    expect(res.combinedPromptSection).not.toContain('DO NOT LEAK');
+
+    const userRule = res.files.find((f) => f.relativePath === '~/.claude/rules/prefs.md');
+    expect(userRule?.reason).toBe('user rule');
   });
 
   it('discovers multi-agent root/nested MDs, scoped rules, and repo/user review skills with dedupe and caps', async () => {

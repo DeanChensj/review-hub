@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
-import { InboxScopeSchema } from '@review-hub/shared';
+import { InboxScopeSchema, type LinkedIssue, type PullRequestDetail } from '@review-hub/shared';
 import { loadConfig } from './config.js';
 import { DeltaVerifier } from './core/delta.js';
 import { ReviewRunner } from './core/review-runner.js';
@@ -58,15 +58,26 @@ function extractPositionalArgs(
   return positional;
 }
 
+function formatLinkedIssueBrief(issue: LinkedIssue, pr: PullRequestDetail): string {
+  const sameRepo =
+    issue.owner.toLowerCase() === pr.owner.toLowerCase() &&
+    issue.repo.toLowerCase() === pr.repo.toLowerCase();
+  const ref = sameRepo ? `#${issue.number}` : `${issue.owner}/${issue.repo}#${issue.number}`;
+  return `${ref} ${issue.title}`;
+}
+
 async function runDoctor(): Promise<number> {
   const config = await loadConfig();
   const forge = new GitHubForgeProvider();
   const registry = createDefaultHarnessRegistry(config);
 
+  const localContextEnabled = config.discoverLocalContext !== false;
   const [auth, harnesses, localContext] = await Promise.all([
     forge.checkAuth(),
     registry.detectAll(),
-    discoverLocalReviewContext({ extraSkillDirs: config.extraSkillDirs }),
+    localContextEnabled
+      ? discoverLocalReviewContext({ extraSkillDirs: config.extraSkillDirs })
+      : Promise.resolve([]),
   ]);
 
   console.log('GitHub Auth:');
@@ -92,7 +103,9 @@ async function runDoctor(): Promise<number> {
   }
 
   console.log('\nLocal Review Skills & Agent MDs:');
-  if (localContext.length === 0) {
+  if (!localContextEnabled) {
+    console.log('  (disabled via discoverLocalContext: false in config.json)');
+  } else if (localContext.length === 0) {
     console.log(
       '  (none detected — place custom rules in ~/.review-hub/REVIEW.md or skills in ~/.agents/skills/)',
     );
@@ -213,7 +226,7 @@ async function runPrReview(args: string[]): Promise<number> {
     console.log(
       `Linked Issues: ${
         res.pr.linkedIssues && res.pr.linkedIssues.length > 0
-          ? res.pr.linkedIssues.map((i) => `#${i.number} ${i.title}`).join(', ')
+          ? res.pr.linkedIssues.map((i) => formatLinkedIssueBrief(i, res.pr)).join(', ')
           : 'none'
       }`,
     );
@@ -321,7 +334,7 @@ async function runVerifyFixes(args: string[]): Promise<number> {
     console.log(
       `Linked Issues: ${
         res.pr.linkedIssues && res.pr.linkedIssues.length > 0
-          ? res.pr.linkedIssues.map((i) => `#${i.number} ${i.title}`).join(', ')
+          ? res.pr.linkedIssues.map((i) => formatLinkedIssueBrief(i, res.pr)).join(', ')
           : 'none'
       }`,
     );

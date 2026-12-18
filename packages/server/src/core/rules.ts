@@ -160,8 +160,10 @@ const ALLOWED_EXACT_FILENAMES = new Set([
 const NON_CODE_REVIEW_PATTERN =
   /\b(?:literature[-_\s]+review|product[-_\s]+review|app[-_\s]+store[-_\s]+review|performance[-_\s]+review|hr[-_\s]+review|book[-_\s]+review|movie[-_\s]+review|sprint[-_\s]+review|quarterly[-_\s]+review|business[-_\s]+review)\b/i;
 
+const EXACT_REVIEW_SLUG_PATTERN = /^review(?:er|ing)?$/i;
+
 const STRONG_REVIEW_NAME_PATTERN =
-  /(?:^|[-_\s/])(?:pr[-_\s]+review|code[-_\s]+review|pull[-_\s]+request[-_\s]+review|diff[-_\s]+review|security[-_\s]+review|architecture[-_\s]+review|review[-_\s]+pr|review[-_\s]+code|reviewer|review[-_\s]+checklist|review[-_\s]+rubric|review)(?:$|[-_\s/])/i;
+  /(?:^|[-_\s/])(?:(?:pr|pull[-_\s]?request|code|diff|patch|commit|mr|merge[-_\s]?request|security|arch(?:itecture)?|branch)[-_\s]*review(?:er|ing)?|review(?:er|ing)?[-_\s]*(?:pr|pull[-_\s]?request|code|diff|patch|commit|mr|changes|branch|checklist|rubric|skill|guide|guidelines))(?:$|[-_\s/])/i;
 
 const REVIEW_DESCRIPTION_PATTERN =
   /\b(?:review(?:ing|er|s)?|audit(?:ing)?)\b[\s\S]{0,60}\b(?:pull\s+requests?|prs?|code(?:\s+changes?|\s+base)?|diffs?|patches?|commits?)\b|\b(?:pull\s+requests?|prs?|code\s+changes?|diffs?|patches?)\b[\s\S]{0,60}\b(?:review(?:ing|er|s)?|audit(?:ing)?|checklist|rubric)\b/i;
@@ -206,19 +208,29 @@ function globToRegex(pattern: string): RegExp {
   return new RegExp(`^${escaped}$`);
 }
 
+const MAX_BRACE_EXPANSIONS = 64;
+
 function expandBraces(pattern: string): string[] {
-  const match = /\{([^{}]+)\}/.exec(pattern);
-  if (!match || match.index === undefined || !match[1]) {
-    return [pattern];
+  const results = [pattern];
+  let expandedCount = 0;
+
+  while (expandedCount < results.length) {
+    const current = results[expandedCount]!;
+    const match = /\{([^{}]+)\}/.exec(current);
+    if (!match || match.index === undefined || !match[1]) {
+      expandedCount += 1;
+      continue;
+    }
+    const prefix = current.slice(0, match.index);
+    const suffix = current.slice(match.index + match[0].length);
+    const parts = match[1].split(',').map((p) => p.trim());
+    const nextItems = parts.map((part) => `${prefix}${part}${suffix}`);
+    results.splice(expandedCount, 1, ...nextItems);
+    if (results.length >= MAX_BRACE_EXPANSIONS) {
+      return results.slice(0, MAX_BRACE_EXPANSIONS);
+    }
   }
-  const prefix = pattern.slice(0, match.index);
-  const suffix = pattern.slice(match.index + match[0].length);
-  const parts = match[1].split(',').map((p) => p.trim());
-  const expanded: string[] = [];
-  for (const part of parts) {
-    expanded.push(...expandBraces(`${prefix}${part}${suffix}`));
-  }
-  return expanded;
+  return results;
 }
 
 function singleGlobToRegex(pattern: string): RegExp {
@@ -257,7 +269,7 @@ function singleGlobToRegex(pattern: string): RegExp {
 export function matchPathGlob(filePath: string, pattern: string): boolean {
   const normFile = filePath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
   const normPattern = pattern.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
-  if (!normFile || !normPattern) {
+  if (!normFile || !normPattern || normPattern.length > 256) {
     return false;
   }
 
@@ -433,6 +445,14 @@ export interface ReviewSkillCheckInput {
   tags?: string[];
 }
 
+function matchesStrongReviewName(value: string): boolean {
+  const trimmed = value.trim();
+  return (
+    EXACT_REVIEW_SLUG_PATTERN.test(trimmed) ||
+    STRONG_REVIEW_NAME_PATTERN.test(trimmed)
+  );
+}
+
 export function isReviewRelevantSkill(meta: ReviewSkillCheckInput): boolean {
   const normalizedPath = meta.filePath.replace(/\\/g, '/');
   const baseName = path.posix.basename(normalizedPath, path.posix.extname(normalizedPath));
@@ -449,7 +469,9 @@ export function isReviewRelevantSkill(meta: ReviewSkillCheckInput): boolean {
   if (
     NON_CODE_REVIEW_PATTERN.test(descText) &&
     !CHINESE_REVIEW_PATTERN.test(combinedText) &&
-    !STRONG_REVIEW_NAME_PATTERN.test(idText)
+    !matchesStrongReviewName(skillSlug) &&
+    !(meta.name && matchesStrongReviewName(meta.name)) &&
+    !(meta.tags && meta.tags.some((t) => matchesStrongReviewName(t)))
   ) {
     return false;
   }
@@ -457,16 +479,13 @@ export function isReviewRelevantSkill(meta: ReviewSkillCheckInput): boolean {
   if (CHINESE_REVIEW_PATTERN.test(combinedText)) {
     return true;
   }
-  if (STRONG_REVIEW_NAME_PATTERN.test(skillSlug)) {
+  if (matchesStrongReviewName(skillSlug)) {
     return true;
   }
-  if (meta.name && STRONG_REVIEW_NAME_PATTERN.test(meta.name)) {
+  if (meta.name && matchesStrongReviewName(meta.name)) {
     return true;
   }
-  if (
-    meta.tags &&
-    meta.tags.some((t) => STRONG_REVIEW_NAME_PATTERN.test(t))
-  ) {
+  if (meta.tags && meta.tags.some((t) => matchesStrongReviewName(t))) {
     return true;
   }
   if (REVIEW_DESCRIPTION_PATTERN.test(descText)) {
@@ -553,26 +572,44 @@ async function resolveGlobCandidates(
 async function walkFilesUpToDepth(
   dirPath: string,
   maxDepth: number,
-  predicate: (fileName: string) => boolean,
+  predicate: (fileName: string, depth: number) => boolean,
+  allowedRoots?: string[],
 ): Promise<string[]> {
   const results: string[] = [];
+  const visitedDirs = new Set<string>();
+
+  const isAllowed = (realTarget: string): boolean =>
+    !allowedRoots ||
+    allowedRoots.length === 0 ||
+    allowedRoots.some((root) => isInsideRoot(root, realTarget));
 
   const visit = async (currentDir: string, depth: number): Promise<void> => {
+    let realCurrent: string;
+    try {
+      realCurrent = await fs.realpath(currentDir);
+    } catch {
+      return;
+    }
+    if (!isAllowed(realCurrent) || visitedDirs.has(realCurrent)) {
+      return;
+    }
+    visitedDirs.add(realCurrent);
+
     let entries;
     try {
-      entries = await fs.readdir(currentDir, { withFileTypes: true });
+      entries = await fs.readdir(realCurrent, { withFileTypes: true });
     } catch {
       return;
     }
     const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of sorted) {
-      const fullPath = path.join(currentDir, entry.name);
+      const fullPath = path.join(realCurrent, entry.name);
       if (entry.isFile() || entry.isSymbolicLink()) {
         try {
           const st = await fs.stat(fullPath);
-          if (st.isFile() && predicate(entry.name)) {
+          if (st.isFile() && predicate(entry.name, depth)) {
             results.push(fullPath);
-          } else if (st.isDirectory() && entry.isSymbolicLink() && depth < maxDepth) {
+          } else if (st.isDirectory() && depth < maxDepth) {
             await visit(fullPath, depth + 1);
           }
         } catch {
@@ -609,6 +646,7 @@ function shouldIncludeScopedRule(
   parsed: ParsedMarkdownFrontmatter,
   filePath: string,
   changedFiles: string[],
+  source: RuleSource,
 ): { include: boolean; reason?: string } {
   if (parsed.alwaysApply === true) {
     return { include: true, reason: 'alwaysApply rule' };
@@ -633,7 +671,7 @@ function shouldIncludeScopedRule(
     return relevant ? { include: true, reason: 'review rule' } : { include: false };
   }
 
-  return { include: true, reason: 'repo rule' };
+  return { include: true, reason: source === 'user' ? 'user rule' : 'repo rule' };
 }
 
 function buildCombinedPromptSection(files: DiscoveredRuleFile[]): string {
@@ -860,6 +898,7 @@ async function discoverUserLocalTiers(
         const ext = path.extname(name).toLowerCase();
         return ext === '.md' || ext === '.mdc';
       },
+      allowedHomeRoots,
     );
     for (const file of rhRuleFiles) {
       await collector.tryAddFile({
@@ -876,6 +915,7 @@ async function discoverUserLocalTiers(
       path.join(realReviewHubHome, 'skills'),
       3,
       (name) => name.toLowerCase() === 'skill.md',
+      allowedHomeRoots,
     );
     for (const file of rhSkillFiles) {
       await collector.tryAddFile({
@@ -916,7 +956,10 @@ async function discoverUserLocalTiers(
       const candidates = await walkFilesUpToDepth(
         realEntry,
         3,
-        (name) => name.toLowerCase() === 'skill.md' || path.extname(name).toLowerCase() === '.md',
+        (name, depth) =>
+          name.toLowerCase() === 'skill.md' ||
+          (depth === 0 && path.extname(name).toLowerCase() === '.md'),
+        [realEntry],
       );
       for (const file of candidates) {
         await collector.tryAddFile({
@@ -949,6 +992,7 @@ async function discoverUserLocalTiers(
         path.join(realUserHome, relDir),
         3,
         (name) => name.toLowerCase() === 'skill.md',
+        allowedHomeRoots,
       );
       for (const file of skillFiles) {
         await collector.tryAddFile({
@@ -976,6 +1020,7 @@ async function discoverUserLocalTiers(
         path.join(realUserHome, relDir),
         2,
         (name) => path.extname(name).toLowerCase() === '.md',
+        allowedHomeRoots,
       );
       for (const file of cmdFiles) {
         await collector.tryAddFile({
@@ -1006,6 +1051,7 @@ async function discoverUserLocalTiers(
           const ext = path.extname(name).toLowerCase();
           return ext === '.md' || ext === '.mdc';
         },
+        allowedHomeRoots,
       );
       for (const file of ruleFiles) {
         await collector.tryAddFile({
@@ -1015,7 +1061,7 @@ async function discoverUserLocalTiers(
           source: 'user',
           kind: 'rule',
           filter: (parsed, realFile) =>
-            shouldIncludeScopedRule(parsed, realFile, opts.changedFiles),
+            shouldIncludeScopedRule(parsed, realFile, opts.changedFiles, 'user'),
         });
       }
     }
@@ -1067,6 +1113,8 @@ export async function discoverRepoRules(
       path.relative(realRoot, realFile).replace(/\\/g, '/');
 
     // Tier 1: Configured rubricGlobs first, then well-known root agent MDs / review docs
+    const tier1MaxFileBytes =
+      maxTotalBytes >= 16_384 ? Math.floor(maxTotalBytes * 0.5) : undefined;
     const rootPatterns = [...rubricGlobs, ...WELL_KNOWN_REPO_ROOT_PATTERNS];
     const seenPatterns = new Set<string>();
     for (const pattern of rootPatterns) {
@@ -1081,6 +1129,7 @@ export async function discoverRepoRules(
           displayPath: displayRepoPath,
           source: 'repo',
           kind: classifyRepoRootFile(relCandidate),
+          maxFileBytes: tier1MaxFileBytes,
         });
       }
     }
@@ -1120,10 +1169,15 @@ export async function discoverRepoRules(
       if (!st || !isInsideRoot(realRoot, st)) {
         continue;
       }
-      const ruleFiles = await walkFilesUpToDepth(st, 2, (name) => {
-        const ext = path.extname(name).toLowerCase();
-        return ext === '.md' || ext === '.mdc';
-      });
+      const ruleFiles = await walkFilesUpToDepth(
+        st,
+        2,
+        (name) => {
+          const ext = path.extname(name).toLowerCase();
+          return ext === '.md' || ext === '.mdc';
+        },
+        [realRoot],
+      );
       for (const file of ruleFiles) {
         const relFile = path.relative(realRoot, file).replace(/\\/g, '/');
         await collector.tryAddFile({
@@ -1133,7 +1187,7 @@ export async function discoverRepoRules(
           source: 'repo',
           kind: 'rule',
           filter: (parsed) =>
-            shouldIncludeScopedRule(parsed, relFile, changedFiles),
+            shouldIncludeScopedRule(parsed, relFile, changedFiles, 'repo'),
         });
       }
     }
@@ -1149,6 +1203,7 @@ export async function discoverRepoRules(
         st,
         3,
         (name) => name.toLowerCase() === 'skill.md',
+        [realRoot],
       );
       for (const file of skillFiles) {
         await collector.tryAddFile({
@@ -1181,6 +1236,7 @@ export async function discoverRepoRules(
         st,
         2,
         (name) => path.extname(name).toLowerCase() === '.md',
+        [realRoot],
       );
       for (const file of cmdFiles) {
         await collector.tryAddFile({

@@ -140,8 +140,9 @@ export function extractReferencedIssuesFromText(
     return [];
   }
 
-  // Strip fenced code blocks and inline code spans before scanning for issue references.
+  // Strip fenced code blocks, inline code spans, and HTML comments before scanning for issue references.
   const stripped = text
+    .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`[^`\n]+`/g, ' ');
 
@@ -179,7 +180,7 @@ export function extractReferencedIssuesFromText(
   }
 
   const keywordRegex =
-    /\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|refs?|references?|relates?\s+to|related\s+to|part\s+of|tracks?|addresses?|issue|see)\b(?:\s*[:=]\s*|\s+)(?:([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+))?#(\d+)\b/gi;
+    /(?:\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?|refs?|references?|relates?\s+to|related\s+to|part\s+of|tracks?|addresses?|issue|see)\b(?:\s*[:=]\s*|\s+)|(?:修复|解决|关闭|关联|对应)(?:\s*[:：=]\s*|\s*))(?:([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+))?#(\d+)\b/gi;
   for (const match of stripped.matchAll(keywordRegex)) {
     const owner = match[1] ?? defaultOwner;
     const repo = match[2] ?? defaultRepo;

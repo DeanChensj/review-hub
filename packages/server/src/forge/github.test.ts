@@ -702,6 +702,8 @@ describe('GitHubForgeProvider', () => {
       'See https://github.com/acme/core/issues/56 for background.',
       'Also mentions https://github.com/acme/core/pull/78 which is a PR.',
       'Inline code `fixes #99` should be ignored.',
+      '<!-- Fixes #404 placeholder in template -->',
+      '修复 #88 并关联：team/svc#91',
       '```md',
       'Closes #100',
       '```',
@@ -712,6 +714,8 @@ describe('GitHubForgeProvider', () => {
       { owner: 'acme', repo: 'core', number: 56 },
       { owner: 'acme', repo: 'core', number: 12 },
       { owner: 'other-org', repo: 'lib', number: 34 },
+      { owner: 'acme', repo: 'core', number: 88 },
+      { owner: 'team', repo: 'svc', number: 91 },
     ]);
   });
 

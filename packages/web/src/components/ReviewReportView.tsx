@@ -22,7 +22,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { sanitizeUrl } from '../lib/markdown.js';
 import { stripRedundantReportHeader } from '../lib/report.js';
 import {
@@ -165,6 +165,12 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   const [contextOpen, setContextOpen] = useState(false);
   const [expandedIssueKey, setExpandedIssueKey] = useState<string | null>(null);
   const anyRunning = isRunning || crossCheckRunning;
+
+  useEffect(() => {
+    setExpandedIssueKey(null);
+    setContextOpen(false);
+    setTraceOpen(false);
+  }, [pr?.id]);
 
   const linkedIssues = pr?.linkedIssues ?? [];
   const contextSources = session?.contextSources ?? [];
@@ -472,7 +478,11 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
 
             {/* Lightweight collapsible Loaded Review Context strip */}
             {contextSources.length > 0 && (
-              <div className="mx-5 mb-3 overflow-hidden rounded-lg bg-[var(--rh-surface-2)]/65 text-xs">
+              <div
+                className={`mx-5 mb-3 overflow-hidden rounded-lg bg-[var(--rh-surface-2)]/65 text-xs ${
+                  !(verdict || summary) ? 'mt-4' : ''
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => setContextOpen((o) => !o)}
@@ -528,7 +538,11 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
 
             {/* Lightweight collapsible 1-line Read-Only Tool Trace */}
             {formattedTrace.length > 0 && (
-              <div className="mx-5 mb-4 overflow-hidden rounded-lg bg-[var(--rh-surface-2)]/65 text-xs">
+              <div
+                className={`mx-5 mb-4 overflow-hidden rounded-lg bg-[var(--rh-surface-2)]/65 text-xs ${
+                  !(verdict || summary || contextSources.length > 0) ? 'mt-4' : ''
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() => setTraceOpen((o) => !o)}
@@ -586,7 +600,10 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
             {cleanedWalkthrough && (
               <div
                 className={`px-5 pb-5 ${
-                  verdict || summary || formattedTrace.length > 0
+                  verdict ||
+                  summary ||
+                  contextSources.length > 0 ||
+                  formattedTrace.length > 0
                     ? 'border-t border-[var(--rh-border)] pt-4'
                     : 'pt-5'
                 }`}
