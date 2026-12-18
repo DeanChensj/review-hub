@@ -326,6 +326,13 @@ describe('ReviewHubServer', () => {
       }),
     });
     expect(badBatch.status).toBe(400);
+
+    const badPrRoute = await fetch(`${baseUrl}/api/prs/..%2Fbad/app/7`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    expect(badPrRoute.status).toBe(400);
   });
 
   it('supports inbox, starring, drafts CRUD, SSE live review, follow-up, and GitHub pending/publish', async () => {
