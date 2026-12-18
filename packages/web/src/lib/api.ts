@@ -1,0 +1,343 @@
+import type {
+  DraftComment,
+  HarnessInfo,
+  HarnessPrecisionStats,
+  PrLocalState,
+  PublishReviewAction,
+  PublishReviewResult,
+  PullRequestDetail,
+  PullRequestDiff,
+  PullRequestSummary,
+  ReviewHubConfig,
+  ReviewSession,
+  ReviewThread,
+  SessionMessage,
+  StreamEvent,
+} from '@review-hub/shared';
+
+export interface InboxPullRequest extends PullRequestSummary {
+  localState: PrLocalState | null;
+  activeDraftCount: number;
+}
+
+export interface HealthResponse {
+  ok: boolean;
+  auth: { authenticated: boolean; username?: string; host: string; reason?: string };
+  harnesses: HarnessInfo[];
+  config: ReviewHubConfig;
+  precisionStats: HarnessPrecisionStats[];
+}
+
+export interface PullRequestBundleResponse {
+  pr: PullRequestDetail;
+  diff: PullRequestDiff;
+  threads: ReviewThread[];
+  localState: PrLocalState | null;
+  sessions: ReviewSession[];
+  messagesBySession: Record<string, SessionMessage[]>;
+  drafts: DraftComment[];
+}
+
+export type ServerStreamEvent =
+  | StreamEvent
+  | { type: 'job_failed'; jobId: string; prId: string; error: string }
+  | {
+      type: 'batch_progress';
+      batchId: string;
+      prId: string;
+      status: 'started' | 'completed' | 'failed';
+    };
+
+export function getAuthToken(): string {
+  if (typeof document !== 'undefined') {
+    const meta = document.querySelector('meta[name="review-hub-token"]');
+    const content = meta?.getAttribute('content')?.trim();
+    if (content) {
+      return content;
+    }
+  }
+  const win = globalThis as unknown as { __REVIEW_HUB_TOKEN__?: string };
+  return win.__REVIEW_HUB_TOKEN__ ?? '';
+}
+
+async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getAuthToken();
+  const headers: Record<string, string> = {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+    ...((init.headers as Record<string, string>) ?? {}),
+  };
+
+  const res = await fetch(path, { ...init, headers });
+  const text = await res.text();
+  let parsed: unknown = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { error: text };
+    }
+  }
+
+  if (!res.ok) {
+    const errMsg =
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'error' in parsed &&
+      typeof (parsed as { error?: unknown }).error === 'string'
+        ? (parsed as { error: string }).error
+        : `HTTP ${res.status}`;
+    throw new Error(errMsg);
+  }
+
+  return parsed as T;
+}
+
+export function fetchHealth(): Promise<HealthResponse> {
+  return apiRequest<HealthResponse>('/api/health');
+}
+
+export function fetchInbox(limit = 30): Promise<{ prs: InboxPullRequest[] }> {
+  return apiRequest<{ prs: InboxPullRequest[] }>(`/api/inbox?limit=${limit}`);
+}
+
+export function resolvePrRef(ref: string): Promise<{
+  owner: string;
+  repo: string;
+  number: number;
+  pr: PullRequestDetail;
+}> {
+  return apiRequest('/api/inbox/resolve-pr', {
+    method: 'POST',
+    body: JSON.stringify({ ref }),
+  });
+}
+
+export function triggerBatchReview(input: {
+  prs: Array<{ owner: string; repo: string; number: number }>;
+  harnessId?: string;
+  model?: string;
+}): Promise<{ started: boolean; batchId: string; count: number }> {
+  return apiRequest('/api/inbox/batch-review', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function fetchPullRequestBundle(
+  owner: string,
+  repo: string,
+  number: number,
+): Promise<PullRequestBundleResponse> {
+  return apiRequest(
+    `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}`,
+  );
+}
+
+export function setPrStarred(
+  owner: string,
+  repo: string,
+  number: number,
+  starred: boolean,
+): Promise<{ localState: PrLocalState }> {
+  return apiRequest(
+    `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/star`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ starred }),
+    },
+  );
+}
+
+export function triggerPrReview(
+  owner: string,
+  repo: string,
+  number: number,
+  input: { harnessId?: string; model?: string },
+): Promise<{ started: boolean; jobId: string; prId: string }> {
+  return apiRequest(
+    `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/review`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function sendSessionFollowUp(
+  sessionId: string,
+  input: { question: string; model?: string },
+): Promise<{ started: boolean; jobId: string; sessionId: string }> {
+  return apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/followup`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function cancelSession(
+  sessionId: string,
+): Promise<{ cancelled: boolean }> {
+  return apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export function cancelJob(jobId: string): Promise<{ cancelled: boolean }> {
+  return apiRequest(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export function createHumanDraft(
+  owner: string,
+  repo: string,
+  number: number,
+  input: {
+    file: string;
+    line: number;
+    side: 'LEFT' | 'RIGHT';
+    severity: 'blocking' | 'nit' | 'style';
+    body: string;
+  },
+): Promise<{ draft: DraftComment }> {
+  return apiRequest(
+    `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/drafts`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function updateDraft(
+  draftId: string,
+  patch: Partial<
+    Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity' | 'line' | 'side'>
+  >,
+): Promise<{ draft: DraftComment }> {
+  return apiRequest(`/api/drafts/${encodeURIComponent(draftId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deleteDraft(draftId: string): Promise<{ deleted: boolean }> {
+  return apiRequest(`/api/drafts/${encodeURIComponent(draftId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function savePendingReview(
+  owner: string,
+  repo: string,
+  number: number,
+  input: { body?: string; draftIds?: string[] },
+): Promise<{ result: PublishReviewResult }> {
+  return apiRequest(
+    `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/pending-review`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function publishReview(
+  owner: string,
+  repo: string,
+  number: number,
+  input: {
+    action: Exclude<PublishReviewAction, 'PENDING'>;
+    body: string;
+    draftIds?: string[];
+    resolveThreadIds?: string[];
+  },
+): Promise<{ result: PublishReviewResult; drafts: DraftComment[] }> {
+  return apiRequest(
+    `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/publish-review`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+/**
+ * Subscribes to `/api/events` over authenticated `fetch()` streaming
+ * so the bearer token is sent in headers and never exposed in query URLs.
+ */
+export function subscribeEvents(
+  onEvent: (event: ServerStreamEvent) => void,
+  onStatus?: (connected: boolean) => void,
+): () => void {
+  let stopped = false;
+  let activeController: AbortController | null = null;
+  let retryDelayMs = 1000;
+
+  const connect = async (): Promise<void> => {
+    while (!stopped) {
+      activeController = new AbortController();
+      try {
+        const token = getAuthToken();
+        const res = await fetch('/api/events', {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          signal: activeController.signal,
+        });
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE HTTP ${res.status}`);
+        }
+        onStatus?.(true);
+        retryDelayMs = 1000;
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (!stopped) {
+          const { done, value } = await reader.read();
+          if (done) {
+            break;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split(/\r?\n\r?\n/);
+          buffer = frames.pop() ?? '';
+
+          for (const frame of frames) {
+            const dataLines = frame
+              .split(/\r?\n/)
+              .filter((line) => line.startsWith('data:'))
+              .map((line) => line.slice(5).trim());
+            if (dataLines.length === 0) {
+              continue;
+            }
+            const raw = dataLines.join('\n');
+            try {
+              const ev = JSON.parse(raw) as ServerStreamEvent;
+              onEvent(ev);
+            } catch {
+              // Ignore non-JSON frames
+            }
+          }
+        }
+      } catch {
+        // Reconnect below unless stopped
+      }
+
+      onStatus?.(false);
+      if (stopped) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, retryDelayMs));
+      retryDelayMs = Math.min(retryDelayMs * 2, 10_000);
+    }
+  };
+
+  void connect();
+
+  return () => {
+    stopped = true;
+    activeController?.abort();
+  };
+}

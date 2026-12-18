@@ -12,3 +12,4 @@ export * from './harness/acp.js';
 export * from './harness/claude.js';
 export * from './harness/codex.js';
 export * from './harness/registry.js';
+export * from './server.js';

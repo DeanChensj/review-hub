@@ -9,8 +9,9 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "build": "npm run build -w @review-hub/shared && npm run build -w @review-hub/server",
-    "typecheck": "npm run build -w @review-hub/shared && npm run typecheck -w @review-hub/server",
+    "build": "npm run build -w @review-hub/shared && npm run build -w @review-hub/server && npm run build -w @review-hub/web",
+    "typecheck": "npm run build -w @review-hub/shared && npm run typecheck -w @review-hub/server && npm run typecheck -w @review-hub/web",
+    "start": "node packages/server/dist/cli.js serve",
     "test": "vitest run",
     "test:watch": "vitest"
   },

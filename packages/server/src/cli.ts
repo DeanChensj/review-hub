@@ -1,9 +1,11 @@
 #!/usr/bin/env node
+import { execFile } from 'node:child_process';
 import { loadConfig } from './config.js';
 import { ReviewRunner } from './core/review-runner.js';
 import { WorktreeManager } from './core/worktree.js';
 import { GitHubForgeProvider } from './forge/github.js';
 import { createDefaultHarnessRegistry } from './harness/registry.js';
+import { ReviewHubServer } from './server.js';
 import { ReviewHubStore } from './store/db.js';
 
 function printUsage(): void {
@@ -12,6 +14,7 @@ function printUsage(): void {
       'Review Hub CLI (local-first AI PR review cockpit)',
       '',
       'Usage:',
+      '  review-hub [serve] [--port <n>] [--no-open]',
       '  review-hub doctor',
       '  review-hub inbox [--limit <n>]',
       '  review-hub pr <url|owner/repo#num> [--harness <id>] [--model <id>]',
@@ -194,14 +197,66 @@ async function runPrReview(args: string[]): Promise<number> {
   }
 }
 
+async function runServe(args: string[]): Promise<number> {
+  const portRaw = getFlagValue(args, '--port');
+  const port = portRaw ? Number(portRaw) : 4317;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    console.error(`Invalid --port value: ${portRaw}`);
+    return 1;
+  }
+  const noOpen = args.includes('--no-open');
+
+  const config = await loadConfig();
+  const forge = new GitHubForgeProvider();
+  const store = new ReviewHubStore();
+  const worktrees = new WorktreeManager({
+    getAuthToken: () => forge.getToken().catch(() => null),
+  });
+  const harnesses = createDefaultHarnessRegistry(config);
+  const server = new ReviewHubServer({
+    forge,
+    store,
+    worktrees,
+    harnesses,
+    config,
+    port,
+  });
+
+  const info = await server.start();
+  console.log(`Review Hub Cockpit running at ${info.url}`);
+  console.log('Localhost-only (127.0.0.1) with per-session Bearer auth.');
+
+  if (!noOpen && process.platform === 'darwin') {
+    execFile('open', [info.url], () => undefined);
+  }
+
+  await new Promise<void>((resolve) => {
+    const shutdown = async (): Promise<void> => {
+      await server.close();
+      store.close();
+      resolve();
+    };
+    process.once('SIGINT', () => void shutdown());
+    process.once('SIGTERM', () => void shutdown());
+  });
+
+  return 0;
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
   const rest = argv.slice(1);
 
-  if (!cmd || cmd === '--help' || cmd === '-h') {
+  if (cmd === '--help' || cmd === '-h') {
     printUsage();
     process.exitCode = 0;
+    return;
+  }
+
+  if (!cmd || cmd === 'serve' || cmd.startsWith('-')) {
+    const serveArgs = cmd === 'serve' ? rest : argv;
+    process.exitCode = await runServe(serveArgs);
     return;
   }
 

@@ -1,0 +1,230 @@
+import type {
+  DraftComment,
+  PublishReviewAction,
+  ReviewThread,
+} from '@review-hub/shared';
+import { AlertTriangle, CheckCircle2, Lock, Send, X } from 'lucide-react';
+import React, { useState } from 'react';
+
+interface PublishModalProps {
+  mode: 'pending' | 'publish';
+  prTitle: string;
+  drafts: DraftComment[];
+  threads: ReviewThread[];
+  defaultBody?: string;
+  onConfirmPending: (body: string, draftIds: string[]) => Promise<void>;
+  onConfirmPublish: (input: {
+    action: Exclude<PublishReviewAction, 'PENDING'>;
+    body: string;
+    draftIds: string[];
+    resolveThreadIds: string[];
+  }) => Promise<void>;
+  onClose: () => void;
+}
+
+export const PublishModal: React.FC<PublishModalProps> = ({
+  mode,
+  prTitle,
+  drafts,
+  threads,
+  defaultBody = '',
+  onConfirmPending,
+  onConfirmPublish,
+  onClose,
+}) => {
+  const enabledDrafts = drafts.filter((d) => d.enabled);
+  const unresolvedThreads = threads.filter((t) => !t.isResolved);
+
+  const [action, setAction] =
+    useState<Exclude<PublishReviewAction, 'PENDING'>>('COMMENT');
+  const [body, setBody] = useState(defaultBody);
+  const [resolveIds, setResolveIds] = useState<string[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const toggleThread = (id: string) => {
+    setResolveIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const handleConfirm = async () => {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const draftIds = enabledDrafts.map((d) => d.id);
+      if (mode === 'pending') {
+        await onConfirmPending(body, draftIds);
+      } else {
+        await onConfirmPublish({
+          action,
+          body,
+          draftIds,
+          resolveThreadIds: resolveIds,
+        });
+      }
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface)] p-4 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-[var(--rh-border)] pb-2.5">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            {mode === 'pending' ? (
+              <>
+                <Lock className="h-4 w-4 text-amber-500" />
+                Save Private GitHub Pending Review
+              </>
+            ) : (
+              <>
+                <Send className="h-4 w-4 text-[var(--rh-accent)]" />
+                Publish GitHub Review
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded p-1 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-3 space-y-3 text-xs">
+          <div className="text-[var(--rh-muted)]">
+            Target PR: <strong className="text-[var(--rh-text)]">{prTitle}</strong>
+          </div>
+
+          {mode === 'pending' ? (
+            <div className="flex items-start gap-2 rounded border border-amber-500/30 bg-amber-500/10 p-2 text-amber-700 dark:text-amber-300">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                Creates or replaces your private <code>PENDING</code> review on GitHub with{' '}
+                <strong>{enabledDrafts.length}</strong> inline comment(s). Not visible to the PR author until you submit on GitHub.
+              </span>
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <label className="block font-medium">Review Verdict</label>
+              <div className="grid grid-cols-3 gap-2">
+                {(['COMMENT', 'APPROVE', 'REQUEST_CHANGES'] as const).map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => setAction(opt)}
+                    className={`rounded border px-2 py-1.5 text-xs font-medium ${
+                      action === opt
+                        ? 'border-[var(--rh-accent)] bg-[var(--rh-accent)] text-white'
+                        : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text)]'
+                    }`}
+                  >
+                    {opt === 'REQUEST_CHANGES' ? 'Request Changes' : opt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label className="mb-1 block font-medium">Review Summary Body</label>
+            <textarea
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              rows={3}
+              placeholder="Optional summary comment..."
+              className="w-full rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-2 text-xs outline-none focus:border-[var(--rh-accent)]"
+            />
+          </div>
+
+          <div>
+            <div className="mb-1 font-medium">
+              Enabled Inline Comments ({enabledDrafts.length})
+            </div>
+            <div className="max-h-32 overflow-y-auto rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] divide-y divide-[var(--rh-border)]">
+              {enabledDrafts.length === 0 ? (
+                <div className="p-2 text-[var(--rh-muted)]">
+                  No inline comments selected.
+                </div>
+              ) : (
+                enabledDrafts.map((d) => (
+                  <div key={d.id} className="flex items-center gap-2 px-2 py-1">
+                    <span className="shrink-0 font-mono text-[11px] text-[var(--rh-accent)]">
+                      {d.file}:{d.line}
+                    </span>
+                    <span className="truncate">{d.body}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {mode === 'publish' && unresolvedThreads.length > 0 && (
+            <div>
+              <div className="mb-1 font-medium">
+                Resolve Existing Threads ({resolveIds.length}/{unresolvedThreads.length})
+              </div>
+              <div className="max-h-24 overflow-y-auto rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-1.5 space-y-1">
+                {unresolvedThreads.map((t) => (
+                  <label key={t.id} className="flex items-center gap-2 text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={resolveIds.includes(t.id)}
+                      onChange={() => toggleThread(t.id)}
+                      className="accent-[var(--rh-accent)]"
+                    />
+                    <span className="font-mono">{t.path}:{t.line ?? t.originalLine ?? '?'}</span>
+                    <span className="truncate text-[var(--rh-muted)]">
+                      {t.comments[0]?.body ?? ''}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <div className="rounded border border-rose-500/40 bg-rose-500/10 p-2 text-rose-500">
+              {error}
+            </div>
+          )}
+        </div>
+
+        <div className="mt-4 flex justify-end gap-2 border-t border-[var(--rh-border)] pt-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded border border-[var(--rh-border)] px-3 py-1.5 text-xs hover:bg-[var(--rh-surface-2)]"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => void handleConfirm()}
+            className="inline-flex items-center gap-1.5 rounded bg-[var(--rh-accent)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            {submitting
+              ? 'Syncing...'
+              : mode === 'pending'
+                ? 'Confirm Save Pending'
+                : 'Confirm Publish'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

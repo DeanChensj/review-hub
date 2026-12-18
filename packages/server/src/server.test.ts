@@ -1,0 +1,382 @@
+import { execFile as nodeExecFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { WorktreeManager } from './core/worktree.js';
+import { ForgeProvider } from './forge/provider.js';
+import { HarnessDriver, HarnessEvent, HarnessRegistry } from './harness/driver.js';
+import { ReviewHubServer } from './server.js';
+import { ReviewHubStore } from './store/db.js';
+
+const execFile = promisify(nodeExecFile);
+
+describe('ReviewHubServer', () => {
+  let tmpRoot: string;
+  let staticDir: string;
+  let localRepo: string;
+  let headSha: string;
+  let store: ReviewHubStore;
+  let server: ReviewHubServer;
+  let baseUrl: string;
+  let token: string;
+  let pendingSavedCount = 0;
+  let publishedCalls = 0;
+
+  beforeEach(async () => {
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'review-hub-srv-'));
+    staticDir = path.join(tmpRoot, 'web-dist');
+    await fs.mkdir(staticDir, { recursive: true });
+    await fs.writeFile(
+      path.join(staticDir, 'index.html'),
+      '<!doctype html><html><head><title>Test</title></head><body><div id="root"></div></body></html>',
+    );
+
+    localRepo = path.join(tmpRoot, 'repo');
+    await fs.mkdir(localRepo, { recursive: true });
+    await execFile('git', ['init', '-b', 'main', localRepo]);
+    await execFile('git', ['-C', localRepo, 'config', 'user.email', 't@example.com']);
+    await execFile('git', ['-C', localRepo, 'config', 'user.name', 'Tester']);
+    await fs.writeFile(path.join(localRepo, 'a.ts'), 'export const a = 1;\n');
+    await execFile('git', ['-C', localRepo, 'add', '.']);
+    await execFile('git', ['-C', localRepo, 'commit', '-m', 'init']);
+    headSha = (
+      await execFile('git', ['-C', localRepo, 'rev-parse', 'HEAD'])
+    ).stdout.trim();
+
+    store = new ReviewHubStore(':memory:');
+    pendingSavedCount = 0;
+    publishedCalls = 0;
+
+    const mockForge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'tester', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [
+          {
+            id: 'github:acme/app#7',
+            forge: 'github',
+            owner: 'acme',
+            repo: 'app',
+            number: 7,
+            title: 'Test PR #7',
+            url: 'https://github.com/acme/app/pull/7',
+            state: 'OPEN',
+            isDraft: false,
+            author: { login: 'alice' },
+            baseRef: 'main',
+            headRef: 'feat/test',
+            baseSha: headSha,
+            headSha,
+            additions: 1,
+            deletions: 0,
+            changedFiles: 1,
+            ciStatus: 'SUCCESS',
+            reviewState: 'NONE',
+            createdAt: '2026-12-17T00:00:00Z',
+            updatedAt: '2026-12-17T00:00:00Z',
+            labels: [],
+          },
+        ];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Test PR #7',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/test',
+          baseSha: headSha,
+          headSha,
+          additions: 1,
+          deletions: 0,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'NONE',
+          createdAt: '2026-12-17T00:00:00Z',
+          updatedAt: '2026-12-17T00:00:00Z',
+          labels: [],
+          body: 'PR body',
+          nodeId: 'PR_7',
+          commitsCount: 1,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: headSha,
+          headSha,
+          rawDiff: 'diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-export const a = 0;\n+export const a = 1;',
+          files: [
+            {
+              path: 'a.ts',
+              status: 'modified',
+              additions: 1,
+              deletions: 1,
+              isBinary: false,
+              patch:
+                'diff --git a/a.ts b/a.ts\n@@ -1,1 +1,1 @@\n-export const a = 0;\n+export const a = 1;',
+            },
+          ],
+        };
+      },
+      async getCommitRangeDiff() {
+        throw new Error('unused');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview(input) {
+        pendingSavedCount = input.threads.length;
+        return {
+          reviewId: 'REV_PENDING_1',
+          state: 'PENDING',
+          publishedCommentCount: input.threads.length,
+          resolvedThreadCount: 0,
+        };
+      },
+      async publishReview(input) {
+        publishedCalls += 1;
+        return {
+          reviewId: 'REV_PUB_1',
+          state: input.action,
+          publishedCommentCount: input.threads.length,
+          resolvedThreadCount: input.resolveThreadIds?.length ?? 0,
+        };
+      },
+      async resolveReviewThread() {},
+      parsePrUrl() {
+        return { owner: 'acme', repo: 'app', number: 7, host: 'github.com' };
+      },
+    };
+
+    const mockDriver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.5.17' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: 'ext-srv-1' };
+        yield {
+          type: 'text_delta',
+          delta:
+            'Walkthrough.\n```json:review_action_plan\n{"verdict":"LGTM with Nits","risk":"Low","summary":"Looks good.","draft_comments":[{"file":"a.ts","line":1,"side":"RIGHT","severity":"nit","message":"nit: document export"}]}\n```',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: 'ext-srv-1' };
+        yield {
+          type: 'text_delta',
+          delta:
+            'Follow-up answer.\n```json:review_action_plan\n{"verdict":"LGTM","risk":"Low","summary":"Verified clean.","draft_comments":[]}\n```',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+    };
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(mockDriver);
+
+    server = new ReviewHubServer({
+      forge: mockForge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-home') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/app': localRepo },
+        customAcpHarnesses: [],
+        rubricGlobs: ['AGENTS.md'],
+      },
+      port: 0,
+      token: 'test-session-token-1234',
+      staticDir,
+    });
+
+    const info = await server.start();
+    baseUrl = info.url;
+    token = info.token;
+  });
+
+  afterEach(async () => {
+    await server.close();
+    store.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('enforces Bearer auth, Origin, and Sec-Fetch-Site guardrails and injects token into HTML', async () => {
+    const htmlRes = await fetch(`${baseUrl}/`);
+    expect(htmlRes.status).toBe(200);
+    expect(htmlRes.headers.get('cache-control')).toBe('no-store');
+    const html = await htmlRes.text();
+    expect(html).toContain(`<meta name="review-hub-token" content="${token}" />`);
+
+    const unauth = await fetch(`${baseUrl}/api/health`);
+    expect(unauth.status).toBe(401);
+
+    const badOrigin = await fetch(`${baseUrl}/api/health`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Origin: 'https://evil.example',
+      },
+    });
+    expect(badOrigin.status).toBe(403);
+
+    const badFetchSite = await fetch(`${baseUrl}/api/health`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Sec-Fetch-Site': 'cross-site',
+      },
+    });
+    expect(badFetchSite.status).toBe(403);
+
+    const okRes = await fetch(`${baseUrl}/api/health`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Origin: baseUrl,
+        'Sec-Fetch-Site': 'same-origin',
+      },
+    });
+    expect(okRes.status).toBe(200);
+    const health = (await okRes.json()) as { ok: boolean; auth: { username: string } };
+    expect(health.ok).toBe(true);
+    expect(health.auth.username).toBe('tester');
+
+    const malformedUrl = await fetch(`${baseUrl}/%E0%A4%A`);
+    expect(malformedUrl.status).toBe(400);
+
+    const badBatch = await fetch(`${baseUrl}/api/inbox/batch-review`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        prs: [{ owner: '../evil', repo: 'app', number: 1 }],
+      }),
+    });
+    expect(badBatch.status).toBe(400);
+  });
+
+  it('supports inbox, starring, drafts CRUD, SSE live review, follow-up, and GitHub pending/publish', async () => {
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    const inboxRes = await fetch(`${baseUrl}/api/inbox`, { headers: authHeaders });
+    expect(inboxRes.status).toBe(200);
+    const inboxData = (await inboxRes.json()) as { prs: Array<{ id: string }> };
+    expect(inboxData.prs[0]?.id).toBe('github:acme/app#7');
+
+    // Star PR
+    const starRes = await fetch(`${baseUrl}/api/prs/acme/app/7/star`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ starred: true }),
+    });
+    expect(starRes.status).toBe(200);
+
+    // Connect SSE stream and trigger AI review
+    const sseController = new AbortController();
+    const sseRes = await fetch(`${baseUrl}/api/events`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: sseController.signal,
+    });
+    expect(sseRes.status).toBe(200);
+
+    const reviewRes = await fetch(`${baseUrl}/api/prs/acme/app/7/review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: 'agy' }),
+    });
+    expect(reviewRes.status).toBe(202);
+
+    // Read SSE until session_completed arrives
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let sseBuf = '';
+    let completedSessionId = '';
+    while (!completedSessionId) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      sseBuf += decoder.decode(value, { stream: true });
+      if (sseBuf.includes('"session_completed"')) {
+        const match = /"sessionId":"([^"]+)"/.exec(sseBuf);
+        if (match?.[1]) {
+          completedSessionId = match[1];
+        }
+      }
+    }
+    sseController.abort();
+    expect(completedSessionId).toBeTruthy();
+
+    // Create a human draft, save pending review, then publish
+    const createDraftRes = await fetch(`${baseUrl}/api/prs/acme/app/7/drafts`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        file: 'a.ts',
+        line: 1,
+        side: 'RIGHT',
+        severity: 'blocking',
+        body: 'Human comment',
+      }),
+    });
+    expect(createDraftRes.status).toBe(201);
+
+    const pendingRes = await fetch(`${baseUrl}/api/prs/acme/app/7/pending-review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ body: 'WIP pending' }),
+    });
+    expect(pendingRes.status).toBe(200);
+    expect(pendingSavedCount).toBe(2);
+
+    const publishRes = await fetch(`${baseUrl}/api/prs/acme/app/7/publish-review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        action: 'COMMENT',
+        body: 'Final review body',
+        resolveThreadIds: [],
+      }),
+    });
+    expect(publishRes.status).toBe(200);
+    expect(publishedCalls).toBe(1);
+
+    const statsRes = await fetch(`${baseUrl}/api/stats/precision`, {
+      headers: authHeaders,
+    });
+    const statsJson = (await statsRes.json()) as {
+      stats: Array<{ harnessId: string; keptVerbatim: number }>;
+    };
+    expect(statsJson.stats[0]).toMatchObject({
+      harnessId: 'agy',
+      keptVerbatim: 1,
+    });
+
+    // Follow-up endpoint
+    const followRes = await fetch(
+      `${baseUrl}/api/sessions/${completedSessionId}/followup`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ question: 'Re-check line 1?' }),
+      },
+    );
+    expect(followRes.status).toBe(202);
+  });
+});

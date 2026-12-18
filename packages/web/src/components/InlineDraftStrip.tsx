@@ -1,0 +1,193 @@
+import type { DraftComment } from '@review-hub/shared';
+import { Check, Pencil, Sparkles, Trash2, X } from 'lucide-react';
+import React, { useState } from 'react';
+
+interface InlineDraftStripProps {
+  draft: DraftComment;
+  onUpdate: (
+    draftId: string,
+    patch: Partial<Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity'>>,
+  ) => Promise<void>;
+  onDelete: (draftId: string) => Promise<void>;
+}
+
+function severityStyle(severity: DraftComment['severity']): string {
+  switch (severity) {
+    case 'blocking':
+      return 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30';
+    case 'style':
+      return 'bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-500/30';
+    default:
+      return 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30';
+  }
+}
+
+export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
+  draft,
+  onUpdate,
+  onDelete,
+}) => {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(draft.body);
+  const [saving, setSaving] = useState(false);
+
+  const hasNitPrefix = /^\s*nit:\s*/i.test(draft.body);
+
+  const handleSave = async () => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setSaving(true);
+    try {
+      await onUpdate(draft.id, {
+        body: trimmed,
+        isNit: /^\s*nit:\s*/i.test(trimmed) || draft.isNit,
+      });
+      setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleNitPrefix = async () => {
+    const nextBody = hasNitPrefix
+      ? draft.body.replace(/^\s*nit:\s*/i, '')
+      : `nit: ${draft.body}`;
+    setText(nextBody);
+    await onUpdate(draft.id, {
+      body: nextBody,
+      isNit: !hasNitPrefix,
+      severity: !hasNitPrefix ? 'nit' : draft.severity,
+    });
+  };
+
+  return (
+    <div
+      className={`my-1 rounded border px-2.5 py-2 text-xs shadow-xs transition ${
+        draft.enabled
+          ? 'border-[var(--rh-accent)]/40 bg-[var(--rh-surface)]'
+          : 'border-[var(--rh-border)] bg-[var(--rh-surface-2)]/60 opacity-65'
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={draft.enabled}
+            onChange={(e) => void onUpdate(draft.id, { enabled: e.target.checked })}
+            title="Include this private draft when saving/publishing"
+            className="h-3.5 w-3.5 accent-[var(--rh-accent)]"
+          />
+          <span
+            className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${severityStyle(draft.severity)}`}
+          >
+            {draft.severity}
+          </span>
+          <span className="inline-flex items-center gap-1 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
+            {draft.source === 'human' ? (
+              'human draft'
+            ) : (
+              <>
+                <Sparkles className="h-2.5 w-2.5" />
+                {draft.harnessIds.join('+') || 'ai'}
+              </>
+            )}
+          </span>
+          <span className="font-mono text-[10px] text-[var(--rh-muted)]">
+            L{draft.line} ({draft.side})
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => void handleToggleNitPrefix()}
+            title="Toggle nit: prefix"
+            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] transition ${
+              hasNitPrefix
+                ? 'border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                : 'border-[var(--rh-border)] text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
+            }`}
+          >
+            nit:
+          </button>
+          {!editing && (
+            <button
+              type="button"
+              onClick={() => {
+                setText(draft.body);
+                setEditing(true);
+              }}
+              title="Edit draft comment"
+              className="rounded p-1 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)] hover:text-[var(--rh-text)]"
+            >
+              <Pencil className="h-3 w-3" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void onDelete(draft.id)}
+            title="Delete draft"
+            className="rounded p-1 text-[var(--rh-muted)] hover:bg-rose-500/15 hover:text-rose-500"
+          >
+            <Trash2 className="h-3 w-3" />
+          </button>
+        </div>
+      </div>
+
+      {editing ? (
+        <div className="mt-2 space-y-1.5">
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows={3}
+            autoFocus
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                void handleSave();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setEditing(false);
+                setText(draft.body);
+              }
+            }}
+            className="w-full rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-2 font-sans text-xs outline-none focus:border-[var(--rh-accent)]"
+          />
+          <div className="flex items-center justify-between text-[11px] text-[var(--rh-muted)]">
+            <span>Cmd/Ctrl+Enter to save · Esc to cancel</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing(false);
+                  setText(draft.body);
+                }}
+                className="inline-flex items-center gap-1 rounded border border-[var(--rh-border)] px-2 py-0.5 text-xs hover:bg-[var(--rh-surface-2)]"
+              >
+                <X className="h-3 w-3" /> Cancel
+              </button>
+              <button
+                type="button"
+                disabled={saving || !text.trim()}
+                onClick={() => void handleSave()}
+                className="inline-flex items-center gap-1 rounded bg-[var(--rh-accent)] px-2 py-0.5 text-xs font-medium text-white disabled:opacity-40"
+              >
+                <Check className="h-3 w-3" /> Save
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div
+          onClick={() => {
+            setText(draft.body);
+            setEditing(true);
+          }}
+          className="mt-1.5 cursor-text whitespace-pre-wrap font-sans text-xs leading-relaxed text-[var(--rh-text)]"
+        >
+          {draft.body}
+        </div>
+      )}
+    </div>
+  );
+};

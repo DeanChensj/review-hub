@@ -1,0 +1,239 @@
+export type DiffLineType = 'context' | 'add' | 'del';
+
+export interface ParsedDiffLine {
+  type: DiffLineType;
+  leftLine: number | null;
+  rightLine: number | null;
+  content: string;
+}
+
+export interface ParsedHunk {
+  header: string;
+  oldStart: number;
+  newStart: number;
+  lines: ParsedDiffLine[];
+}
+
+export interface WordSegment {
+  text: string;
+  changed: boolean;
+}
+
+export interface SplitDiffRow {
+  left: ParsedDiffLine | null;
+  right: ParsedDiffLine | null;
+  leftWords?: WordSegment[];
+  rightWords?: WordSegment[];
+}
+
+const HUNK_HEADER_REGEX = /^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@(.*)$/;
+
+export function parsePatchHunks(patch: string): ParsedHunk[] {
+  if (!patch.trim()) {
+    return [];
+  }
+
+  const rawLines = patch.split(/\r?\n/);
+  const hunks: ParsedHunk[] = [];
+  let current: ParsedHunk | null = null;
+  let leftLine = 0;
+  let rightLine = 0;
+
+  for (const line of rawLines) {
+    const match = HUNK_HEADER_REGEX.exec(line);
+    if (match?.[1] && match[3]) {
+      leftLine = Number(match[1]);
+      rightLine = Number(match[3]);
+      current = {
+        header: line,
+        oldStart: leftLine,
+        newStart: rightLine,
+        lines: [],
+      };
+      hunks.push(current);
+      continue;
+    }
+
+    if (!current) {
+      continue;
+    }
+
+    if (line.startsWith('\\ No newline at end of file')) {
+      continue;
+    }
+
+    if (line.startsWith(' ')) {
+      current.lines.push({
+        type: 'context',
+        leftLine,
+        rightLine,
+        content: line.slice(1),
+      });
+      leftLine += 1;
+      rightLine += 1;
+    } else if (line.startsWith('-')) {
+      current.lines.push({
+        type: 'del',
+        leftLine,
+        rightLine: null,
+        content: line.slice(1),
+      });
+      leftLine += 1;
+    } else if (line.startsWith('+')) {
+      current.lines.push({
+        type: 'add',
+        leftLine: null,
+        rightLine,
+        content: line.slice(1),
+      });
+      rightLine += 1;
+    }
+  }
+
+  return hunks;
+}
+
+function tokenizeWords(input: string): string[] {
+  if (!input) return [];
+  return input.match(/[A-Za-z0-9_]+|\s+|[^\sA-Za-z0-9_]/g) ?? [input];
+}
+
+function mergeSegments(segments: WordSegment[]): WordSegment[] {
+  const merged: WordSegment[] = [];
+  for (const seg of segments) {
+    if (!seg.text) continue;
+    const prev = merged[merged.length - 1];
+    if (prev && prev.changed === seg.changed) {
+      prev.text += seg.text;
+    } else {
+      merged.push({ ...seg });
+    }
+  }
+  return merged;
+}
+
+/**
+ * Computes fast token/word-level intraline diff segments between a removed line
+ * and an added line using LCS over tokens (bounded for huge minified lines).
+ */
+export function computeWordDiff(
+  oldLine: string,
+  newLine: string,
+): { left: WordSegment[]; right: WordSegment[] } {
+  if (oldLine === newLine) {
+    return {
+      left: [{ text: oldLine, changed: false }],
+      right: [{ text: newLine, changed: false }],
+    };
+  }
+
+  const a = tokenizeWords(oldLine);
+  const b = tokenizeWords(newLine);
+
+  if (a.length * b.length > 20_000) {
+    return {
+      left: oldLine ? [{ text: oldLine, changed: true }] : [],
+      right: newLine ? [{ text: newLine, changed: true }] : [],
+    };
+  }
+
+  const m = a.length;
+  const n = b.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () =>
+    new Array<number>(n + 1).fill(0),
+  );
+
+  for (let i = m - 1; i >= 0; i--) {
+    const row = dp[i]!;
+    const nextRow = dp[i + 1]!;
+    for (let j = n - 1; j >= 0; j--) {
+      if (a[i] === b[j]) {
+        row[j] = 1 + (nextRow[j + 1] ?? 0);
+      } else {
+        row[j] = Math.max(nextRow[j] ?? 0, row[j + 1] ?? 0);
+      }
+    }
+  }
+
+  const leftSegs: WordSegment[] = [];
+  const rightSegs: WordSegment[] = [];
+  let i = 0;
+  let j = 0;
+
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      leftSegs.push({ text: a[i]!, changed: false });
+      rightSegs.push({ text: b[j]!, changed: false });
+      i += 1;
+      j += 1;
+    } else if ((dp[i + 1]?.[j] ?? 0) >= (dp[i]?.[j + 1] ?? 0)) {
+      leftSegs.push({ text: a[i]!, changed: true });
+      i += 1;
+    } else {
+      rightSegs.push({ text: b[j]!, changed: true });
+      j += 1;
+    }
+  }
+  while (i < m) {
+    leftSegs.push({ text: a[i]!, changed: true });
+    i += 1;
+  }
+  while (j < n) {
+    rightSegs.push({ text: b[j]!, changed: true });
+    j += 1;
+  }
+
+  return {
+    left: mergeSegments(leftSegs),
+    right: mergeSegments(rightSegs),
+  };
+}
+
+/**
+ * Aligns unified hunk lines into side-by-side rows and attaches intraline
+ * word-diff highlights for paired deletion/addition blocks.
+ */
+export function buildSplitRows(lines: ParsedDiffLine[]): SplitDiffRow[] {
+  const rows: SplitDiffRow[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const cur = lines[i]!;
+    if (cur.type === 'context') {
+      rows.push({ left: cur, right: cur });
+      i += 1;
+      continue;
+    }
+
+    const dels: ParsedDiffLine[] = [];
+    while (i < lines.length && lines[i]?.type === 'del') {
+      dels.push(lines[i]!);
+      i += 1;
+    }
+
+    const adds: ParsedDiffLine[] = [];
+    while (i < lines.length && lines[i]?.type === 'add') {
+      adds.push(lines[i]!);
+      i += 1;
+    }
+
+    const count = Math.max(dels.length, adds.length);
+    for (let k = 0; k < count; k++) {
+      const left = dels[k] ?? null;
+      const right = adds[k] ?? null;
+      if (left && right) {
+        const words = computeWordDiff(left.content, right.content);
+        rows.push({
+          left,
+          right,
+          leftWords: words.left,
+          rightWords: words.right,
+        });
+      } else {
+        rows.push({ left, right });
+      }
+    }
+  }
+
+  return rows;
+}
