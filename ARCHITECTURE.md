@@ -136,7 +136,7 @@ All agent integrations implement `HarnessDriver` (`startSession` + optional `sen
 
 ### 100% Local Precision Telemetry
 - **Zero External Telemetry**: All draft outcomes are stored exclusively in local SQLite (`precision_events`).
-- Tracks `kept_verbatim`, `edited`, and `dropped` counts per `harnessId` when drafts are modified, disabled, deleted, or published, exposed via `GET /api/stats/precision`, `review-hub stats`, and the in-app **Precision Stats** modal (`SettingsMenu` / top-bar icon).
+- Tracks `kept_verbatim`, `edited`, and `dropped` counts per `harnessId` when drafts are modified, disabled, deleted, or published, loaded on demand via `GET /api/stats/precision`, `review-hub stats`, and the in-app **Precision Stats** modal in `SettingsMenu`.
 
 ---
 

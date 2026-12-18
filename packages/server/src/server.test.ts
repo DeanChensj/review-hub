@@ -310,6 +310,7 @@ describe('ReviewHubServer', () => {
     expect(typeof health.version).toBe('string');
     expect(health.version?.length).toBeGreaterThan(0);
     expect(health.auth.username).toBe('tester');
+    expect(health).not.toHaveProperty('precisionStats');
 
     const malformedUrl = await fetch(`${baseUrl}/%E0%A4%A`);
     expect(malformedUrl.status).toBe(400);

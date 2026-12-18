@@ -7,7 +7,7 @@ import {
   Settings,
   Sun,
 } from 'lucide-react';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { HealthResponse } from '../lib/api.js';
 
 export type ThemePreference = 'light' | 'dark' | 'system';
@@ -61,17 +61,6 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [open]);
-
-  const precisionByHarness = useMemo(() => {
-    const map = new Map<string, { acceptanceRate: number; totalDrafts: number }>();
-    for (const stat of health?.precisionStats ?? []) {
-      map.set(stat.harnessId, {
-        acceptanceRate: stat.acceptanceRate,
-        totalDrafts: stat.totalDrafts,
-      });
-    }
-    return map;
-  }, [health?.precisionStats]);
 
   const version = health?.version ?? '0.1.0';
   const harnesses = health?.harnesses ?? [];
@@ -158,7 +147,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
             </div>
           </div>
 
-          {/* 3. Detected Engines & Precision */}
+          {/* 3. Detected Engines */}
           {harnesses.length > 0 && (
             <>
               <div className="my-3 border-t border-[var(--rh-border)]" />
@@ -167,37 +156,26 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
                   Engines
                 </div>
                 <div className="space-y-1.5">
-                  {harnesses.map((h) => {
-                    const stat = precisionByHarness.get(h.id);
-                    return (
-                      <div
-                        key={h.id}
-                        className="flex items-center justify-between gap-2 text-[11px]"
-                      >
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <span
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                              h.available ? 'bg-emerald-500' : 'bg-[var(--rh-muted)]'
-                            }`}
-                          />
-                          <span className="font-mono font-medium text-[var(--rh-text)]">
-                            {h.id}
-                          </span>
-                          {stat && stat.totalDrafts > 0 && (
-                            <span
-                              className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--rh-muted)]"
-                              title={`${stat.totalDrafts} published/dropped AI drafts`}
-                            >
-                              {Math.round(stat.acceptanceRate * 100)}% kept
-                            </span>
-                          )}
+                  {harnesses.map((h) => (
+                    <div
+                      key={h.id}
+                      className="flex items-center justify-between gap-2 text-[11px]"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            h.available ? 'bg-emerald-500' : 'bg-[var(--rh-muted)]'
+                          }`}
+                        />
+                        <span className="font-mono font-medium text-[var(--rh-text)]">
+                          {h.id}
                         </span>
-                        <span className="truncate font-mono text-[10px] tabular-nums text-[var(--rh-muted)]">
-                          {h.available ? h.version ?? 'available' : 'unavailable'}
-                        </span>
-                      </div>
-                    );
-                  })}
+                      </span>
+                      <span className="truncate font-mono text-[10px] tabular-nums text-[var(--rh-muted)]">
+                        {h.available ? h.version ?? 'available' : 'unavailable'}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </div>
             </>
