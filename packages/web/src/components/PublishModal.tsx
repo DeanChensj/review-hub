@@ -78,15 +78,15 @@ export const PublishModal: React.FC<PublishModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface)] p-4 shadow-xl"
+        className="rh-popover-in w-full max-w-lg rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-5 shadow-[var(--rh-shadow-modal)]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[var(--rh-border)] pb-2.5">
-          <div className="flex items-center gap-2 text-sm font-semibold">
+        <div className="flex items-center justify-between border-b border-[var(--rh-border)] pb-3">
+          <div className="flex items-center gap-2 text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
             {mode === 'pending' ? (
               <>
                 <Lock className="h-4 w-4 text-amber-500" />
@@ -102,84 +102,98 @@ export const PublishModal: React.FC<PublishModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)]"
+            aria-label="Close modal"
+            className="rounded-md p-1 text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="mt-3 space-y-3 text-xs">
+        <div className="mt-3.5 space-y-3.5 text-xs">
           <div className="text-[var(--rh-muted)]">
             Target PR: <strong className="text-[var(--rh-text)]">{prTitle}</strong>
           </div>
 
           {mode === 'pending' ? (
-            <div className="flex items-start gap-2 rounded border border-amber-500/30 bg-amber-500/10 p-2 text-amber-700 dark:text-amber-300">
+            <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 p-2.5 text-amber-700 dark:text-amber-300">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>
                 Creates or replaces your private <code>PENDING</code> review on GitHub with{' '}
-                <strong>{enabledDrafts.length}</strong> inline comment(s). Not visible to the PR author until you submit on GitHub.
+                <strong className="tabular-nums">{enabledDrafts.length}</strong> inline comment(s). Not visible to the PR author until you submit on GitHub.
               </span>
             </div>
           ) : (
-            <div className="space-y-2">
-              <div className="flex items-start gap-2 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-2 text-[var(--rh-muted)]">
+            <div className="space-y-2.5">
+              <div className="flex items-start gap-2 rounded-lg bg-[var(--rh-surface-2)]/70 p-2.5 text-[var(--rh-muted)]">
                 <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
                 <span>
                   Local only until now — confirming below posts this review and{' '}
-                  <strong className="text-[var(--rh-text)]">{enabledDrafts.length}</strong>{' '}
+                  <strong className="tabular-nums text-[var(--rh-text)]">{enabledDrafts.length}</strong>{' '}
                   selected comment(s) to GitHub.
                 </span>
               </div>
               <div className="space-y-1.5">
-                <label className="block font-medium">Review Verdict</label>
+                <label className="block text-[11px] font-medium text-[var(--rh-text-secondary)]">
+                  Review Verdict
+                </label>
                 <div className="grid grid-cols-3 gap-2">
-                  {(['COMMENT', 'APPROVE', 'REQUEST_CHANGES'] as const).map((opt) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => setAction(opt)}
-                      className={`rounded border px-2 py-1.5 text-xs font-medium ${
-                        action === opt
-                          ? 'border-[var(--rh-accent)] bg-[var(--rh-accent)] text-white'
-                          : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text)]'
-                      }`}
-                    >
-                      {opt === 'REQUEST_CHANGES' ? 'Request Changes' : opt}
-                    </button>
-                  ))}
+                  {(['COMMENT', 'APPROVE', 'REQUEST_CHANGES'] as const).map((opt) => {
+                    const selected = action === opt;
+                    const activeCls =
+                      opt === 'APPROVE'
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : opt === 'REQUEST_CHANGES'
+                          ? 'border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                          : 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]';
+                    return (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => setAction(opt)}
+                        className={`rounded-md border px-2 py-1.5 text-xs font-medium transition ${
+                          selected
+                            ? activeCls
+                            : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
+                        }`}
+                      >
+                        {opt === 'REQUEST_CHANGES' ? 'Request Changes' : opt}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>
           )}
 
           <div>
-            <label className="mb-1 block font-medium">Review Summary Body</label>
+            <label className="mb-1.5 block text-[11px] font-medium text-[var(--rh-text-secondary)]">
+              Review Summary Body
+            </label>
             <textarea
               value={body}
               onChange={(e) => setBody(e.target.value)}
               rows={3}
               placeholder="Optional summary comment..."
-              className="w-full rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-2 text-xs outline-none focus:border-[var(--rh-accent)]"
+              className="w-full rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] p-2.5 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)]"
             />
           </div>
 
           <div>
-            <div className="mb-1 font-medium">
+            <div className="mb-1.5 text-[11px] font-medium tabular-nums text-[var(--rh-text-secondary)]">
               Enabled Inline Comments ({enabledDrafts.length})
             </div>
-            <div className="max-h-32 overflow-y-auto rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] divide-y divide-[var(--rh-border)]">
+            <div className="max-h-32 divide-y divide-[var(--rh-border)] overflow-y-auto rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)]">
               {enabledDrafts.length === 0 ? (
-                <div className="p-2 text-[var(--rh-muted)]">
+                <div className="p-2.5 text-[var(--rh-muted)]">
                   No inline comments selected.
                 </div>
               ) : (
                 enabledDrafts.map((d) => (
-                  <div key={d.id} className="flex items-center gap-2 px-2 py-1">
-                    <span className="shrink-0 font-mono text-[11px] text-[var(--rh-accent)]">
+                  <div key={d.id} className="flex items-center gap-2 px-2.5 py-1.5">
+                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--rh-accent)]">
                       {d.file}:{d.line}
                     </span>
-                    <span className="truncate">{d.body}</span>
+                    <span className="truncate text-[var(--rh-text-secondary)]">{d.body}</span>
                   </div>
                 ))
               )}
@@ -188,10 +202,10 @@ export const PublishModal: React.FC<PublishModalProps> = ({
 
           {mode === 'publish' && unresolvedThreads.length > 0 && (
             <div>
-              <div className="mb-1 font-medium">
+              <div className="mb-1.5 text-[11px] font-medium tabular-nums text-[var(--rh-text-secondary)]">
                 Resolve Existing Threads ({resolveIds.length}/{unresolvedThreads.length})
               </div>
-              <div className="max-h-24 overflow-y-auto rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-1.5 space-y-1">
+              <div className="max-h-24 space-y-1 overflow-y-auto rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] p-2">
                 {unresolvedThreads.map((t) => (
                   <label key={t.id} className="flex items-center gap-2 text-[11px]">
                     <input
@@ -200,9 +214,9 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                       onChange={() => toggleThread(t.id)}
                       className="accent-[var(--rh-accent)]"
                     />
-                    <span className="font-mono">{t.path}:{t.line ?? t.originalLine ?? '?'}</span>
+                    <span className="font-mono tabular-nums">{t.path}:{t.line ?? t.originalLine ?? '?'}</span>
                     {suggestedSet.has(t.id) && (
-                      <span className="shrink-0 rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                      <span className="shrink-0 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
                         AI verified fixed
                       </span>
                     )}
@@ -216,17 +230,17 @@ export const PublishModal: React.FC<PublishModalProps> = ({
           )}
 
           {error && (
-            <div className="rounded border border-rose-500/40 bg-rose-500/10 p-2 text-rose-500">
+            <div className="rounded-md border border-rose-500/35 bg-rose-500/10 p-2 text-rose-600 dark:text-rose-400">
               {error}
             </div>
           )}
         </div>
 
-        <div className="mt-4 flex justify-end gap-2 border-t border-[var(--rh-border)] pt-3">
+        <div className="mt-4 flex justify-end gap-2 border-t border-[var(--rh-border)] pt-3.5">
           <button
             type="button"
             onClick={onClose}
-            className="rounded border border-[var(--rh-border)] px-3 py-1.5 text-xs hover:bg-[var(--rh-surface-2)]"
+            className="rounded-md border border-[var(--rh-border-strong)] px-3 py-1.5 text-xs font-medium text-[var(--rh-text-secondary)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
           >
             Cancel
           </button>
@@ -234,7 +248,11 @@ export const PublishModal: React.FC<PublishModalProps> = ({
             type="button"
             disabled={submitting}
             onClick={() => void handleConfirm()}
-            className="inline-flex items-center gap-1.5 rounded bg-[var(--rh-accent)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40"
+            className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition active:translate-y-[0.5px] disabled:opacity-40 ${
+              mode === 'publish'
+                ? 'bg-[var(--rh-btn-publish-bg)] text-[var(--rh-btn-publish-text)] hover:bg-[var(--rh-btn-publish-hover)]'
+                : 'bg-[var(--rh-btn-primary-bg)] text-[var(--rh-btn-primary-text)] hover:bg-[var(--rh-btn-primary-hover)]'
+            }`}
           >
             <CheckCircle2 className="h-3.5 w-3.5" />
             {submitting

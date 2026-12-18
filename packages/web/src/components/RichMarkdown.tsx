@@ -50,12 +50,13 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
 
   return (
     <>
-      <div className="group relative my-2 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-2">
+      <div className="group relative my-2.5 rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface-2)]/45 p-3">
         <button
           type="button"
           onClick={() => setZoomed(true)}
           title="Zoom Mermaid diagram fullscreen"
-          className="absolute right-2 top-2 rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] p-1 text-[var(--rh-muted)] opacity-80 hover:text-[var(--rh-text)] hover:opacity-100"
+          aria-label="Zoom Mermaid diagram fullscreen"
+          className="absolute right-2 top-2 rounded-md border border-[var(--rh-border)] bg-[var(--rh-surface)] p-1 text-[var(--rh-muted)] opacity-0 transition hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)] focus-visible:opacity-100 group-hover:opacity-100"
         >
           <Maximize2 className="h-3.5 w-3.5" />
         </button>
@@ -73,17 +74,18 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
 
       {zoomed && svg && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-6"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6 backdrop-blur-[2px]"
           onClick={() => setZoomed(false)}
         >
           <div
-            className="relative max-h-[90vh] max-w-[92vw] overflow-auto rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface)] p-6"
+            className="rh-popover-in relative max-h-[90vh] max-w-[92vw] overflow-auto rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-6 shadow-[var(--rh-shadow-modal)]"
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
               onClick={() => setZoomed(false)}
-              className="absolute right-3 top-3 rounded p-1 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)]"
+              aria-label="Close zoomed diagram"
+              className="absolute right-3 top-3 rounded-md p-1 text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -98,10 +100,13 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
 export const RichMarkdown: React.FC<{
   content: string;
   theme: 'light' | 'dark';
-}> = ({ content, theme }) => {
+  size?: 'report' | 'compact';
+}> = ({ content, theme, size = 'report' }) => {
   const segments = useMemo(() => splitMermaidSegments(content), [content]);
   return (
-    <div className="rh-prose text-xs leading-relaxed">
+    <div
+      className={`rh-prose ${size === 'compact' ? 'rh-prose-compact' : 'rh-prose-report'}`}
+    >
       {segments.map((seg, idx) =>
         seg.type === 'mermaid' ? (
           <MermaidDiagram key={idx} code={seg.content} theme={theme} />
