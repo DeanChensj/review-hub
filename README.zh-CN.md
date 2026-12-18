@@ -45,7 +45,7 @@
         <sub>PR 分诊、Delta 变更提醒与结构化 Action Plan</sub>
       </td>
       <td align="center" width="50%">
-        <strong>双栏 Diff、私人草稿 &amp; Ask AI</strong><br />
+        <strong>代码 Diff、私人草稿 &amp; Ask AI</strong><br />
         <sub>发布前随时改措辞、切 <code>nit:</code> 或就地追问边界情况</sub>
       </td>
     </tr>
@@ -54,7 +54,7 @@
         <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub 浅色主题界面：左侧多仓库 Inbox、顶部 Delta Verify 提示、AI Walkthrough 与 Action Plan 清单" />
       </td>
       <td align="center" width="50%">
-        <img src="./docs/assets/diff-drafts.png" width="420" alt="Split Diff 视图：行内 Consensus 私人草稿条、未解决 GitHub 线程与右侧 Ask AI 只读追问抽屉" />
+        <img src="./docs/assets/diff-drafts.png" width="420" alt="Diff 视图：行内 Consensus 私人草稿条、未解决 GitHub 线程与右侧 Ask AI 只读追问抽屉" />
       </td>
     </tr>
     <tr valign="top">

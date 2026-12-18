@@ -45,7 +45,7 @@
         <sub>Multi-repo queue, Delta alerts &amp; structured Action Plan</sub>
       </td>
       <td align="center" width="50%">
-        <strong>Split Diff, Private Drafts &amp; Ask AI</strong><br />
+        <strong>Inline Diff, Private Drafts &amp; Ask AI</strong><br />
         <sub>Edit, toggle <code>nit:</code>, or probe edge cases before publishing</sub>
       </td>
     </tr>
@@ -54,7 +54,7 @@
         <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub Light Theme showing the multi-repo Review Inbox, Delta Verify banner, AI Walkthrough, and Action Plan Checklist" />
       </td>
       <td align="center" width="50%">
-        <img src="./docs/assets/diff-drafts.png" width="420" alt="Split Diff view with inline Consensus private draft strip, unresolved GitHub thread, and open Ask AI read-only drawer" />
+        <img src="./docs/assets/diff-drafts.png" width="420" alt="Unified Diff view with inline Consensus private draft strip, unresolved GitHub thread, and open Ask AI read-only drawer" />
       </td>
     </tr>
     <tr valign="top">
