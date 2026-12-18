@@ -6,15 +6,18 @@ import type {
   ReviewThread,
 } from '@review-hub/shared';
 import React from 'react';
+import type { DiffQuote, DiffQuoteInput } from '../lib/diff-quotes.js';
 import { DiffJumpTarget, DiffViewer } from './DiffViewer.js';
 
 interface SplitViewProps {
   files: DiffFile[];
   drafts: DraftComment[];
   threads: ReviewThread[];
+  quotes?: DiffQuote[];
   showEngineBadges?: boolean;
   jumpTarget?: DiffJumpTarget | null;
   autoScrollKey?: string;
+  onAddQuote?: (input: DiffQuoteInput) => void;
   onCreateDraft: (input: {
     file: string;
     line: number;
@@ -33,9 +36,11 @@ export const SplitView: React.FC<SplitViewProps> = ({
   files,
   drafts,
   threads,
+  quotes,
   showEngineBadges = false,
   jumpTarget,
   autoScrollKey,
+  onAddQuote,
   onCreateDraft,
   onUpdateDraft,
   onDeleteDraft,
@@ -46,9 +51,11 @@ export const SplitView: React.FC<SplitViewProps> = ({
         files={files}
         drafts={drafts}
         threads={threads}
+        quotes={quotes}
         showEngineBadges={showEngineBadges}
         jumpTarget={jumpTarget}
         autoScrollKey={autoScrollKey}
+        onAddQuote={onAddQuote}
         onCreateDraft={onCreateDraft}
         onUpdateDraft={onUpdateDraft}
         onDeleteDraft={onDeleteDraft}

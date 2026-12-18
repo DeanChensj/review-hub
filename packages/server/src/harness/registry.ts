@@ -1,11 +1,17 @@
 import { ReviewHubConfig } from '@review-hub/shared';
-import { AcpHarnessDriver, createAgyHarnessDriver } from './acp.js';
+import {
+  AcpHarnessDriver,
+  createAgyHarnessDriver,
+  createCopilotHarnessDriver,
+  createGeminiHarnessDriver,
+  createOpenCodeHarnessDriver,
+} from './acp.js';
 import { ClaudeHarnessDriver } from './claude.js';
 import { CodexHarnessDriver } from './codex.js';
 import { HarnessRegistry } from './driver.js';
 
 function resolveHarnessCommandOverride(
-  id: 'agy' | 'claude' | 'codex',
+  id: 'agy' | 'claude' | 'codex' | 'gemini' | 'opencode' | 'copilot',
   envVar: string,
   config?: ReviewHubConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -41,10 +47,31 @@ export function createDefaultHarnessRegistry(
     config,
     env,
   );
+  const geminiCommand = resolveHarnessCommandOverride(
+    'gemini',
+    'REVIEW_HUB_GEMINI_BIN',
+    config,
+    env,
+  );
+  const opencodeCommand = resolveHarnessCommandOverride(
+    'opencode',
+    'REVIEW_HUB_OPENCODE_BIN',
+    config,
+    env,
+  );
+  const copilotCommand = resolveHarnessCommandOverride(
+    'copilot',
+    'REVIEW_HUB_COPILOT_BIN',
+    config,
+    env,
+  );
 
   registry.register(createAgyHarnessDriver({ command: agyCommand }));
   registry.register(new ClaudeHarnessDriver({ command: claudeCommand }));
   registry.register(new CodexHarnessDriver({ command: codexCommand }));
+  registry.register(createGeminiHarnessDriver({ command: geminiCommand }));
+  registry.register(createOpenCodeHarnessDriver({ command: opencodeCommand }));
+  registry.register(createCopilotHarnessDriver({ command: copilotCommand }));
 
   for (const custom of config?.customAcpHarnesses ?? []) {
     registry.register(

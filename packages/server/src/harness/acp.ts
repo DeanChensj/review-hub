@@ -783,3 +783,64 @@ export function createAgyHarnessDriver(
     execFileFn: opts.execFileFn,
   });
 }
+
+type AcpPresetOpts = Partial<
+  Pick<
+    AcpHarnessDriverOptions,
+    'command' | 'fallbackCommands' | 'spawnFn' | 'execFileFn' | 'env'
+  >
+>;
+
+export function createGeminiHarnessDriver(
+  opts: AcpPresetOpts = {},
+): AcpHarnessDriver {
+  return new AcpHarnessDriver({
+    id: 'gemini',
+    label: 'Gemini CLI (ACP)',
+    command: opts.command ?? 'gemini',
+    fallbackCommands:
+      opts.fallbackCommands ??
+      (!opts.command ? defaultFallbackCommands('gemini') : []),
+    args: ['--acp'],
+    detectArgs: ['--version'],
+    env: opts.env,
+    spawnFn: opts.spawnFn,
+    execFileFn: opts.execFileFn,
+  });
+}
+
+export function createOpenCodeHarnessDriver(
+  opts: AcpPresetOpts = {},
+): AcpHarnessDriver {
+  return new AcpHarnessDriver({
+    id: 'opencode',
+    label: 'OpenCode CLI (ACP)',
+    command: opts.command ?? 'opencode',
+    fallbackCommands:
+      opts.fallbackCommands ??
+      (!opts.command ? defaultFallbackCommands('opencode') : []),
+    args: ['acp'],
+    detectArgs: ['--version'],
+    env: opts.env,
+    spawnFn: opts.spawnFn,
+    execFileFn: opts.execFileFn,
+  });
+}
+
+export function createCopilotHarnessDriver(
+  opts: AcpPresetOpts = {},
+): AcpHarnessDriver {
+  return new AcpHarnessDriver({
+    id: 'copilot',
+    label: 'GitHub Copilot CLI (ACP)',
+    command: opts.command ?? 'copilot',
+    fallbackCommands:
+      opts.fallbackCommands ??
+      (!opts.command ? defaultFallbackCommands('copilot') : []),
+    args: ['--acp'],
+    detectArgs: ['--version'],
+    env: opts.env,
+    spawnFn: opts.spawnFn,
+    execFileFn: opts.execFileFn,
+  });
+}
