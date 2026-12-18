@@ -353,7 +353,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                     </span>
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                        compareOpen
+                        compareOpen && pickedHarnesses.length >= 2
                           ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
                           : 'bg-[var(--rh-surface-2)] text-[var(--rh-muted)]'
                       }`}
@@ -361,8 +361,8 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                       {compareOpen
                         ? pickedHarnesses.length > 0
                           ? `${pickedHarnesses.length} selected`
-                          : 'On'
-                        : 'Off'}
+                          : 'Select 2+'
+                        : 'Optional'}
                     </span>
                   </button>
 
@@ -414,10 +414,11 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                         type="button"
                         disabled={pickedHarnesses.length < 2}
                         onClick={() => {
+                          const chosen = [...pickedHarnesses];
                           setCompareOpen(false);
                           setPickedHarnesses([]);
                           setMenuOpen(false);
-                          void onRunCrossCheck(pickedHarnesses);
+                          void onRunCrossCheck(chosen);
                         }}
                         className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface-2)] px-2.5 py-1.5 text-xs font-medium tabular-nums text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-active)] disabled:opacity-40"
                       >
