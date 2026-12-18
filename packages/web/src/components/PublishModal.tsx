@@ -11,6 +11,7 @@ interface PublishModalProps {
   prTitle: string;
   drafts: DraftComment[];
   threads: ReviewThread[];
+  suggestedResolveThreadIds?: string[];
   defaultBody?: string;
   onConfirmPending: (body: string, draftIds: string[]) => Promise<void>;
   onConfirmPublish: (input: {
@@ -27,6 +28,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   prTitle,
   drafts,
   threads,
+  suggestedResolveThreadIds = [],
   defaultBody = '',
   onConfirmPending,
   onConfirmPublish,
@@ -34,11 +36,14 @@ export const PublishModal: React.FC<PublishModalProps> = ({
 }) => {
   const enabledDrafts = drafts.filter((d) => d.enabled);
   const unresolvedThreads = threads.filter((t) => !t.isResolved);
+  const suggestedSet = new Set(suggestedResolveThreadIds);
 
   const [action, setAction] =
     useState<Exclude<PublishReviewAction, 'PENDING'>>('COMMENT');
   const [body, setBody] = useState(defaultBody);
-  const [resolveIds, setResolveIds] = useState<string[]>([]);
+  const [resolveIds, setResolveIds] = useState<string[]>(() =>
+    unresolvedThreads.filter((t) => suggestedSet.has(t.id)).map((t) => t.id),
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -196,6 +201,11 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                       className="accent-[var(--rh-accent)]"
                     />
                     <span className="font-mono">{t.path}:{t.line ?? t.originalLine ?? '?'}</span>
+                    {suggestedSet.has(t.id) && (
+                      <span className="shrink-0 rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                        AI verified fixed
+                      </span>
+                    )}
                     <span className="truncate text-[var(--rh-muted)]">
                       {t.comments[0]?.body ?? ''}
                     </span>

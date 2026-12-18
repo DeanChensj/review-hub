@@ -87,7 +87,10 @@ const TriggerReviewSchema = z.object({
 });
 
 const VerifyFixesSchema = z.object({
-  baseSha: z.string().min(7).max(64).optional(),
+  baseSha: z
+    .string()
+    .regex(/^[0-9a-fA-F]{7,64}$/, 'baseSha must be a 7-64 char hex commit SHA')
+    .optional(),
   harnessId: z.string().optional(),
   model: z.string().optional(),
 });
@@ -539,8 +542,14 @@ export class ReviewHubServer {
       }
       const drafts = this.store.listDraftsByPr(pr.id);
       const deltaInfo = computeDeltaStatus(localState, pr.headSha);
+      const currentHeadSha = pr.headSha.toLowerCase();
+      const resolveSourceSession = sessions.find(
+        (s) =>
+          s.headSha.toLowerCase() === currentHeadSha &&
+          (s.actionPlan?.resolve_thread_ids?.length ?? 0) > 0,
+      );
       const suggestedResolveThreadIds =
-        sessions[0]?.actionPlan?.resolve_thread_ids ?? [];
+        resolveSourceSession?.actionPlan?.resolve_thread_ids ?? [];
 
       sendJson(res, 200, {
         pr,
@@ -654,7 +663,13 @@ export class ReviewHubServer {
           signal: controller.signal,
         });
 
-        sendJson(res, 202, { started: true, jobId, prId });
+        sendJson(res, 202, {
+          started: true,
+          jobId,
+          prId,
+          fromSha,
+          headSha: pr.headSha,
+        });
         return;
       }
 

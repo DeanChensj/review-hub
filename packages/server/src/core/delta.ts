@@ -1,0 +1,442 @@
+import {
+  DraftComment,
+  PrLocalState,
+  PullRequestDetail,
+  PullRequestDiff,
+  ReviewActionPlan,
+  ReviewHubConfig,
+  ReviewSession,
+  ReviewThread,
+  StreamEvent,
+  ToolTraceEntry,
+} from '@review-hub/shared';
+import { ForgeProvider } from '../forge/provider.js';
+import { HarnessRegistry } from '../harness/driver.js';
+import { ReviewHubStore } from '../store/db.js';
+import { parseReviewActionPlan } from './action-plan.js';
+import {
+  consumeHarnessEventStream,
+  resolveHarnessDriver,
+} from './review-runner.js';
+import { discoverRepoRules, DiscoverRepoRulesResult } from './rules.js';
+import { WorktreeManager } from './worktree.js';
+
+export interface DeltaStatus {
+  available: boolean;
+  lastReviewedSha: string | null;
+  headSha: string;
+}
+
+export function computeDeltaStatus(
+  localState: PrLocalState | null,
+  headSha: string,
+): DeltaStatus {
+  const lastReviewedSha = localState?.lastReviewedSha ?? null;
+  const available = Boolean(
+    lastReviewedSha &&
+      headSha &&
+      lastReviewedSha.toLowerCase() !== headSha.toLowerCase(),
+  );
+  return {
+    available,
+    lastReviewedSha,
+    headSha,
+  };
+}
+
+export interface BuildDeltaVerifyPromptInput {
+  pr: PullRequestDetail;
+  lastReviewedSha: string;
+  deltaDiff: PullRequestDiff;
+  fallbackToFullDiff: boolean;
+  threads: ReviewThread[];
+  rules: DiscoverRepoRulesResult;
+  maxDiffChars?: number;
+}
+
+const DEFAULT_MAX_DIFF_CHARS = 60_000;
+
+export function buildDeltaVerifyPrompt(
+  input: BuildDeltaVerifyPromptInput,
+): string {
+  const maxDiffChars = input.maxDiffChars ?? DEFAULT_MAX_DIFF_CHARS;
+  const unresolvedThreads = input.threads.filter((t) => !t.isResolved);
+
+  const threadsSection =
+    unresolvedThreads.length > 0
+      ? [
+          '## Unresolved Review Threads to Verify',
+          ...unresolvedThreads.map((t) => {
+            const commentsSummary = t.comments
+              .slice(0, 3)
+              .map(
+                (c) =>
+                  `@${c.author}: ${c.body.replace(/\s+/g, ' ').slice(0, 180)}`,
+              )
+              .join(' | ');
+            return `- Thread \`${t.id}\` at \`${t.path}:${t.line ?? t.originalLine ?? 1}\` (${t.isOutdated ? 'outdated' : 'active'}): ${commentsSummary}`;
+          }),
+        ].join('\n')
+      : '## Unresolved Review Threads to Verify\n- (No unresolved GitHub review threads on this PR.)';
+
+  let diffText = input.deltaDiff.rawDiff;
+  let diffNotice = '';
+  if (diffText.length > maxDiffChars) {
+    diffText = diffText.slice(0, maxDiffChars);
+    diffNotice = `\n\n[Delta diff truncated at ${maxDiffChars} chars. Inspect remaining files directly in the checked-out worktree: ${input.deltaDiff.files.map((f) => f.path).join(', ')}]`;
+  }
+
+  const diffHeader = input.fallbackToFullDiff
+    ? `## Full PR Diff (Fallback — commit range \`${input.lastReviewedSha}..${input.pr.headSha}\` was unavailable, likely due to force-push/rebase)`
+    : `## Incremental Commit Range Diff (\`${input.lastReviewedSha}..${input.pr.headSha}\`)`;
+
+  const parts = [
+    `You are performing a strict, read-only **Delta Verify Fixes** re-review in an isolated worktree checked out at the new HEAD \`${input.pr.headSha}\`.`,
+    'Do NOT modify any files and do NOT run shell/terminal commands or tests (execution permissions are disabled; only read-only file/search tools are allowed).',
+    `## Pull Request Context\n- Repository: \`${input.pr.owner}/${input.pr.repo}#${input.pr.number}\`\n- Title: ${input.pr.title}\n- Previously Reviewed SHA: \`${input.lastReviewedSha}\`\n- New Head SHA: \`${input.pr.headSha}\``,
+    input.rules.combinedPromptSection,
+    threadsSection,
+    `${diffHeader}\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``,
+    [
+      '## Verification Instructions & Output Contract',
+      '1. Verify each unresolved review thread above against the new commits in the checked-out worktree.',
+      '2. Inspect the incremental changes for any regressions or newly introduced defects.',
+      '3. Provide a 1-sentence summary, Verdict (`LGTM` | `LGTM with Nits` | `Needs Work`), Risk (`Low` | `Medium` | `High`), and concise verification notes per thread/file.',
+      '4. At the VERY END, emit a fenced ```json:review_action_plan block:',
+      '```json:review_action_plan',
+      '{',
+      '  "verdict": "LGTM | LGTM with Nits | Needs Work",',
+      '  "risk": "Low | Medium | High",',
+      '  "summary": "One plain sentence summarizing whether fixes resolved prior issues and if anything remains.",',
+      '  "draft_comments": [',
+      '    {',
+      '      "file": "path/to/file.ts",',
+      '      "line": 42,',
+      '      "side": "RIGHT",',
+      '      "severity": "blocking | nit | style",',
+      '      "message": "Only remaining unfixed or newly introduced issues."',
+      '    }',
+      '  ],',
+      '  "resolve_thread_ids": ["THREAD_ID_THAT_IS_VERIFIED_FIXED"]',
+      '}',
+      '```',
+    ].join('\n'),
+  ].filter(Boolean);
+
+  return parts.join('\n\n');
+}
+
+export interface DeltaVerifierDependencies {
+  forge: ForgeProvider;
+  store: ReviewHubStore;
+  worktrees: WorktreeManager;
+  harnesses: HarnessRegistry;
+  config: ReviewHubConfig;
+}
+
+export interface VerifyFixesOptions {
+  owner: string;
+  repo: string;
+  number: number;
+  baseSha?: string;
+  harnessId?: string;
+  model?: string;
+  signal?: AbortSignal;
+  onEvent?: (event: StreamEvent) => void;
+}
+
+export interface VerifyFixesResult {
+  pr: PullRequestDetail;
+  worktreePath: string;
+  fromSha: string;
+  headSha: string;
+  fallbackToFullDiff: boolean;
+  session: ReviewSession;
+  actionPlan: ReviewActionPlan | null;
+  drafts: DraftComment[];
+  resolveThreadIds: string[];
+  rules: DiscoverRepoRulesResult;
+  warnings: string[];
+}
+
+export class DeltaVerifier {
+  private readonly forge: ForgeProvider;
+  private readonly store: ReviewHubStore;
+  private readonly worktrees: WorktreeManager;
+  private readonly harnesses: HarnessRegistry;
+  private readonly config: ReviewHubConfig;
+
+  constructor(deps: DeltaVerifierDependencies) {
+    this.forge = deps.forge;
+    this.store = deps.store;
+    this.worktrees = deps.worktrees;
+    this.harnesses = deps.harnesses;
+    this.config = deps.config;
+  }
+
+  async verifyFixes(opts: VerifyFixesOptions): Promise<VerifyFixesResult> {
+    const driver = await resolveHarnessDriver(
+      this.harnesses,
+      opts.harnessId,
+      this.config.defaultHarness,
+    );
+
+    const pr = await this.forge.getPullRequest(
+      opts.owner,
+      opts.repo,
+      opts.number,
+    );
+    const localState = this.store.getPrState(pr.id);
+    const fromSha = opts.baseSha?.trim() || localState?.lastReviewedSha || '';
+
+    if (!fromSha) {
+      throw new Error(
+        `No last_reviewed_sha recorded for ${pr.id}. Run an initial review first or pass --base <sha>.`,
+      );
+    }
+    if (fromSha.toLowerCase() === pr.headSha.toLowerCase()) {
+      throw new Error(
+        `PR ${pr.id} is already at reviewed SHA ${pr.headSha}; no new commits to verify.`,
+      );
+    }
+
+    const threads = await this.forge.listReviewThreads(
+      opts.owner,
+      opts.repo,
+      opts.number,
+    );
+
+    let fallbackToFullDiff = false;
+    let deltaDiff: PullRequestDiff;
+    try {
+      deltaDiff = await this.forge.getCommitRangeDiff(
+        opts.owner,
+        opts.repo,
+        fromSha,
+        pr.headSha,
+      );
+    } catch {
+      fallbackToFullDiff = true;
+      deltaDiff = await this.forge.getPullRequestDiff(
+        opts.owner,
+        opts.repo,
+        opts.number,
+        pr.baseSha,
+        pr.headSha,
+      );
+    }
+
+    const repoSlug = `${opts.owner}/${opts.repo}`;
+    const wt = await this.worktrees.ensurePrWorktree({
+      owner: opts.owner,
+      repo: opts.repo,
+      prNumber: opts.number,
+      headSha: pr.headSha,
+      localRepoPath: this.config.linkedRepos[repoSlug],
+    });
+
+    const rules = await discoverRepoRules({
+      worktreePath: wt.worktreePath,
+      changedFiles: deltaDiff.files.map((f) => f.path),
+      rubricGlobs: this.config.rubricGlobs,
+    });
+
+    const prompt = buildDeltaVerifyPrompt({
+      pr,
+      lastReviewedSha: fromSha,
+      deltaDiff,
+      fallbackToFullDiff,
+      threads,
+      rules,
+    });
+
+    const priorSessions = this.store.listSessionsByPr(pr.id);
+    const resumableSession = priorSessions.find(
+      (s) => s.harnessId === driver.id && Boolean(s.externalSessionId),
+    );
+
+    const session = this.store.createSession({
+      prId: pr.id,
+      headSha: pr.headSha,
+      harnessId: driver.id,
+      externalSessionId: resumableSession?.externalSessionId ?? null,
+      mode: 'delta',
+      status: 'running',
+    });
+    this.store.appendSessionMessage(session.id, 'user', prompt);
+    opts.onEvent?.({
+      type: 'session_started',
+      sessionId: session.id,
+      prId: pr.id,
+      harnessId: driver.id,
+    });
+
+    let externalSessionId: string | null =
+      resumableSession?.externalSessionId ?? null;
+    let fullText = '';
+    let errorMessage: string | null = null;
+    let toolTrace: ToolTraceEntry[] = [];
+    const warnings: string[] = [];
+
+    const runFreshSession = async (): Promise<void> => {
+      externalSessionId = null;
+      const consumed = await consumeHarnessEventStream(
+        driver.startSession({
+          cwd: wt.worktreePath,
+          prompt,
+          readOnly: true,
+          model: opts.model,
+          signal: opts.signal,
+        }),
+        session.id,
+        opts.onEvent,
+      );
+      if (consumed.externalSessionId) {
+        externalSessionId = consumed.externalSessionId;
+      }
+      fullText = consumed.fullText;
+      errorMessage = consumed.errorMessage;
+      toolTrace = consumed.toolTrace;
+    };
+
+    try {
+      if (resumableSession?.externalSessionId) {
+        try {
+          const consumed = await consumeHarnessEventStream(
+            driver.sendFollowUp({
+              sessionId: resumableSession.externalSessionId,
+              cwd: wt.worktreePath,
+              prompt,
+              readOnly: true,
+              model: opts.model,
+              signal: opts.signal,
+            }),
+            session.id,
+            opts.onEvent,
+          );
+          if (consumed.externalSessionId) {
+            externalSessionId = consumed.externalSessionId;
+          }
+          fullText = consumed.fullText;
+          errorMessage = consumed.errorMessage;
+          toolTrace = consumed.toolTrace;
+
+          if (errorMessage && !opts.signal?.aborted) {
+            warnings.push(
+              `Prior session resume failed (${errorMessage}); ran a fresh delta verification session.`,
+            );
+            await runFreshSession();
+          }
+        } catch (resumeErr) {
+          if (opts.signal?.aborted) {
+            throw resumeErr;
+          }
+          const reason =
+            resumeErr instanceof Error ? resumeErr.message : String(resumeErr);
+          warnings.push(
+            `Prior session resume failed (${reason}); ran a fresh delta verification session.`,
+          );
+          await runFreshSession();
+        }
+      } else {
+        await runFreshSession();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.store.updateSession(session.id, {
+        externalSessionId,
+        status: opts.signal?.aborted ? 'cancelled' : 'failed',
+        walkthroughMarkdown: fullText,
+        toolTrace,
+      });
+      opts.onEvent?.({
+        type: 'session_error',
+        sessionId: session.id,
+        error: msg,
+      });
+      throw err;
+    }
+
+    if (errorMessage) {
+      this.store.updateSession(session.id, {
+        externalSessionId,
+        status: opts.signal?.aborted ? 'cancelled' : 'failed',
+        walkthroughMarkdown: fullText,
+        toolTrace,
+      });
+      opts.onEvent?.({
+        type: 'session_error',
+        sessionId: session.id,
+        error: errorMessage,
+      });
+      throw new Error(`Delta verification failed: ${errorMessage}`);
+    }
+
+    const parsed = parseReviewActionPlan(fullText);
+    this.store.appendSessionMessage(
+      session.id,
+      'assistant',
+      parsed.walkthroughMarkdown || fullText,
+    );
+
+    const updatedSession =
+      this.store.updateSession(session.id, {
+        externalSessionId,
+        status: 'completed',
+        verdict: parsed.actionPlan?.verdict ?? null,
+        risk: parsed.actionPlan?.risk ?? null,
+        summary: parsed.actionPlan?.summary ?? null,
+        walkthroughMarkdown: parsed.walkthroughMarkdown,
+        actionPlan: parsed.actionPlan,
+        toolTrace,
+      }) ?? session;
+
+    let drafts = this.store.listDraftsByPr(pr.id);
+    if (parsed.actionPlan) {
+      drafts = this.store.syncActionPlanDrafts(
+        pr.id,
+        session.id,
+        [driver.id],
+        parsed.actionPlan.draft_comments,
+        'ai',
+      );
+      this.store.upsertPrState(pr.id, {
+        lastReviewedSha: pr.headSha,
+        lastReviewedAt: new Date().toISOString(),
+        latestVerdict: parsed.actionPlan.verdict,
+        latestRisk: parsed.actionPlan.risk,
+        latestSummary: parsed.actionPlan.summary,
+      });
+      opts.onEvent?.({
+        type: 'action_plan_updated',
+        sessionId: session.id,
+        actionPlan: parsed.actionPlan,
+      });
+    } else {
+      this.store.upsertPrState(pr.id, {
+        lastReviewedSha: pr.headSha,
+        lastReviewedAt: new Date().toISOString(),
+      });
+    }
+
+    opts.onEvent?.({
+      type: 'session_completed',
+      sessionId: session.id,
+      session: updatedSession,
+    });
+
+    return {
+      pr,
+      worktreePath: wt.worktreePath,
+      fromSha,
+      headSha: pr.headSha,
+      fallbackToFullDiff,
+      session: updatedSession,
+      actionPlan: parsed.actionPlan,
+      drafts,
+      resolveThreadIds: parsed.actionPlan?.resolve_thread_ids ?? [],
+      rules,
+      warnings: [...warnings, ...parsed.warnings],
+    };
+  }
+}

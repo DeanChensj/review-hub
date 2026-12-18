@@ -430,11 +430,21 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                     </span>
                   </div>
 
-                  <span
-                    className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium ${verdictBadgeClass(verdict)}`}
-                  >
-                    {verdict ?? 'Unreviewed'}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {pr.hasNewCommits && (
+                      <span
+                        title="New commits pushed since last review"
+                        className="rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300"
+                      >
+                        Delta
+                      </span>
+                    )}
+                    <span
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${verdictBadgeClass(verdict)}`}
+                    >
+                      {verdict ?? 'Unreviewed'}
+                    </span>
+                  </div>
                 </div>
               </div>
             );

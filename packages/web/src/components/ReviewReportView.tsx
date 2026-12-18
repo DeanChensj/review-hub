@@ -31,6 +31,12 @@ interface ReviewReportViewProps {
   isRunning: boolean;
   crossCheckRunning?: boolean;
   showEngineBadges?: boolean;
+  deltaInfo?: {
+    available: boolean;
+    lastReviewedSha: string | null;
+    headSha: string;
+  } | null;
+  onVerifyFixes?: () => Promise<void>;
   streamingText: string;
   traceItems: RawTraceInput[];
   crossCheckResult: CrossCheckResult | null;
@@ -83,6 +89,8 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   isRunning,
   crossCheckRunning = false,
   showEngineBadges = false,
+  deltaInfo = null,
+  onVerifyFixes,
   streamingText,
   traceItems,
   crossCheckResult,
@@ -143,6 +151,32 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--rh-bg)]">
       <div className="mx-auto max-w-4xl space-y-4 p-5">
+        {deltaInfo?.available && !anyRunning && onVerifyFixes && (
+          <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-500/40 bg-sky-500/10 px-4 py-3 text-xs">
+            <div className="space-y-0.5">
+              <div className="font-semibold text-sky-800 dark:text-sky-200">
+                New commits pushed since{' '}
+                <code className="font-mono">
+                  {deltaInfo.lastReviewedSha
+                    ? deltaInfo.lastReviewedSha.slice(0, 7)
+                    : 'previous review'}
+                </code>
+              </div>
+              <div className="text-[11px] text-sky-700/90 dark:text-sky-300/80">
+                Head is now <code className="font-mono">{deltaInfo.headSha.slice(0, 7)}</code>.
+                Run incremental Verify Fixes to check only new commits and unresolved threads.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void onVerifyFixes()}
+              className="shrink-0 rounded bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-700"
+            >
+              Verify Fixes
+            </button>
+          </section>
+        )}
+
         {/* Live streaming state */}
         {anyRunning && (
           <section className="rounded-lg border border-[var(--rh-accent)]/40 bg-[var(--rh-surface)] p-4">
@@ -177,6 +211,11 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                         className={`rounded border px-2 py-0.5 text-xs font-medium ${riskBadgeClass(risk)}`}
                       >
                         Risk: {risk}
+                      </span>
+                    )}
+                    {session?.mode === 'delta' && (
+                      <span className="rounded border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
+                        Delta Verify
                       </span>
                     )}
                     {showEngineBadges && (crossCheckResult || session) && (

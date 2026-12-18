@@ -191,7 +191,6 @@ export function triggerVerifyFixes(
   prId: string;
   fromSha: string;
   headSha: string;
-  harnessId: string;
 }> {
   return apiRequest(
     `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/verify-fixes`,

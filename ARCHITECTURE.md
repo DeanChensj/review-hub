@@ -1,0 +1,152 @@
+# Review Hub Architecture Guide
+
+**Review Hub** is a local-first, harness-agnostic AI Pull Request Review Cockpit for GitHub. It pairs a high-density React web UI with a localhost Node.js daemon that reuses your existing local GitHub CLI (`gh`) authentication and local coding agents (`agy acp`, `claude`, `codex`, or any custom ACP JSON-RPC CLI).
+
+---
+
+## 1. Core Product Philosophy
+
+1. **Private by Default (Zero Bot Spam)**
+   - AI walkthroughs, inline draft comments, action plans, and follow-up Q&A stay strictly on your machine in local SQLite storage.
+   - Nothing is written to GitHub until you explicitly inspect, toggle, edit, and confirm **Save GitHub Pending Review** or **Publish Review / Approve**.
+2. **Bring Your Own Harness (BYO-Agent)**
+   - Zero extra API key markups or SaaS accounts. Review Hub auto-detects installed agent CLIs (`agy`, `claude`, `codex`, plus user-defined ACP commands) and dispatches reviews concurrently or interactively.
+3. **High-Density Cockpit**
+   - Built to replace slow multi-page GitHub PR tabs with a 2-column, 2-tab workspace (`AI Review Report` and `Files & Diff`) with inline editable draft strips, collapsible `Ask AI` drawer chat, dual-harness Cross-Check, Delta Verify Fixes, and keyboard shortcuts (`j`/`k`, `1`/`2`, `c`, `s`, `d`, `?`, `Esc`).
+
+---
+
+## 2. Monorepo Structure
+
+```text
+packages/
+├── shared/src/
+│   └── types.ts                # Zod schemas & TS types (PRs, Diffs, Drafts, ActionPlan, StreamEvent, CrossCheck, PrecisionStats)
+├── server/src/
+│   ├── cli.ts                  # CLI entrypoint (`serve`, `doctor`, `inbox`, `pr`, `verify`, `stats`)
+│   ├── config.ts               # `~/.review-hub/config.json` loader & defaults
+│   ├── server.ts               # Localhost HTTP + SSE API + static web bundle server
+│   ├── forge/
+│   │   ├── provider.ts         # ForgeProvider abstraction (allows future forges without touching core)
+│   │   ├── github.ts           # `gh auth` + GitHub GraphQL/REST client + PENDING review handling
+│   │   └── diff-parser.ts      # Unified diff parser + comment line/hunk validator
+│   ├── harness/
+│   │   ├── driver.ts           # Unified HarnessDriver interface & HarnessRegistry
+│   │   ├── acp.ts              # Generic ACP JSON-RPC 2.0 over stdio (`agy acp` + custom presets)
+│   │   ├── claude.ts           # Claude Code CLI driver (`--permission-mode plan`)
+│   │   ├── codex.ts            # OpenAI Codex CLI driver (`--sandbox read-only`)
+│   │   └── registry.ts         # Built-in + config-defined harness registration
+│   ├── core/
+│   │   ├── worktree.ts         # Detached read-only git worktree pool (`~/.review-hub/worktrees`) & bare repo cache
+│   │   ├── rules.ts            # Repo review rules discovery (`AGENTS.md`, `CLAUDE.md`, `.github/review*.md`)
+│   │   ├── action-plan.ts      # State-machine `json:review_action_plan` extractor & draft reconciler
+│   │   ├── review-runner.ts    # PR review orchestration, follow-up Q&A, & multi-harness Cross-Check
+│   │   └── delta.ts            # `lastReviewedSha..headSha` incremental Verify Fixes & thread verification
+│   └── store/
+│       └── db.ts               # Zero-native-build SQLite persistence (`node:sqlite`)
+└── web/src/
+    ├── App.tsx                 # Main cockpit state, SSE listener, keyboard navigation
+    ├── lib/
+    │   ├── api.ts              # Authenticated HTTP + SSE client
+    │   ├── diff.ts             # Intraline diff helpers & file tree builder
+    │   ├── markdown.ts         # Safe Markdown renderer helpers (XSS-guarded URLs)
+    │   ├── report.ts           # Walkthrough header normalization
+    │   └── tool-trace.ts       # Collapsible 1-line tool/permission trace formatter
+    └── components/
+        ├── ReviewInbox.tsx     # Triaged PR queue (Needs Work / Nits / LGTM / Unreviewed / Delta pills / Star)
+        ├── HarnessToolbar.tsx  # Report/Files tabs, Run Review / Verify Fixes / Compare popover, Ask AI toggle
+        ├── ReviewReportView.tsx# Verdict/risk/Delta cards, Cross-Check consensus, tool trace, Action Plan
+        ├── SplitView.tsx       # File tree + DiffViewer + inline PrivateDraftStrips
+        ├── DiffViewer.tsx      # Unified & Split diff viewer with inline draft creation & editing
+        ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, `nit:` toggle, delete
+        ├── ChatPane.tsx        # Session follow-up Q&A + live plan refresh
+        ├── PrivateStickyBar.tsx# Explicit local-to-GitHub action bar
+        ├── PublishModal.tsx    # Confirm Pending or Publish/Approve + AI-suggested thread resolution
+        ├── PrecisionStatsPanel.tsx # 100% local per-harness acceptance telemetry modal
+        └── SettingsMenu.tsx    # Theme (`Light`/`Dark`/`System`), health, detected harnesses, shortcuts, stats
+```
+
+---
+
+## 3. System Architecture & Data Flow
+
+```mermaid
+flowchart LR
+    User["Human Reviewer (Browser / CLI)"] --> Web["packages/web (React + Vite)"]
+    User --> CLI["packages/server/cli.ts"]
+    Web <-->|"127.0.0.1 HTTP + Bearer + SSE"| Server["ReviewHubServer (server.ts)"]
+    CLI --> Runner["ReviewRunner / DeltaVerifier"]
+    Server --> Runner
+    Server --> Store["SQLite (node:sqlite)"]
+    Server --> GitHub["GitHubProvider (gh / REST / GraphQL)"]
+    Runner --> Store
+    Runner --> GitHub
+    Runner --> Worktrees["Detached Worktree Pool"]
+    Runner --> Harnesses["HarnessRegistry (acp / claude / codex)"]
+    Harnesses -->|"Read-only cwd = worktree"| Worktrees
+```
+
+### End-to-End Review Lifecycle
+1. **Inbox Triage (`GET /api/inbox`)**: Calls `GitHubProvider.listReviewRequests()`, merges local SQLite `pr_state` + active draft counts, and computes `hasNewCommits` when `lastReviewedSha !== headSha`.
+2. **Worktree Isolation (`WorktreeManager`)**:
+   - Checks user-configured/discovered local clones first, or maintains a bare clone cache under `~/.review-hub/repos/`.
+   - Checks out the exact PR `headSha` into a detached worktree at `~/.review-hub/worktrees/<owner>-<repo>/pr-<number>`. Never mutates your active working copy.
+3. **Repo Rules Discovery (`rules.ts`)**: Collects `AGENTS.md`, `CLAUDE.md`, `.github/review*.md`, and custom configured rubrics from the checked-out PR commit and injects them into Turn 1 and Delta Verify prompts.
+4. **Read-Only Agent Execution (`HarnessDriver`)**:
+   - Spawns the chosen harness (`acp`, `claude`, `codex`, or custom ACP command) inside the detached worktree.
+   - Streams `text_delta`, `tool_call`, `permission_request`, `session_id`, `done`, and `error` events over SSE (`/api/events`).
+   - Persists compact `toolTrace` entries alongside the session for collapsible post-review inspection.
+5. **Structured Output Parsing (`action-plan.ts`)**:
+   - Every review, delta verification, and follow-up prompt ends with a fenced ```` ```json:review_action_plan ```` block containing `verdict`, `risk`, `summary`, `draft_comments`, and optional `resolve_thread_ids`.
+   - Uses a string/escape-aware character state machine rather than a naive regex so embedded triple-backtick code fences inside a comment's JSON string never terminate extraction early.
+   - Reconciles `draft_comments` against existing active drafts without overwriting manual edits or toggled-off items.
+
+---
+
+## 4. Key Engineering Contracts & Guardrails
+
+### Unified `HarnessDriver` & Read-Only Enforcement
+All agent integrations implement `HarnessDriver` (`startSession` + optional `sendFollowUp`):
+- **`acp` (`acp.ts`)**: JSON-RPC 2.0 over stdio (`initialize`, `session/new`, `session/load`, `session/prompt`, `session/request_permission`). Presets include Antigravity (`agy acp`), and custom ACP commands can be added via `~/.review-hub/config.json`. File-write and destructive shell permission requests are automatically rejected by default.
+- **`claude` (`claude.ts`)**: Invokes Claude Code CLI with `--permission-mode plan` and restricted read-only tools.
+- **`codex` (`codex.ts`)**: Invokes Codex CLI with `--sandbox read-only`.
+
+### Multi-Harness Cross-Check
+`ReviewRunner.crossCheckPullRequest` launches 2+ harnesses concurrently on the same isolated worktree:
+- Matches findings across harnesses by file, overlapping line window (`±3` lines), and token overlap to surface high-confidence **Consensus Findings** alongside attributed **Single-Harness Findings**.
+- Aggregates overall severity (`Needs Work` > `LGTM with Nits` > `LGTM`; `High` > `Medium` > `Low`) while preserving per-harness draft tags and independent sessions.
+
+### Delta Verify Fixes (`core/delta.ts`)
+- Stores `last_reviewed_sha` per PR in SQLite `pr_state`.
+- When new commits land (`computeDeltaStatus` detects `lastReviewedSha !== headSha`), both the inbox (`Delta` pill) and toolbar/report UI expose **Verify Fixes** (or `review-hub verify` via CLI).
+- `DeltaVerifier.verifyFixes` fetches `getCommitRangeDiff(fromSha, headSha)` (falling back gracefully to full `getPullRequestDiff` if a rebase or force-push rewrote history), injects all unresolved GitHub review threads, and resumes the prior `externalSessionId` via `sendFollowUp` when supported (or starts a fresh session with delta context).
+- Returns `resolve_thread_ids` verified fixed by the agent, pre-selecting matching threads with an **AI verified fixed** badge inside `PublishModal`.
+
+### GitHub `PENDING` Review Quirk & Diff Line Validation
+- GitHub permits at most one `PENDING` review per reviewer per PR, and direct REST mutations on individual pending comments are fragile.
+- Review Hub keeps all rapid triage (inline editing, enable/disable toggles, `nit:` prefixing, follow-up refreshes) in local SQLite until publish time.
+- Prior to publishing, `diff-parser.ts` validates draft `(file, line, side)` coordinates against the live PR diff hunks and cleanly moves or warns on un-anchorable comments rather than failing the whole review submission.
+
+### Localhost Security & Injection Hygiene
+- **Loopback Binding**: `ReviewHubServer` binds strictly to `127.0.0.1` on an ephemeral or configured local port (`0` in tests, `4317` default).
+- **Authentication**: Every `/api/*` call (and SSE `/api/events` via header or `?token=` fallback) requires a cryptographically random per-session Bearer token generated at server startup.
+- **Browser Origin Checks**: Rejects cross-origin API requests using strict `Origin` matching (against the server's own localhost origin) and `Sec-Fetch-Site` validation (`same-origin` / `same-site` / `none`).
+- **No Shell Interpolation**: External tools (`git`, `gh`, harness CLIs) are invoked via `execFile` / `spawn` with argument arrays (`shell: false`), preventing command injection from untrusted PR titles, branch names, or file paths.
+- **Input & Link Validation**: Owner/repo/PR parameters reject path traversal or invalid characters (`400`), and frontend Markdown/link rendering sanitizes dangerous protocols.
+
+### 100% Local Precision Telemetry
+- **Zero External Telemetry**: All draft outcomes are stored exclusively in local SQLite (`precision_events`).
+- Tracks `kept_verbatim`, `edited`, and `dropped` counts per `harnessId` when drafts are modified, disabled, deleted, or published, exposed via `GET /api/stats/precision`, `review-hub stats`, and the in-app **Precision Stats** modal (`SettingsMenu` / top-bar icon).
+
+---
+
+## 5. CLI Reference
+
+```bash
+review-hub serve [--port 4317] [--no-open]   # Start localhost daemon + cockpit UI
+review-hub doctor                            # Verify gh auth, node:sqlite, harnesses, and worktree paths
+review-hub inbox [--limit <n>]               # List open GitHub PR review requests in terminal
+review-hub pr <url|owner/repo#num> [opts]    # Run single-PR review (--harness, --model)
+review-hub verify <url|owner/repo#num>       # Run Delta Verify Fixes (--base <sha>, --harness, --model)
+review-hub stats                             # Print local per-harness acceptance precision table
+```

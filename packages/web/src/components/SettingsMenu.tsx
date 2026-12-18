@@ -1,4 +1,5 @@
 import {
+  BarChart3,
   ExternalLink,
   Keyboard,
   Monitor,
@@ -17,6 +18,7 @@ interface SettingsMenuProps {
   health: HealthResponse | null;
   sseState: 'connecting' | 'connected' | 'disconnected';
   onOpenShortcuts: () => void;
+  onOpenStats?: () => void;
 }
 
 const THEME_OPTIONS: Array<{
@@ -35,6 +37,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
   health,
   sseState,
   onOpenShortcuts,
+  onOpenStats,
 }) => {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -203,6 +206,24 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
 
           {/* 4. Shortcuts & About */}
           <div className="space-y-2">
+            {onOpenStats && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenStats();
+                }}
+                className="flex w-full items-center justify-between rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--rh-text)] hover:border-[var(--rh-accent)]"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <BarChart3 className="h-3.5 w-3.5 text-[var(--rh-muted)]" />
+                  Precision Stats
+                </span>
+                <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--rh-muted)]">
+                  Local
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

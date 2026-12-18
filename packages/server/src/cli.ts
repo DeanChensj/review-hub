@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
 import { loadConfig } from './config.js';
+import { DeltaVerifier } from './core/delta.js';
 import { ReviewRunner } from './core/review-runner.js';
 import { WorktreeManager } from './core/worktree.js';
 import { GitHubForgeProvider } from './forge/github.js';
@@ -18,6 +19,8 @@ function printUsage(): void {
       '  review-hub doctor',
       '  review-hub inbox [--limit <n>]',
       '  review-hub pr <url|owner/repo#num> [--harness <id>] [--model <id>]',
+      '  review-hub verify <url|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>]',
+      '  review-hub stats',
     ].join('\n'),
   );
 }
@@ -197,6 +200,124 @@ async function runPrReview(args: string[]): Promise<number> {
   }
 }
 
+async function runVerifyFixes(args: string[]): Promise<number> {
+  const target = extractPositionalArgs(
+    args,
+    new Set(['--base', '--harness', '--model']),
+  )[0];
+  if (!target) {
+    console.error('Error: missing PR URL or owner/repo#number');
+    printUsage();
+    return 1;
+  }
+
+  const baseSha = getFlagValue(args, '--base');
+  if (baseSha !== undefined && !/^[0-9a-fA-F]{7,64}$/.test(baseSha)) {
+    console.error('Error: --base must be a 7-64 char hex commit SHA');
+    return 1;
+  }
+  const harnessId = getFlagValue(args, '--harness');
+  const model = getFlagValue(args, '--model');
+
+  const config = await loadConfig();
+  const forge = new GitHubForgeProvider();
+  const parsed = forge.parsePrUrl(target);
+  if (!parsed) {
+    console.error(`Error: invalid PR reference '${target}'`);
+    return 1;
+  }
+
+  const store = new ReviewHubStore();
+  const worktrees = new WorktreeManager({
+    getAuthToken: () => forge.getToken().catch(() => null),
+  });
+  const harnesses = createDefaultHarnessRegistry(config);
+  const verifier = new DeltaVerifier({
+    forge,
+    store,
+    worktrees,
+    harnesses,
+    config,
+  });
+
+  try {
+    const res = await verifier.verifyFixes({
+      owner: parsed.owner,
+      repo: parsed.repo,
+      number: parsed.number,
+      baseSha,
+      harnessId,
+      model,
+      onEvent: (ev) => {
+        if (ev.type === 'session_started') {
+          process.stderr.write(
+            `[review-hub] Started delta verify session ${ev.sessionId} (${ev.harnessId}) for ${ev.prId}\n`,
+          );
+        } else if (ev.type === 'tool_call') {
+          process.stderr.write(
+            `[tool] ${ev.toolName}${ev.inputSummary ? ` (${ev.inputSummary})` : ''}\n`,
+          );
+        } else if (ev.type === 'permission_request') {
+          process.stderr.write(
+            `[perm] ${ev.granted ? 'ALLOWED' : 'DENIED'} ${ev.toolName}${ev.reason ? ` — ${ev.reason}` : ''}\n`,
+          );
+        }
+      },
+    });
+
+    console.log(
+      `\nDelta Verify: ${res.pr.owner}/${res.pr.repo}#${res.pr.number} (${res.fromSha.slice(0, 7)}..${res.headSha.slice(0, 7)})`,
+    );
+    if (res.fallbackToFullDiff) {
+      console.log('Note: Commit range unavailable (force-push/rebase); fell back to full PR diff.');
+    }
+    for (const warning of res.warnings) {
+      console.warn(`Warning: ${warning}`);
+    }
+    if (res.actionPlan) {
+      console.log(`Verdict: ${res.actionPlan.verdict} | Risk: ${res.actionPlan.risk}`);
+      console.log(`Summary: ${res.actionPlan.summary}`);
+      console.log(
+        `Threads Verified Fixed (suggest resolve): ${res.resolveThreadIds.join(', ') || 'none'}`,
+      );
+      console.log(`Remaining Draft Comments (${res.drafts.length}):`);
+      for (const d of res.drafts) {
+        console.log(`  - [${d.severity}] ${d.file}:${d.line} (${d.side}): ${d.body}`);
+      }
+    } else {
+      console.log('Verdict: (no structured action plan parsed)');
+    }
+    console.log('\n--- Verification Notes ---\n');
+    console.log(res.session.walkthroughMarkdown);
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+async function runStats(): Promise<number> {
+  const store = new ReviewHubStore();
+  try {
+    const stats = store.getHarnessPrecisionStats();
+    if (stats.length === 0) {
+      console.log('No local harness precision telemetry recorded yet.');
+      console.log('Publish or drop AI draft comments in Review Hub to build local stats.');
+      return 0;
+    }
+
+    console.log('Local Per-Harness Precision Stats (100% local SQLite):');
+    for (const s of stats) {
+      const pct = Math.round(s.acceptanceRate * 100);
+      console.log(
+        `  ${s.harnessId}: ${pct}% accepted (total=${s.totalDrafts}, verbatim=${s.keptVerbatim}, edited=${s.edited}, dropped=${s.dropped})`,
+      );
+    }
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
 async function runServe(args: string[]): Promise<number> {
   const portRaw = getFlagValue(args, '--port');
   const port = portRaw ? Number(portRaw) : 4317;
@@ -269,6 +390,12 @@ async function main(): Promise<void> {
       return;
     case 'pr':
       process.exitCode = await runPrReview(rest);
+      return;
+    case 'verify':
+      process.exitCode = await runVerifyFixes(rest);
+      return;
+    case 'stats':
+      process.exitCode = await runStats();
       return;
     default:
       console.error(`Unknown command: ${cmd}`);

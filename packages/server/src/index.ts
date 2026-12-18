@@ -7,6 +7,7 @@ export * from './core/worktree.js';
 export * from './core/rules.js';
 export * from './core/action-plan.js';
 export * from './core/review-runner.js';
+export * from './core/delta.js';
 export * from './harness/driver.js';
 export * from './harness/acp.js';
 export * from './harness/claude.js';

@@ -6,6 +6,7 @@ import type {
   HarnessInfo,
 } from '@review-hub/shared';
 import {
+  BarChart3,
   ExternalLink,
   Maximize2,
   Minimize2,
@@ -16,6 +17,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChatPane, LiveActivityItem } from './components/ChatPane.js';
 import type { DiffJumpTarget } from './components/DiffViewer.js';
 import { HarnessToolbar, StageTab } from './components/HarnessToolbar.js';
+import { PrecisionStatsPanel } from './components/PrecisionStatsPanel.js';
 import { PrivateStickyBar } from './components/PrivateStickyBar.js';
 import { PublishModal } from './components/PublishModal.js';
 import { ReviewInbox } from './components/ReviewInbox.js';
@@ -29,6 +31,7 @@ import {
   deleteDraft,
   fetchHealth,
   fetchInbox,
+  fetchPrecisionStats,
   fetchPullRequestBundle,
   HealthResponse,
   InboxPullRequest,
@@ -42,6 +45,7 @@ import {
   triggerBatchReview,
   triggerCrossCheck,
   triggerPrReview,
+  triggerVerifyFixes,
   updateDraft,
 } from './lib/api.js';
 import type { RawTraceInput } from './lib/tool-trace.js';
@@ -125,6 +129,7 @@ export function App() {
   const [publishMode, setPublishMode] = useState<'pending' | 'publish' | null>(
     null,
   );
+  const [showPrecisionStats, setShowPrecisionStats] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -366,6 +371,7 @@ export function App() {
       if (e.key === 'Escape') {
         setPublishMode(null);
         setShowShortcuts(false);
+        setShowPrecisionStats(false);
         setChatDrawerOpen(false);
         return;
       }
@@ -458,6 +464,43 @@ export function App() {
     return liveActivity;
   }, [activeSession, isReviewRunning, runningSessionId, liveActivity]);
 
+  const handleVerifyFixes = useCallback(async () => {
+    if (!selectedRef) return;
+    setIsReviewRunning(true);
+    setCrossCheckResult(null);
+    setStreamingText('');
+    setLiveActivity([]);
+    try {
+      const started = await triggerVerifyFixes(
+        selectedRef.owner,
+        selectedRef.repo,
+        selectedRef.number,
+        {
+          harnessId: selectedHarnessId,
+          model: modelInput.trim() || undefined,
+        },
+      );
+      setRunningJobId(started.jobId);
+      showToast(
+        started.fromSha && started.headSha
+          ? `Verifying fixes since ${started.fromSha.slice(0, 7)} → ${started.headSha.slice(0, 7)}`
+          : 'Started incremental fix verification',
+      );
+    } catch (err) {
+      setIsReviewRunning(false);
+      setRunningJobId(null);
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  }, [selectedRef, selectedHarnessId, modelInput, showToast]);
+
+  const refreshPrecisionStats = useCallback(() => {
+    void fetchPrecisionStats()
+      .then(({ stats }) => {
+        setHealth((prev) => (prev ? { ...prev, precisionStats: stats } : prev));
+      })
+      .catch(() => undefined);
+  }, []);
+
   const handleOpenPrRef = async (ref: string) => {
     const resolved = await resolvePrRef(ref);
     setSelectedRef({
@@ -536,6 +579,7 @@ export function App() {
         ? { ...prev, drafts: prev.drafts.filter((d) => d.id !== draftId) }
         : prev,
     );
+    refreshPrecisionStats();
   };
 
   const handleJumpToDraftFromReport = (draft: DraftComment) => {
@@ -634,12 +678,22 @@ export function App() {
             )}
           </button>
 
+          <button
+            type="button"
+            onClick={() => setShowPrecisionStats(true)}
+            title="Local Harness Precision Stats"
+            className="rounded p-1.5 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)] hover:text-[var(--rh-text)]"
+          >
+            <BarChart3 className="h-4 w-4" />
+          </button>
+
           <SettingsMenu
             themePreference={themePreference}
             onChangeThemePreference={setThemePreference}
             health={health}
             sseState={sseState}
             onOpenShortcuts={() => setShowShortcuts(true)}
+            onOpenStats={() => setShowPrecisionStats(true)}
           />
         </div>
       </header>
@@ -686,6 +740,9 @@ export function App() {
               isRunning={isReviewRunning}
               crossCheckRunning={crossCheckRunning}
               crossCheckProgress={crossCheckProgress}
+              deltaAvailable={bundle.deltaInfo?.available ?? false}
+              lastReviewedSha={bundle.deltaInfo?.lastReviewedSha ?? null}
+              onVerifyFixes={handleVerifyFixes}
               chatDrawerOpen={chatDrawerOpen}
               onToggleChatDrawer={() => setChatDrawerOpen((o) => !o)}
               onRunReview={async () => {
@@ -765,6 +822,8 @@ export function App() {
                   isRunning={isReviewRunning}
                   crossCheckRunning={crossCheckRunning}
                   showEngineBadges={showEngineBadges}
+                  deltaInfo={bundle.deltaInfo ?? null}
+                  onVerifyFixes={handleVerifyFixes}
                   streamingText={streamingText}
                   traceItems={combinedTraceItems}
                   crossCheckResult={crossCheckResult}
@@ -848,6 +907,7 @@ export function App() {
           prTitle={`${bundle.pr.owner}/${bundle.pr.repo}#${bundle.pr.number} — ${bundle.pr.title}`}
           drafts={bundle.drafts}
           threads={bundle.threads}
+          suggestedResolveThreadIds={bundle.suggestedResolveThreadIds}
           defaultBody={activeSession?.summary ?? ''}
           onClose={() => setPublishMode(null)}
           onConfirmPending={async (body, draftIds) => {
@@ -872,9 +932,17 @@ export function App() {
             showToast(
               `Published GitHub review (${result.state}, ${result.publishedCommentCount} comment(s))`,
             );
+            refreshPrecisionStats();
+            if (input.resolveThreadIds.length > 0) {
+              void loadBundle(bundle.pr.owner, bundle.pr.repo, bundle.pr.number);
+            }
             void loadInbox();
           }}
         />
+      )}
+
+      {showPrecisionStats && (
+        <PrecisionStatsPanel onClose={() => setShowPrecisionStats(false)} />
       )}
 
       {showShortcuts && (

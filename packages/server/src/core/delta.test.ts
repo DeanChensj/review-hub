@@ -1,0 +1,614 @@
+import { execFile as nodeExecFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { PullRequestDiff, ReviewThread } from '@review-hub/shared';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ForgeProvider } from '../forge/provider.js';
+import { HarnessDriver, HarnessEvent, HarnessRegistry } from '../harness/driver.js';
+import { ReviewHubStore } from '../store/db.js';
+import { buildDeltaVerifyPrompt, computeDeltaStatus, DeltaVerifier } from './delta.js';
+import { WorktreeManager } from './worktree.js';
+
+const execFile = promisify(nodeExecFile);
+
+describe('Delta Verify Fixes', () => {
+  let tmpRoot: string;
+  let localRepo: string;
+  let sha1: string;
+  let sha2: string;
+  let store: ReviewHubStore;
+
+  beforeEach(async () => {
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'review-hub-delta-'));
+    localRepo = path.join(tmpRoot, 'repo');
+    await fs.mkdir(localRepo, { recursive: true });
+    await execFile('git', ['init', '-b', 'main', localRepo]);
+    await execFile('git', ['-C', localRepo, 'config', 'user.email', 't@example.com']);
+    await execFile('git', ['-C', localRepo, 'config', 'user.name', 'Tester']);
+
+    await fs.writeFile(path.join(localRepo, 'a.ts'), 'export const a = 1;\n');
+    await execFile('git', ['-C', localRepo, 'add', '.']);
+    await execFile('git', ['-C', localRepo, 'commit', '-m', 'c1']);
+    sha1 = (await execFile('git', ['-C', localRepo, 'rev-parse', 'HEAD'])).stdout.trim();
+
+    await fs.writeFile(path.join(localRepo, 'a.ts'), 'export const a = 2;\n');
+    await execFile('git', ['-C', localRepo, 'add', '.']);
+    await execFile('git', ['-C', localRepo, 'commit', '-m', 'c2']);
+    sha2 = (await execFile('git', ['-C', localRepo, 'rev-parse', 'HEAD'])).stdout.trim();
+
+    store = new ReviewHubStore(':memory:');
+  });
+
+  afterEach(async () => {
+    store.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('computes delta status based on lastReviewedSha and headSha', () => {
+    expect(computeDeltaStatus(null, sha2)).toEqual({
+      available: false,
+      lastReviewedSha: null,
+      headSha: sha2,
+    });
+
+    expect(
+      computeDeltaStatus(
+        {
+          prId: 'github:acme/app#1',
+          starred: false,
+          lastReviewedSha: sha2.toUpperCase(),
+          lastReviewedAt: '2026-12-18T00:00:00Z',
+          latestVerdict: 'LGTM',
+          latestRisk: 'Low',
+          latestSummary: 'ok',
+          updatedAt: '2026-12-18T00:00:00Z',
+        },
+        sha2,
+      ).available,
+    ).toBe(false);
+
+    expect(
+      computeDeltaStatus(
+        {
+          prId: 'github:acme/app#1',
+          starred: false,
+          lastReviewedSha: sha1,
+          lastReviewedAt: '2026-12-18T00:00:00Z',
+          latestVerdict: 'Needs Work',
+          latestRisk: 'Medium',
+          latestSummary: 'fix needed',
+          updatedAt: '2026-12-18T00:00:00Z',
+        },
+        sha2,
+      ),
+    ).toEqual({
+      available: true,
+      lastReviewedSha: sha1,
+      headSha: sha2,
+    });
+  });
+
+  it('builds incremental and fallback prompts including only unresolved threads', () => {
+    const deltaDiff: PullRequestDiff = {
+      prId: 'github:acme/app#7',
+      baseSha: sha1,
+      headSha: sha2,
+      rawDiff: 'diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-const a = 1;\n+const a = 2;',
+      files: [
+        {
+          path: 'a.ts',
+          status: 'modified',
+          additions: 1,
+          deletions: 1,
+          isBinary: false,
+          patch: '',
+        },
+      ],
+    };
+
+    const threads: ReviewThread[] = [
+      {
+        id: 'TH_UNRESOLVED',
+        path: 'a.ts',
+        line: 1,
+        originalLine: 1,
+        isResolved: false,
+        isOutdated: false,
+        comments: [
+          {
+            id: 'C1',
+            author: 'alice',
+            body: 'Please return 2 here.',
+            createdAt: '2026-12-18T00:00:00Z',
+          },
+        ],
+      },
+      {
+        id: 'TH_RESOLVED',
+        path: 'a.ts',
+        line: 1,
+        originalLine: 1,
+        isResolved: true,
+        isOutdated: true,
+        comments: [
+          {
+            id: 'C2',
+            author: 'bob',
+            body: 'Already done.',
+            createdAt: '2026-12-18T00:00:00Z',
+          },
+        ],
+      },
+    ];
+
+    const normalPrompt = buildDeltaVerifyPrompt({
+      pr: {
+        id: 'github:acme/app#7',
+        forge: 'github',
+        owner: 'acme',
+        repo: 'app',
+        number: 7,
+        title: 'Update export value',
+        url: 'https://github.com/acme/app/pull/7',
+        state: 'OPEN',
+        isDraft: false,
+        author: { login: 'alice' },
+        baseRef: 'main',
+        headRef: 'feat/a',
+        baseSha: sha1,
+        headSha: sha2,
+        additions: 1,
+        deletions: 1,
+        changedFiles: 1,
+        ciStatus: 'SUCCESS',
+        reviewState: 'CHANGES_REQUESTED',
+        createdAt: '2026-12-18T00:00:00Z',
+        updatedAt: '2026-12-18T00:00:00Z',
+        labels: [],
+        body: '',
+        nodeId: 'PR_7',
+        commitsCount: 2,
+      },
+      lastReviewedSha: sha1,
+      deltaDiff,
+      fallbackToFullDiff: false,
+      threads,
+      rules: {
+        files: [],
+        combinedPromptSection: '',
+      },
+    });
+
+    expect(normalPrompt).toContain(`${sha1}..${sha2}`);
+    expect(normalPrompt).toContain('TH_UNRESOLVED');
+    expect(normalPrompt).not.toContain('TH_RESOLVED');
+    expect(normalPrompt).toContain('"resolve_thread_ids"');
+
+    const fallbackPrompt = buildDeltaVerifyPrompt({
+      pr: {
+        id: 'github:acme/app#7',
+        forge: 'github',
+        owner: 'acme',
+        repo: 'app',
+        number: 7,
+        title: 'Update export value',
+        url: 'https://github.com/acme/app/pull/7',
+        state: 'OPEN',
+        isDraft: false,
+        author: { login: 'alice' },
+        baseRef: 'main',
+        headRef: 'feat/a',
+        baseSha: sha1,
+        headSha: sha2,
+        additions: 1,
+        deletions: 1,
+        changedFiles: 1,
+        ciStatus: 'SUCCESS',
+        reviewState: 'CHANGES_REQUESTED',
+        createdAt: '2026-12-18T00:00:00Z',
+        updatedAt: '2026-12-18T00:00:00Z',
+        labels: [],
+        body: '',
+        nodeId: 'PR_7',
+        commitsCount: 2,
+      },
+      lastReviewedSha: sha1,
+      deltaDiff,
+      fallbackToFullDiff: true,
+      threads,
+      rules: {
+        files: [],
+        combinedPromptSection: '',
+      },
+      maxDiffChars: 20,
+    });
+
+    expect(fallbackPrompt).toContain('force-push/rebase');
+    expect(fallbackPrompt).toContain('Delta diff truncated at 20 chars');
+  });
+
+  it('resumes prior session via sendFollowUp, records resolveThreadIds, and falls back on force-push', async () => {
+    let rangeShouldFail = false;
+    let followUpCalledWith: string | null = null;
+    let startCalled = 0;
+
+    const forge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'tester', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Delta PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/delta',
+          baseSha: sha1,
+          headSha: sha2,
+          additions: 1,
+          deletions: 1,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'CHANGES_REQUESTED',
+          createdAt: '2026-12-18T00:00:00Z',
+          updatedAt: '2026-12-18T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_7',
+          commitsCount: 2,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: sha1,
+          headSha: sha2,
+          rawDiff: 'diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-export const a = 1;\n+export const a = 2;',
+          files: [
+            {
+              path: 'a.ts',
+              status: 'modified',
+              additions: 1,
+              deletions: 1,
+              isBinary: false,
+              patch: '',
+            },
+          ],
+        };
+      },
+      async getCommitRangeDiff(owner, repo, base, head) {
+        if (rangeShouldFail) {
+          throw new Error('404 Not Found');
+        }
+        return {
+          prId: `github:${owner}/${repo}#7`,
+          baseSha: base,
+          headSha: head,
+          rawDiff: 'diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-export const a = 1;\n+export const a = 2;',
+          files: [
+            {
+              path: 'a.ts',
+              status: 'modified',
+              additions: 1,
+              deletions: 1,
+              isBinary: false,
+              patch: '',
+            },
+          ],
+        };
+      },
+      async listReviewThreads() {
+        return [
+          {
+            id: 'TH_UNRESOLVED',
+            path: 'a.ts',
+            line: 1,
+            originalLine: 1,
+            isResolved: false,
+            isOutdated: false,
+            comments: [
+              {
+                id: 'C1',
+                author: 'alice',
+                body: 'Fix export',
+                createdAt: '2026-12-18T00:00:00Z',
+              },
+            ],
+          },
+        ];
+      },
+      async savePendingReview() {
+        throw new Error('unused');
+      },
+      async publishReview() {
+        throw new Error('unused');
+      },
+      async resolveReviewThread() {},
+      parsePrUrl() {
+        return null;
+      },
+    };
+
+    const driver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.5.17' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        startCalled += 1;
+        yield { type: 'session_id', sessionId: 'ext-fresh-2' };
+        yield {
+          type: 'text_delta',
+          delta:
+            'Verified full fallback.\n```json:review_action_plan\n{"verdict":"LGTM","risk":"Low","summary":"Verified after rebase.","draft_comments":[],"resolve_thread_ids":["TH_UNRESOLVED"]}\n```',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(opts): AsyncIterable<HarnessEvent> {
+        followUpCalledWith = opts.sessionId;
+        yield { type: 'tool_call', toolName: 'read_file', inputSummary: 'a.ts' };
+        yield {
+          type: 'text_delta',
+          delta:
+            'Verified delta commits.\n```json:review_action_plan\n{"verdict":"LGTM","risk":"Low","summary":"Previous comment fixed.","draft_comments":[],"resolve_thread_ids":["TH_UNRESOLVED"]}\n```',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+    };
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(driver);
+
+    const verifier = new DeltaVerifier({
+      forge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-home') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/app': localRepo },
+        customAcpHarnesses: [],
+        rubricGlobs: ['AGENTS.md'],
+      },
+    });
+
+    // Without lastReviewedSha or baseSha -> rejects
+    await expect(
+      verifier.verifyFixes({ owner: 'acme', repo: 'app', number: 7 }),
+    ).rejects.toThrow(/No last_reviewed_sha recorded/);
+
+    // Same SHA -> rejects
+    await expect(
+      verifier.verifyFixes({
+        owner: 'acme',
+        repo: 'app',
+        number: 7,
+        baseSha: sha2,
+      }),
+    ).rejects.toThrow(/no new commits to verify/);
+
+    // Seed prior session + lastReviewedSha = sha1
+    store.upsertPrState('github:acme/app#7', {
+      lastReviewedSha: sha1,
+      lastReviewedAt: '2026-12-18T00:00:00Z',
+      latestVerdict: 'Needs Work',
+      latestRisk: 'Medium',
+      latestSummary: 'Initial review',
+    });
+    store.createSession({
+      prId: 'github:acme/app#7',
+      headSha: sha1,
+      harnessId: 'agy',
+      externalSessionId: 'ext-prior-1',
+      mode: 'initial',
+      status: 'completed',
+    });
+
+    const res1 = await verifier.verifyFixes({
+      owner: 'acme',
+      repo: 'app',
+      number: 7,
+      harnessId: 'agy',
+    });
+
+    expect(followUpCalledWith).toBe('ext-prior-1');
+    expect(startCalled).toBe(0);
+    expect(res1.fallbackToFullDiff).toBe(false);
+    expect(res1.session.mode).toBe('delta');
+    expect(res1.session.verdict).toBe('LGTM');
+    expect(res1.session.toolTrace?.length).toBe(1);
+    expect(res1.resolveThreadIds).toEqual(['TH_UNRESOLVED']);
+    expect(store.getPrState('github:acme/app#7')?.lastReviewedSha).toBe(sha2);
+
+    // Force-push fallback test without externalSessionId match
+    rangeShouldFail = true;
+    const res2 = await verifier.verifyFixes({
+      owner: 'acme',
+      repo: 'app',
+      number: 7,
+      baseSha: sha1,
+      harnessId: 'agy',
+    });
+    expect(res2.fallbackToFullDiff).toBe(true);
+    expect(res2.resolveThreadIds).toEqual(['TH_UNRESOLVED']);
+  });
+
+  it('falls back to startSession when sendFollowUp fails and advances lastReviewedSha without actionPlan', async () => {
+    const forge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'tester', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Fallback PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/delta',
+          baseSha: sha1,
+          headSha: sha2,
+          additions: 1,
+          deletions: 1,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'CHANGES_REQUESTED',
+          createdAt: '2026-12-18T00:00:00Z',
+          updatedAt: '2026-12-18T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_8',
+          commitsCount: 2,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: sha1,
+          headSha: sha2,
+          rawDiff: '',
+          files: [],
+        };
+      },
+      async getCommitRangeDiff(owner, repo, base, head) {
+        return {
+          prId: `github:${owner}/${repo}#8`,
+          baseSha: base,
+          headSha: head,
+          rawDiff: 'diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-export const a = 1;\n+export const a = 2;',
+          files: [
+            {
+              path: 'a.ts',
+              status: 'modified',
+              additions: 1,
+              deletions: 1,
+              isBinary: false,
+              patch: '',
+            },
+          ],
+        };
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('unused');
+      },
+      async publishReview() {
+        throw new Error('unused');
+      },
+      async resolveReviewThread() {},
+      parsePrUrl() {
+        return null;
+      },
+    };
+
+    let followUpMode: 'throw' | 'error_event' = 'throw';
+    let freshStarts = 0;
+
+    const driver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.5.17' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        freshStarts += 1;
+        yield { type: 'session_id', sessionId: `ext-fresh-${freshStarts}` };
+        yield {
+          type: 'text_delta',
+          delta: 'Plain verification notes without structured action plan block.',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        if (followUpMode === 'throw') {
+          throw new Error('session expired');
+        }
+        yield { type: 'error', error: 'resume handle not found' };
+      },
+    };
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(driver);
+
+    const verifier = new DeltaVerifier({
+      forge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-home-2') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/app': localRepo },
+        customAcpHarnesses: [],
+        rubricGlobs: ['AGENTS.md'],
+      },
+    });
+
+    store.upsertPrState('github:acme/app#8', {
+      lastReviewedSha: sha1,
+      lastReviewedAt: '2026-12-18T00:00:00Z',
+    });
+    store.createSession({
+      prId: 'github:acme/app#8',
+      headSha: sha1,
+      harnessId: 'agy',
+      externalSessionId: 'ext-stale-1',
+      mode: 'initial',
+      status: 'completed',
+    });
+
+    const thrownFallback = await verifier.verifyFixes({
+      owner: 'acme',
+      repo: 'app',
+      number: 8,
+      harnessId: 'agy',
+    });
+    expect(freshStarts).toBe(1);
+    expect(thrownFallback.session.mode).toBe('delta');
+    expect(thrownFallback.actionPlan).toBeNull();
+    expect(thrownFallback.warnings.some((w) => w.includes('Prior session resume failed'))).toBe(
+      true,
+    );
+    expect(store.getPrState('github:acme/app#8')?.lastReviewedSha).toBe(sha2);
+
+    // Also cover sendFollowUp yielding an explicit error event
+    followUpMode = 'error_event';
+    store.upsertPrState('github:acme/app#8', { lastReviewedSha: sha1 });
+    const errEventFallback = await verifier.verifyFixes({
+      owner: 'acme',
+      repo: 'app',
+      number: 8,
+      harnessId: 'agy',
+    });
+    expect(freshStarts).toBe(2);
+    expect(errEventFallback.warnings.some((w) => w.includes('resume handle not found'))).toBe(
+      true,
+    );
+    expect(store.getPrState('github:acme/app#8')?.lastReviewedSha).toBe(sha2);
+  });
+});

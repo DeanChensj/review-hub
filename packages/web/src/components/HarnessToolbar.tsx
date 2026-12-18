@@ -30,6 +30,9 @@ interface HarnessToolbarProps {
   isRunning: boolean;
   crossCheckRunning: boolean;
   crossCheckProgress: Record<string, 'started' | 'completed' | 'failed'>;
+  deltaAvailable?: boolean;
+  lastReviewedSha?: string | null;
+  onVerifyFixes?: () => Promise<void>;
   onRunReview: () => Promise<void>;
   onCancelReview: () => Promise<void>;
   onRunCrossCheck: (harnessIds: string[]) => Promise<void>;
@@ -65,6 +68,9 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   isRunning,
   crossCheckRunning,
   crossCheckProgress,
+  deltaAvailable = false,
+  lastReviewedSha = null,
+  onVerifyFixes,
   onRunReview,
   onCancelReview,
   onRunCrossCheck,
@@ -189,6 +195,17 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
               </span>
             ))}
           </div>
+        )}
+
+        {deltaAvailable && !busy && onVerifyFixes && (
+          <button
+            type="button"
+            onClick={() => void onVerifyFixes()}
+            title={`Incrementally verify commits since ${lastReviewedSha ? lastReviewedSha.slice(0, 7) : 'last review'}`}
+            className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-xs font-medium text-sky-700 hover:bg-sky-500/25 dark:text-sky-300"
+          >
+            Verify Fixes
+          </button>
         )}
 
         {busy ? (

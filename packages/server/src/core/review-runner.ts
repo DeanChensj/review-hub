@@ -93,6 +93,100 @@ export interface SendFollowUpResult {
   warnings: string[];
 }
 
+export async function resolveHarnessDriver(
+  harnesses: HarnessRegistry,
+  preferredId?: string,
+  configDefaultId?: string,
+): Promise<HarnessDriver> {
+  if (preferredId) {
+    const explicit = harnesses.get(preferredId);
+    if (!explicit) {
+      throw new Error(`Unknown harness '${preferredId}'`);
+    }
+    const detected = await explicit.detect();
+    if (!detected.available) {
+      throw new Error(
+        `Harness '${preferredId}' is not available: ${detected.reason ?? 'not found'}`,
+      );
+    }
+    return explicit;
+  }
+
+  const driver = await harnesses.getDefaultAvailable(configDefaultId);
+  if (!driver) {
+    throw new Error(
+      'No coding agent harness detected. Install agy, claude, codex, or configure a custom ACP harness.',
+    );
+  }
+  return driver;
+}
+
+export async function consumeHarnessEventStream(
+  stream: AsyncIterable<HarnessEvent>,
+  sessionId: string,
+  onEvent?: (event: StreamEvent) => void,
+): Promise<{
+  externalSessionId: string | null;
+  fullText: string;
+  errorMessage: string | null;
+  toolTrace: ToolTraceEntry[];
+}> {
+  let externalSessionId: string | null = null;
+  let fullText = '';
+  let errorMessage: string | null = null;
+  const toolTrace: ToolTraceEntry[] = [];
+
+  for await (const ev of stream) {
+    switch (ev.type) {
+      case 'session_id':
+        externalSessionId = ev.sessionId;
+        break;
+      case 'text_delta':
+        fullText += ev.delta;
+        onEvent?.({ type: 'text_delta', sessionId, delta: ev.delta });
+        break;
+      case 'tool_call':
+        toolTrace.push({
+          kind: 'tool',
+          toolName: ev.toolName,
+          detail: ev.inputSummary,
+        });
+        onEvent?.({
+          type: 'tool_call',
+          sessionId,
+          toolName: ev.toolName,
+          inputSummary: ev.inputSummary,
+        });
+        break;
+      case 'permission_request':
+        toolTrace.push({
+          kind: 'perm',
+          toolName: ev.toolName,
+          granted: ev.granted,
+          detail: ev.reason,
+        });
+        onEvent?.({
+          type: 'permission_request',
+          sessionId,
+          toolName: ev.toolName,
+          granted: ev.granted,
+          reason: ev.reason,
+        });
+        break;
+      case 'done':
+        if (ev.fullText) {
+          fullText = ev.fullText;
+        }
+        break;
+      case 'error':
+        errorMessage = ev.error;
+        break;
+    }
+  }
+
+  return { externalSessionId, fullText, errorMessage, toolTrace };
+}
+
 export class ReviewRunner {
   private readonly forge: ForgeProvider;
   private readonly store: ReviewHubStore;
@@ -108,96 +202,20 @@ export class ReviewRunner {
     this.config = deps.config;
   }
 
-  private async resolveDriver(preferredId?: string): Promise<HarnessDriver> {
-    if (preferredId) {
-      const explicit = this.harnesses.get(preferredId);
-      if (!explicit) {
-        throw new Error(`Unknown harness '${preferredId}'`);
-      }
-      const detected = await explicit.detect();
-      if (!detected.available) {
-        throw new Error(
-          `Harness '${preferredId}' is not available: ${detected.reason ?? 'not found'}`,
-        );
-      }
-      return explicit;
-    }
-
-    const driver = await this.harnesses.getDefaultAvailable(
+  private resolveDriver(preferredId?: string): Promise<HarnessDriver> {
+    return resolveHarnessDriver(
+      this.harnesses,
+      preferredId,
       this.config.defaultHarness,
     );
-    if (!driver) {
-      throw new Error(
-        'No coding agent harness detected. Install agy, claude, codex, or configure a custom ACP harness.',
-      );
-    }
-    return driver;
   }
 
-  private async consumeHarnessStream(
+  private consumeHarnessStream(
     stream: AsyncIterable<HarnessEvent>,
     sessionId: string,
     onEvent?: (event: StreamEvent) => void,
-  ): Promise<{
-    externalSessionId: string | null;
-    fullText: string;
-    errorMessage: string | null;
-    toolTrace: ToolTraceEntry[];
-  }> {
-    let externalSessionId: string | null = null;
-    let fullText = '';
-    let errorMessage: string | null = null;
-    const toolTrace: ToolTraceEntry[] = [];
-
-    for await (const ev of stream) {
-      switch (ev.type) {
-        case 'session_id':
-          externalSessionId = ev.sessionId;
-          break;
-        case 'text_delta':
-          fullText += ev.delta;
-          onEvent?.({ type: 'text_delta', sessionId, delta: ev.delta });
-          break;
-        case 'tool_call':
-          toolTrace.push({
-            kind: 'tool',
-            toolName: ev.toolName,
-            detail: ev.inputSummary,
-          });
-          onEvent?.({
-            type: 'tool_call',
-            sessionId,
-            toolName: ev.toolName,
-            inputSummary: ev.inputSummary,
-          });
-          break;
-        case 'permission_request':
-          toolTrace.push({
-            kind: 'perm',
-            toolName: ev.toolName,
-            granted: ev.granted,
-            detail: ev.reason,
-          });
-          onEvent?.({
-            type: 'permission_request',
-            sessionId,
-            toolName: ev.toolName,
-            granted: ev.granted,
-            reason: ev.reason,
-          });
-          break;
-        case 'done':
-          if (ev.fullText) {
-            fullText = ev.fullText;
-          }
-          break;
-        case 'error':
-          errorMessage = ev.error;
-          break;
-      }
-    }
-
-    return { externalSessionId, fullText, errorMessage, toolTrace };
+  ) {
+    return consumeHarnessEventStream(stream, sessionId, onEvent);
   }
 
   private async preparePrContext(opts: {

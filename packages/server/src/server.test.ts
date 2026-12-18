@@ -130,8 +130,24 @@ describe('ReviewHubServer', () => {
           ],
         };
       },
-      async getCommitRangeDiff() {
-        throw new Error('unused');
+      async getCommitRangeDiff(owner, repo, base, head) {
+        return {
+          prId: `github:${owner}/${repo}#7`,
+          baseSha: base,
+          headSha: head,
+          rawDiff: 'diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-export const a = 1;\n+export const a = 2;',
+          files: [
+            {
+              path: 'a.ts',
+              status: 'modified',
+              additions: 1,
+              deletions: 1,
+              isBinary: false,
+              patch:
+                'diff --git a/a.ts b/a.ts\n@@ -1,1 +1,1 @@\n-export const a = 1;\n+export const a = 2;',
+            },
+          ],
+        };
       },
       async listReviewThreads() {
         return [];
@@ -176,13 +192,21 @@ describe('ReviewHubServer', () => {
         };
         yield { type: 'done', fullText: '' };
       },
-      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+      async *sendFollowUp(opts): AsyncIterable<HarnessEvent> {
         yield { type: 'session_id', sessionId: 'ext-srv-1' };
-        yield {
-          type: 'text_delta',
-          delta:
-            'Follow-up answer.\n```json:review_action_plan\n{"verdict":"LGTM","risk":"Low","summary":"Verified clean.","draft_comments":[]}\n```',
-        };
+        if (opts.prompt.includes('Delta Verify Fixes')) {
+          yield {
+            type: 'text_delta',
+            delta:
+              'Delta verification answer.\n```json:review_action_plan\n{"verdict":"LGTM","risk":"Low","summary":"Fixes verified.","draft_comments":[],"resolve_thread_ids":["TH_1"]}\n```',
+          };
+        } else {
+          yield {
+            type: 'text_delta',
+            delta:
+              'Follow-up answer.\n```json:review_action_plan\n{"verdict":"LGTM","risk":"Low","summary":"Verified clean.","draft_comments":[]}\n```',
+          };
+        }
         yield { type: 'done', fullText: '' };
       },
     };
@@ -431,5 +455,149 @@ describe('ReviewHubServer', () => {
     }
     ccSseController.abort();
     expect(ccBuf).toContain('"crosscheck_completed"');
+  });
+
+  it('supports Delta Verify Fixes status and incremental verification endpoint', async () => {
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    // Run initial review at sha1
+    const sse1Controller = new AbortController();
+    const sse1Res = await fetch(`${baseUrl}/api/events`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: sse1Controller.signal,
+    });
+    const r1 = await fetch(`${baseUrl}/api/prs/acme/app/7/review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: 'agy' }),
+    });
+    expect(r1.status).toBe(202);
+
+    const reader1 = sse1Res.body!.getReader();
+    const decoder = new TextDecoder();
+    let buf1 = '';
+    while (!buf1.includes('"session_completed"')) {
+      const { value, done } = await reader1.read();
+      if (done) break;
+      buf1 += decoder.decode(value, { stream: true });
+    }
+    sse1Controller.abort();
+
+    const firstSha = headSha;
+
+    // Head unchanged -> deltaInfo.available = false and POST /verify-fixes returns 400
+    const bundle1 = (await (
+      await fetch(`${baseUrl}/api/prs/acme/app/7`, { headers: authHeaders })
+    ).json()) as {
+      deltaInfo?: { available: boolean; lastReviewedSha: string | null; headSha: string };
+    };
+    expect(bundle1.deltaInfo).toEqual({
+      available: false,
+      lastReviewedSha: firstSha,
+      headSha: firstSha,
+    });
+
+    const badVerify = await fetch(`${baseUrl}/api/prs/acme/app/7/verify-fixes`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: 'agy' }),
+    });
+    expect(badVerify.status).toBe(400);
+
+    // Advance localRepo + headSha to commit #2
+    await fs.writeFile(path.join(localRepo, 'a.ts'), 'export const a = 2;\n');
+    await execFile('git', ['-C', localRepo, 'add', '.']);
+    await execFile('git', ['-C', localRepo, 'commit', '-m', 'second commit']);
+    headSha = (
+      await execFile('git', ['-C', localRepo, 'rev-parse', 'HEAD'])
+    ).stdout.trim();
+
+    const bundle2 = (await (
+      await fetch(`${baseUrl}/api/prs/acme/app/7`, { headers: authHeaders })
+    ).json()) as {
+      deltaInfo?: { available: boolean; lastReviewedSha: string | null; headSha: string };
+    };
+    expect(bundle2.deltaInfo).toEqual({
+      available: true,
+      lastReviewedSha: firstSha,
+      headSha,
+    });
+
+    const invalidBaseRes = await fetch(`${baseUrl}/api/prs/acme/app/7/verify-fixes`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: 'agy', baseSha: '../../evil' }),
+    });
+    expect(invalidBaseRes.status).toBe(400);
+
+    // Run Delta Verify Fixes -> 202 + session_completed with mode: 'delta'
+    const sse2Controller = new AbortController();
+    const sse2Res = await fetch(`${baseUrl}/api/events`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: sse2Controller.signal,
+    });
+    const verifyRes = await fetch(`${baseUrl}/api/prs/acme/app/7/verify-fixes`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: 'agy' }),
+    });
+    expect(verifyRes.status).toBe(202);
+    const verifyStartBody = (await verifyRes.json()) as {
+      started: boolean;
+      jobId: string;
+      prId: string;
+      fromSha: string;
+      headSha: string;
+    };
+    expect(verifyStartBody).toEqual({
+      started: true,
+      jobId: expect.any(String),
+      prId: 'github:acme/app#7',
+      fromSha: firstSha,
+      headSha,
+    });
+
+    const reader2 = sse2Res.body!.getReader();
+    let buf2 = '';
+    while (!buf2.includes('"session_completed"')) {
+      const { value, done } = await reader2.read();
+      if (done) break;
+      buf2 += decoder.decode(value, { stream: true });
+    }
+    sse2Controller.abort();
+
+    const bundle3 = (await (
+      await fetch(`${baseUrl}/api/prs/acme/app/7`, { headers: authHeaders })
+    ).json()) as {
+      sessions: Array<{ mode: string; headSha: string }>;
+      localState: { lastReviewedSha: string | null } | null;
+      deltaInfo?: { available: boolean };
+      suggestedResolveThreadIds?: string[];
+    };
+    expect(bundle3.sessions[0]?.mode).toBe('delta');
+    expect(bundle3.sessions[0]?.headSha).toBe(headSha);
+    expect(bundle3.localState?.lastReviewedSha).toBe(headSha);
+    expect(bundle3.deltaInfo?.available).toBe(false);
+    expect(bundle3.suggestedResolveThreadIds).toEqual(['TH_1']);
+
+    // Advance headSha again -> suggestedResolveThreadIds resets to [] for the new commit
+    await fs.writeFile(path.join(localRepo, 'a.ts'), 'export const a = 3;\n');
+    await execFile('git', ['-C', localRepo, 'add', '.']);
+    await execFile('git', ['-C', localRepo, 'commit', '-m', 'third commit']);
+    headSha = (
+      await execFile('git', ['-C', localRepo, 'rev-parse', 'HEAD'])
+    ).stdout.trim();
+
+    const bundle4 = (await (
+      await fetch(`${baseUrl}/api/prs/acme/app/7`, { headers: authHeaders })
+    ).json()) as {
+      deltaInfo?: { available: boolean; lastReviewedSha: string | null; headSha: string };
+      suggestedResolveThreadIds?: string[];
+    };
+    expect(bundle4.deltaInfo?.available).toBe(true);
+    expect(bundle4.suggestedResolveThreadIds).toEqual([]);
   });
 });
