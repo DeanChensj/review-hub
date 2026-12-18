@@ -9,9 +9,7 @@ import {
   ExternalLink,
   Maximize2,
   Minimize2,
-  Moon,
   PanelLeftOpen,
-  Sun,
   WifiOff,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -22,6 +20,7 @@ import { PrivateStickyBar } from './components/PrivateStickyBar.js';
 import { PublishModal } from './components/PublishModal.js';
 import { ReviewInbox } from './components/ReviewInbox.js';
 import { ReviewReportView } from './components/ReviewReportView.js';
+import { SettingsMenu, ThemePreference } from './components/SettingsMenu.js';
 import { SplitView } from './components/SplitView.js';
 import {
   cancelJob,
@@ -54,10 +53,24 @@ function isEditableElement(target: EventTarget | null): boolean {
 }
 
 export function App() {
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() => {
     const saved = localStorage.getItem('rh-theme');
-    return saved === 'dark' ? 'dark' : 'light';
+    if (saved === 'dark' || saved === 'light' || saved === 'system') {
+      return saved;
+    }
+    return 'light';
   });
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches,
+  );
+  const resolvedTheme: 'light' | 'dark' =
+    themePreference === 'system'
+      ? systemPrefersDark
+        ? 'dark'
+        : 'light'
+      : themePreference;
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [sseState, setSseState] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
 
@@ -115,9 +128,22 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('rh-theme', theme);
-  }, [theme]);
+    if (
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return;
+    }
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', resolvedTheme);
+    localStorage.setItem('rh-theme', themePreference);
+  }, [resolvedTheme, themePreference]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -608,18 +634,13 @@ export function App() {
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-            title="Toggle Day/Night theme"
-            className="rounded p-1.5 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)]"
-          >
-            {theme === 'dark' ? (
-              <Sun className="h-4 w-4" />
-            ) : (
-              <Moon className="h-4 w-4" />
-            )}
-          </button>
+          <SettingsMenu
+            themePreference={themePreference}
+            onChangeThemePreference={setThemePreference}
+            health={health}
+            sseState={sseState}
+            onOpenShortcuts={() => setShowShortcuts(true)}
+          />
         </div>
       </header>
 
@@ -737,7 +758,7 @@ export function App() {
             <div className="relative flex min-h-0 flex-1 overflow-hidden">
               {activeTab === 'report' && (
                 <ReviewReportView
-                  theme={theme}
+                  theme={resolvedTheme}
                   session={activeSession}
                   localState={bundle.localState}
                   drafts={drafts}
@@ -772,7 +793,7 @@ export function App() {
               {chatDrawerOpen && (
                 <ChatPane
                   variant="drawer"
-                  theme={theme}
+                  theme={resolvedTheme}
                   session={activeSession}
                   messages={activeMessages}
                   isRunning={isReviewRunning || crossCheckRunning}

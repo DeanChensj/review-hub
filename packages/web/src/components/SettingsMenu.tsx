@@ -1,0 +1,240 @@
+import {
+  ExternalLink,
+  Keyboard,
+  Monitor,
+  Moon,
+  Settings,
+  Sun,
+} from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { HealthResponse } from '../lib/api.js';
+
+export type ThemePreference = 'light' | 'dark' | 'system';
+
+interface SettingsMenuProps {
+  themePreference: ThemePreference;
+  onChangeThemePreference: (pref: ThemePreference) => void;
+  health: HealthResponse | null;
+  sseState: 'connecting' | 'connected' | 'disconnected';
+  onOpenShortcuts: () => void;
+}
+
+const THEME_OPTIONS: Array<{
+  id: ThemePreference;
+  label: string;
+  Icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'light', label: 'Light', Icon: Sun },
+  { id: 'dark', label: 'Dark', Icon: Moon },
+  { id: 'system', label: 'System', Icon: Monitor },
+];
+
+export const SettingsMenu: React.FC<SettingsMenuProps> = ({
+  themePreference,
+  onChangeThemePreference,
+  health,
+  sseState,
+  onOpenShortcuts,
+}) => {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const precisionByHarness = useMemo(() => {
+    const map = new Map<string, { acceptanceRate: number; totalDrafts: number }>();
+    for (const stat of health?.precisionStats ?? []) {
+      map.set(stat.harnessId, {
+        acceptanceRate: stat.acceptanceRate,
+        totalDrafts: stat.totalDrafts,
+      });
+    }
+    return map;
+  }, [health?.precisionStats]);
+
+  const version = health?.version ?? '0.1.0';
+  const harnesses = health?.harnesses ?? [];
+
+  return (
+    <div className="relative" ref={rootRef}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title="Settings & About"
+        aria-label="Settings & About"
+        className={`rounded p-1.5 transition ${
+          open
+            ? 'bg-[var(--rh-accent)]/15 text-[var(--rh-accent)]'
+            : 'text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)] hover:text-[var(--rh-text)]'
+        }`}
+      >
+        <Settings className="h-4 w-4" />
+      </button>
+
+      {open && (
+        <div className="absolute right-0 top-full z-50 mt-1.5 w-80 rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface)] p-3 text-xs shadow-xl">
+          {/* 1. Appearance */}
+          <div>
+            <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
+              Appearance
+            </div>
+            <div className="grid grid-cols-3 gap-1 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-0.5">
+              {THEME_OPTIONS.map(({ id, label, Icon }) => {
+                const active = themePreference === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => onChangeThemePreference(id)}
+                    className={`inline-flex items-center justify-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition ${
+                      active
+                        ? 'bg-[var(--rh-accent)] text-white'
+                        : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
+                    }`}
+                  >
+                    <Icon className="h-3 w-3" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="my-2.5 border-t border-[var(--rh-border)]" />
+
+          {/* 2. Environment & Account */}
+          <div className="space-y-1.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
+              Environment
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[var(--rh-muted)]">GitHub</span>
+              <span className="font-mono text-[11px] text-[var(--rh-text)]">
+                {health?.auth.authenticated
+                  ? `@${health.auth.username}`
+                  : 'Not signed in'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[var(--rh-muted)]">Live stream</span>
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--rh-text)]">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    sseState === 'connected'
+                      ? 'bg-emerald-500'
+                      : sseState === 'disconnected'
+                        ? 'bg-amber-500'
+                        : 'bg-slate-400'
+                  }`}
+                />
+                {sseState === 'connected'
+                  ? 'Connected'
+                  : sseState === 'disconnected'
+                    ? 'Reconnecting'
+                    : 'Connecting...'}
+              </span>
+            </div>
+          </div>
+
+          {/* 3. Detected Engines & Precision */}
+          {harnesses.length > 0 && (
+            <>
+              <div className="my-2.5 border-t border-[var(--rh-border)]" />
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
+                  Engines
+                </div>
+                <div className="space-y-1">
+                  {harnesses.map((h) => {
+                    const stat = precisionByHarness.get(h.id);
+                    return (
+                      <div
+                        key={h.id}
+                        className="flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              h.available ? 'bg-emerald-500' : 'bg-slate-400'
+                            }`}
+                          />
+                          <span className="font-mono font-medium text-[var(--rh-text)]">
+                            {h.id}
+                          </span>
+                          {stat && stat.totalDrafts > 0 && (
+                            <span
+                              className="rounded bg-[var(--rh-surface-2)] px-1 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]"
+                              title={`${stat.totalDrafts} published/dropped AI drafts`}
+                            >
+                              {Math.round(stat.acceptanceRate * 100)}% kept
+                            </span>
+                          )}
+                        </span>
+                        <span className="truncate font-mono text-[10px] text-[var(--rh-muted)]">
+                          {h.available ? h.version ?? 'available' : 'unavailable'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className="my-2.5 border-t border-[var(--rh-border)]" />
+
+          {/* 4. Shortcuts & About */}
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onOpenShortcuts();
+              }}
+              className="flex w-full items-center justify-between rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--rh-text)] hover:border-[var(--rh-accent)]"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Keyboard className="h-3.5 w-3.5 text-[var(--rh-muted)]" />
+                Keyboard Shortcuts
+              </span>
+              <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
+                ?
+              </kbd>
+            </button>
+
+            <div className="flex items-center justify-between text-[11px] text-[var(--rh-muted)]">
+              <span className="font-mono">Review Hub v{version}</span>
+              <a
+                href="https://github.com/DeanChensj/review-hub"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 hover:text-[var(--rh-accent)]"
+              >
+                <span>GitHub</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import http, { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -10,12 +11,28 @@ import {
   StreamEvent,
 } from '@review-hub/shared';
 import { z } from 'zod';
+import { computeDeltaStatus, DeltaVerifier } from './core/delta.js';
 import { ReviewRunner } from './core/review-runner.js';
 import { WorktreeManager } from './core/worktree.js';
 import { assertValidPrNumber, assertValidSlug } from './forge/github.js';
 import { DraftThreadInput, ForgeProvider } from './forge/provider.js';
 import { HarnessRegistry } from './harness/driver.js';
 import { ReviewHubStore } from './store/db.js';
+
+const SERVER_VERSION = (() => {
+  try {
+    const thisDir = path.dirname(fileURLToPath(import.meta.url));
+    const pkgPath = path.resolve(thisDir, '../package.json');
+    const raw = fsSync.readFileSync(pkgPath, 'utf8');
+    const parsed = JSON.parse(raw) as { version?: unknown };
+    if (typeof parsed.version === 'string' && parsed.version.trim()) {
+      return parsed.version.trim();
+    }
+  } catch {
+    // Fall back to default version
+  }
+  return '0.1.0';
+})();
 
 export interface ReviewHubServerOptions {
   forge: ForgeProvider;
@@ -65,6 +82,12 @@ const StarPrSchema = z.object({
 });
 
 const TriggerReviewSchema = z.object({
+  harnessId: z.string().optional(),
+  model: z.string().optional(),
+});
+
+const VerifyFixesSchema = z.object({
+  baseSha: z.string().min(7).max(64).optional(),
   harnessId: z.string().optional(),
   model: z.string().optional(),
 });
@@ -173,6 +196,7 @@ export class ReviewHubServer {
   private readonly harnesses: HarnessRegistry;
   private readonly config: ReviewHubConfig;
   private readonly runner: ReviewRunner;
+  private readonly deltaVerifier: DeltaVerifier;
   private readonly requestedPort: number;
   private readonly token: string;
   private readonly staticDir: string;
@@ -198,6 +222,13 @@ export class ReviewHubServer {
     this.staticDir = path.resolve(opts.staticDir ?? defaultStaticDir());
     this.devOrigin = opts.devOrigin;
     this.runner = new ReviewRunner({
+      forge: this.forge,
+      store: this.store,
+      worktrees: this.worktrees,
+      harnesses: this.harnesses,
+      config: this.config,
+    });
+    this.deltaVerifier = new DeltaVerifier({
       forge: this.forge,
       store: this.store,
       worktrees: this.worktrees,
@@ -400,6 +431,7 @@ export class ReviewHubServer {
       const precisionStats = this.store.getHarnessPrecisionStats();
       sendJson(res, 200, {
         ok: true,
+        version: SERVER_VERSION,
         auth,
         harnesses,
         config: this.config,
@@ -432,6 +464,7 @@ export class ReviewHubServer {
           ...pr,
           localState: local,
           activeDraftCount: drafts.filter((d) => d.enabled).length,
+          hasNewCommits: computeDeltaStatus(local, pr.headSha).available,
         };
       });
 
@@ -505,6 +538,9 @@ export class ReviewHubServer {
         messagesBySession[sess.id] = this.store.listSessionMessages(sess.id);
       }
       const drafts = this.store.listDraftsByPr(pr.id);
+      const deltaInfo = computeDeltaStatus(localState, pr.headSha);
+      const suggestedResolveThreadIds =
+        sessions[0]?.actionPlan?.resolve_thread_ids ?? [];
 
       sendJson(res, 200, {
         pr,
@@ -514,11 +550,13 @@ export class ReviewHubServer {
         sessions,
         messagesBySession,
         drafts,
+        deltaInfo,
+        suggestedResolveThreadIds,
       });
       return;
     }
 
-    const prActionMatch = /^\/api\/prs\/([^/]+)\/([^/]+)\/(\d+)\/(star|review|crosscheck|drafts|pending-review|publish-review)$/.exec(
+    const prActionMatch = /^\/api\/prs\/([^/]+)\/([^/]+)\/(\d+)\/(star|review|crosscheck|verify-fixes|drafts|pending-review|publish-review)$/.exec(
       pathname,
     );
     if (
@@ -581,6 +619,42 @@ export class ReviewHubServer {
           prId,
           harnessIds: body.harnessIds,
         });
+        return;
+      }
+
+      if (action === 'verify-fixes') {
+        const body = VerifyFixesSchema.parse(await readJsonBody(req));
+        const localState = this.store.getPrState(prId);
+        const fromSha = body.baseSha ?? localState?.lastReviewedSha ?? null;
+        if (!fromSha) {
+          throw new HttpError(
+            400,
+            `No last_reviewed_sha recorded for ${prId}. Run an initial review first or provide baseSha.`,
+          );
+        }
+        const pr = await this.forge.getPullRequest(owner, repo, number);
+        if (fromSha.toLowerCase() === pr.headSha.toLowerCase()) {
+          throw new HttpError(
+            400,
+            `PR ${prId} has no new commits since ${fromSha.slice(0, 7)}.`,
+          );
+        }
+
+        const jobId = crypto.randomUUID();
+        const controller = new AbortController();
+        this.activeJobs.set(jobId, { controller, prId });
+
+        void this.runBackgroundVerifyFixes(jobId, {
+          owner,
+          repo,
+          number,
+          baseSha: fromSha,
+          harnessId: body.harnessId,
+          model: body.model,
+          signal: controller.signal,
+        });
+
+        sendJson(res, 202, { started: true, jobId, prId });
         return;
       }
 
@@ -791,6 +865,52 @@ export class ReviewHubServer {
         owner: opts.owner,
         repo: opts.repo,
         number: opts.number,
+        harnessId: opts.harnessId,
+        model: opts.model,
+        signal: opts.signal,
+        onEvent: (ev) => {
+          if (ev.type === 'session_started') {
+            const job = this.activeJobs.get(jobId);
+            if (job) {
+              job.sessionId = ev.sessionId;
+            }
+          }
+          this.broadcast(ev);
+        },
+      });
+      return true;
+    } catch (err) {
+      this.broadcast({
+        type: 'job_failed',
+        jobId,
+        prId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    } finally {
+      this.activeJobs.delete(jobId);
+    }
+  }
+
+  private async runBackgroundVerifyFixes(
+    jobId: string,
+    opts: {
+      owner: string;
+      repo: string;
+      number: number;
+      baseSha?: string;
+      harnessId?: string;
+      model?: string;
+      signal: AbortSignal;
+    },
+  ): Promise<boolean> {
+    const prId = makePrId(opts.owner, opts.repo, opts.number);
+    try {
+      await this.deltaVerifier.verifyFixes({
+        owner: opts.owner,
+        repo: opts.repo,
+        number: opts.number,
+        baseSha: opts.baseSha,
         harnessId: opts.harnessId,
         model: opts.model,
         signal: opts.signal,

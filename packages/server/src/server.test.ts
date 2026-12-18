@@ -272,8 +272,14 @@ describe('ReviewHubServer', () => {
       },
     });
     expect(okRes.status).toBe(200);
-    const health = (await okRes.json()) as { ok: boolean; auth: { username: string } };
+    const health = (await okRes.json()) as {
+      ok: boolean;
+      version?: string;
+      auth: { username: string };
+    };
     expect(health.ok).toBe(true);
+    expect(typeof health.version).toBe('string');
+    expect(health.version?.length).toBeGreaterThan(0);
     expect(health.auth.username).toBe('tester');
 
     const malformedUrl = await fetch(`${baseUrl}/%E0%A4%A`);

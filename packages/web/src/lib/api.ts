@@ -15,13 +15,21 @@ import type {
   StreamEvent,
 } from '@review-hub/shared';
 
+export interface DeltaInfo {
+  available: boolean;
+  lastReviewedSha: string | null;
+  headSha: string;
+}
+
 export interface InboxPullRequest extends PullRequestSummary {
   localState: PrLocalState | null;
   activeDraftCount: number;
+  hasNewCommits?: boolean;
 }
 
 export interface HealthResponse {
   ok: boolean;
+  version?: string;
   auth: { authenticated: boolean; username?: string; host: string; reason?: string };
   harnesses: HarnessInfo[];
   config: ReviewHubConfig;
@@ -36,6 +44,8 @@ export interface PullRequestBundleResponse {
   sessions: ReviewSession[];
   messagesBySession: Record<string, SessionMessage[]>;
   drafts: DraftComment[];
+  deltaInfo?: DeltaInfo;
+  suggestedResolveThreadIds?: string[];
 }
 
 export type ServerStreamEvent =
@@ -157,6 +167,34 @@ export function triggerPrReview(
 ): Promise<{ started: boolean; jobId: string; prId: string }> {
   return apiRequest(
     `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/review`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function fetchPrecisionStats(): Promise<{
+  stats: HarnessPrecisionStats[];
+}> {
+  return apiRequest('/api/stats/precision');
+}
+
+export function triggerVerifyFixes(
+  owner: string,
+  repo: string,
+  number: number,
+  input: { baseSha?: string; harnessId?: string; model?: string } = {},
+): Promise<{
+  started: boolean;
+  jobId: string;
+  prId: string;
+  fromSha: string;
+  headSha: string;
+  harnessId: string;
+}> {
+  return apiRequest(
+    `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/verify-fixes`,
     {
       method: 'POST',
       body: JSON.stringify(input),
