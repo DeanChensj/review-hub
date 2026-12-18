@@ -36,6 +36,7 @@ import {
   fetchPullRequestBundle,
   HealthResponse,
   InboxPullRequest,
+  isStaticDemoMode,
   publishReview,
   PullRequestBundleResponse,
   removeWatchedRepo,
@@ -975,6 +976,32 @@ export function App() {
           />
         </div>
       </header>
+
+      {(isStaticDemoMode() || health?.demoMode) && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] px-3.5 py-1 text-[11px] text-[var(--rh-text)]">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="shrink-0 rounded bg-[var(--rh-accent)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
+              Demo
+            </span>
+            <span className="truncate text-[var(--rh-text-secondary)]">
+              Interactive Demo · Simulated local SQLite &amp; AI streams · Zero GitHub writes
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2.5">
+            <code className="hidden rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--rh-text)] sm:inline">
+              npx @deanchensj/review-hub
+            </code>
+            <a
+              href="https://github.com/DeanChensj/review-hub"
+              target="_blank"
+              rel="noreferrer"
+              className="font-medium text-[var(--rh-accent)] hover:underline"
+            >
+              GitHub ↗
+            </a>
+          </div>
+        </div>
+      )}
 
       {/* Main 2-Column Layout: Collapsible Inbox + 2-Tab Right Stage */}
       <main className="flex min-h-0 flex-1 overflow-hidden">

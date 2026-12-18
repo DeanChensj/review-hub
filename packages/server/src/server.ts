@@ -39,6 +39,7 @@ export interface ReviewHubServerOptions {
   token?: string;
   staticDir?: string;
   devOrigin?: string;
+  demoMode?: boolean;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -214,6 +215,7 @@ export class ReviewHubServer {
   private readonly token: string;
   private readonly staticDir: string;
   private readonly devOrigin?: string;
+  private readonly demoMode: boolean;
 
   private server: http.Server | null = null;
   private boundPort = 0;
@@ -235,6 +237,7 @@ export class ReviewHubServer {
     this.token = opts.token ?? crypto.randomBytes(32).toString('hex');
     this.staticDir = path.resolve(opts.staticDir ?? defaultStaticDir());
     this.devOrigin = opts.devOrigin;
+    this.demoMode = opts.demoMode ?? false;
     this.runner = new ReviewRunner({
       forge: this.forge,
       store: this.store,
@@ -445,6 +448,7 @@ export class ReviewHubServer {
       sendJson(res, 200, {
         ok: true,
         version: SERVER_VERSION,
+        demoMode: this.demoMode,
         auth,
         harnesses,
         config: this.config,

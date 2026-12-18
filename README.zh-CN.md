@@ -26,17 +26,18 @@
 </p>
 
 <p align="center">
+  <a href="https://deanchensj.github.io/review-hub/"><strong>▶ 10 秒在线可点 Demo</strong></a> ·
   <a href="#为什么做-review-hub">为什么用</a> ·
+  <a href="#真实开源-pr-实测案例">真实 PR 实测</a> ·
   <a href="#目前支持什么">支持引擎</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#日常审阅流程">审阅流程</a> ·
   <a href="#隐私与安全">隐私安全</a> ·
-  <a href="#常见问题">FAQ</a> ·
-  <a href="#参与贡献">参与贡献</a>
+  <a href="#常见问题">FAQ</a>
 </p>
 
 <p align="center">
-  <img src="./docs/assets/demo.gif" width="840" alt="Review Hub 实操演示动图：多仓库收件箱分诊、AI 总结与行动清单、多引擎 Cross-Check 共识合并、Split Diff 行内草稿编辑、Ask AI 只读追问，以及带 AI 验证修复标记的安全发布确认" />
+  <img src="./docs/assets/demo.gif" width="840" alt="Review Hub 实操演示动图：多仓库收件箱分诊、AI 总结与行动清单、多引擎 Cross-Check 共识合并、Split Diff 中 #1/#2 编号引用卡片与底部常驻 AI 对话栏，以及带 AI 验证修复标记的安全发布确认" />
 </p>
 
 <table>
@@ -44,25 +45,25 @@
     <tr valign="top">
       <td align="center" width="50%">
         <strong>多仓库收件箱 &amp; AI 报告</strong><br />
-        <sub>PR 分诊、Delta 变更提醒与结构化 Action Plan</sub>
+        <sub>PR 分诊、Delta 变更提醒与底部常驻 AI 栏</sub>
       </td>
       <td align="center" width="50%">
-        <strong>代码 Diff、私人草稿 &amp; Ask AI</strong><br />
-        <sub>发布前随时改措辞、切 <code>nit:</code> 或就地追问边界情况</sub>
+        <strong>代码 Diff &amp; <code>#1/#2</code> 引用直问 AI</strong><br />
+        <sub>点击任意行号或草稿 <code>Quote</code> 挂起编号引用卡片</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub 浅色主题界面：左侧多仓库 Inbox、顶部 Delta Verify 提示、AI Walkthrough 与 Action Plan 清单" />
+        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub 浅色主题界面：左侧多仓库 Inbox、顶部 Delta Verify 提示、AI Walkthrough、Action Plan 清单与底部常驻 AI 对话栏" />
       </td>
       <td align="center" width="50%">
-        <img src="./docs/assets/diff-drafts.png" width="420" alt="Diff 视图：行内 Consensus 私人草稿条、未解决 GitHub 线程与底部常驻 AI 对话栏" />
+        <img src="./docs/assets/diff-drafts.png" width="420" alt="Split Diff 视图：行内 Consensus 私人草稿条、未解决 GitHub 线程与底部 AI 栏上方的 #1/#2 编号引用卡片" />
       </td>
     </tr>
     <tr valign="top">
       <td align="center" width="50%">
         <strong>多引擎交叉验证（Cross-Check）</strong><br />
-        <sub>Claude + Codex 并发审同一个 PR，共识 Bug 一眼高亮</sub>
+        <sub>Codex + Agy（或 Claude）并发审同一 PR，共识 Bug 一眼高亮</sub>
       </td>
       <td align="center" width="50%">
         <strong>增量复核 &amp; 安全发布把关</strong><br />
@@ -71,7 +72,7 @@
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="./docs/assets/crosscheck.png" width="420" alt="多引擎 Cross-Check 对比视图，展示 Claude 与 Codex 的共识问题和单引擎发现拆分" />
+        <img src="./docs/assets/crosscheck.png" width="420" alt="多引擎 Cross-Check 对比视图，展示 OpenAI Codex 与 Antigravity 的共识问题和单引擎发现拆分" />
       </td>
       <td align="center" width="50%">
         <img src="./docs/assets/delta-publish.png" width="420" alt="Publish GitHub Review 确认弹窗，展示待发布草稿清单与 AI verified fixed 已修复线程标记" />
@@ -102,6 +103,20 @@
 
 ---
 
+## 真实开源 PR 实测案例
+
+我们直接在 Review Hub 里对 **[`honojs/hono#5509`](https://github.com/honojs/hono/pull/5509)**（*fix(proxy): process headers inherited from Request inputs*，commit `09c1cae`，2 个文件 `+122/−10`）并发运行了两个本机只读引擎：**OpenAI Codex CLI（`codex`）** 与 **Antigravity CLI（`agy acp`）**。
+
+| 引擎 | 结论 | 风险 | 实际发现 |
+| :--- | :--- | :--- | :--- |
+| **OpenAI Codex** (`codex`) | `LGTM` | Low | 确认继承自 `Request` 的 hop-by-hop 头过滤与严格模式 `Connection` 校验逻辑正确，且保留了显式覆盖与 `raw` 优先级。 |
+| **Antigravity** (`agy acp`) | `LGTM with Nits` | Low | **`src/helper/proxy/index.ts:175`（nit）：** 当调用方同时传入 `raw` 和 `{ headers: undefined }` 时，`preprocessRequestInit(requestInit)` 会把 `raw` 已处理过的 `headers` 覆盖成 `undefined`，导致 `new Request(input, ...)` 重新继承未处理的 `input.headers`，同时 `!raw` 又跳过了 `processRequestHeaders`。 |
+| **Cross-Check 合并结果** | **`LGTM with Nits`** | Low | **0 共识 · 1 单引擎发现** — 在第一个引擎判定 `LGTM` 的情况下，第二个引擎精准抓出一个真实的边界绕过，且零重复噪音。 |
+
+*（全程未向 `honojs/hono` 发送任何评论，所有结果均在临时隔离 SQLite 与只读游离 worktree 中生成。）*
+
+---
+
 ## 工作原理
 
 Review Hub 在你本机 `127.0.0.1` 上启动一个轻量的 Node.js 守护进程和 React 驾驶舱界面。点开任意 PR 时，它通过本机 `gh` CLI 拉取 diff 与评论线程，把目标提交检出到一个隔离只读 worktree，再在其中拉起你选定的 Coding Agent CLI。分析结果通过 SSE 实时流回界面并落进本地 SQLite 草稿——在你点击 **Save Pending Review** 或 **Publish Review** 并二次确认前，GitHub 端完全无感知。
@@ -129,12 +144,17 @@ Review Hub 在你本机 `127.0.0.1` 上启动一个轻量的 Node.js 守护进�
 **环境要求：** Node.js `>= 22.0.0`（使用内置 `node:sqlite`，零 C++ 原生编译）、`git`、已完成 `gh auth login` 的 GitHub CLI，以及至少一个本地 Agent CLI（`claude`、`codex`、`agy`、`gemini`、`opencode`、`copilot` 或自定义 ACP）。
 
 ```bash
+# 无需登录 gh 或安装 Agent，先用内置模拟数据秒起体验
+npx @deanchensj/review-hub serve --demo
+
 # 检查 gh 登录态与本机自动检测到的 Agent 引擎
 npx @deanchensj/review-hub doctor
 
 # 启动本地驾驶舱（默认 http://127.0.0.1:4317；macOS 与 Linux 自动打开浏览器）
 npx @deanchensj/review-hub
 ```
+
+也可以直接点击 **[▶ 10 秒在线可点 Demo](https://deanchensj.github.io/review-hub/)** 在浏览器里体验（GitHub Pages 静态构建，零安装）。
 
 <details>
 <summary>从源码运行（git clone）</summary>
@@ -157,7 +177,7 @@ npm start
 
 | 命令 | 说明 |
 | :--- | :--- |
-| `review-hub [serve] [--port <n>] [--no-open]` | 启动本地服务与 Web UI（默认端口 `4317`；macOS 与 Linux 默认自动打开浏览器，传入 `--no-open` 可关闭） |
+| `review-hub [serve] [--port <n>] [--no-open] [--demo]` | 启动本地服务与 Web UI（默认端口 `4317`；macOS 与 Linux 默认自动打开浏览器，传入 `--no-open` 可关闭；`--demo` 使用内置模拟数据体验） |
 | `review-hub doctor` | 检查 `gh` 登录态与本机可用的编码 Agent 引擎 |
 | `review-hub inbox [--limit <n>] [--scope <all\|requested\|my_repos\|authored>]` | 在终端列出 GitHub PR 收件箱 |
 | `review-hub pr <url\|owner/repo#num> [--harness <id>] [--model <id>]` | 对指定 PR 运行一次单引擎 AI Review |
