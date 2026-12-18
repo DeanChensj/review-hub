@@ -59,6 +59,11 @@ function isEditableElement(target: EventTarget | null): boolean {
   return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable;
 }
 
+function stripActionPlanFence(text: string): string {
+  const match = /```\s*json\s*:\s*review_action_plan\b/i.exec(text);
+  return (match ? text.slice(0, match.index) : text).trim();
+}
+
 export function App() {
   const [themePreference, setThemePreference] = useState<ThemePreference>(() => {
     const saved = localStorage.getItem('rh-theme');
@@ -127,6 +132,9 @@ export function App() {
   const [pendingChatQuestion, setPendingChatQuestion] = useState<string | null>(
     null,
   );
+  const [pendingChatAnswer, setPendingChatAnswer] = useState<string | null>(
+    null,
+  );
   const [crossCheckRunning, setCrossCheckRunning] = useState(false);
   const [crossCheckProgress, setCrossCheckProgress] = useState<
     Record<string, 'started' | 'completed' | 'failed'>
@@ -146,6 +154,8 @@ export function App() {
   crossCheckRunningRef.current = crossCheckRunning;
   const isChatRunningRef = useRef(isChatRunning);
   isChatRunningRef.current = isChatRunning;
+  const streamingTextRef = useRef(streamingText);
+  streamingTextRef.current = streamingText;
   const inboxRequestIdRef = useRef(0);
   const bundleRequestIdRef = useRef(0);
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -275,6 +285,7 @@ export function App() {
     setIsChatRunning(false);
     isChatRunningRef.current = false;
     setPendingChatQuestion(null);
+    setPendingChatAnswer(null);
     setChatExpanded(false);
     setCrossCheckRunning(false);
     setCrossCheckProgress({});
@@ -282,6 +293,7 @@ export function App() {
     setRunningSessionId(null);
     setRunningJobId(null);
     setStreamingText('');
+    streamingTextRef.current = '';
     setLiveActivity([]);
     setDiffJumpTarget(null);
     if (!selectedRef) return;
@@ -303,11 +315,13 @@ export function App() {
               setIsReviewRunning(true);
             }
             setStreamingText('');
+            streamingTextRef.current = '';
             setLiveActivity([]);
           }
         } else if (ev.type === 'text_delta') {
           if (curSid && ev.sessionId === curSid) {
-            setStreamingText((prev) => prev + ev.delta);
+            streamingTextRef.current += ev.delta;
+            setStreamingText(streamingTextRef.current);
           }
         } else if (ev.type === 'tool_call') {
           if (curSid && ev.sessionId === curSid) {
@@ -335,24 +349,44 @@ export function App() {
             ]);
           }
         } else if (ev.type === 'session_completed') {
-          if (
+          const isMatchingSession =
             !crossCheckRunningRef.current &&
-            (ev.session.id === curSid || (curPr && ev.session.prId === curPr.prId))
-          ) {
+            (ev.session.id === curSid || (curPr && ev.session.prId === curPr.prId));
+          const wasChat = isChatRunningRef.current;
+          const finishedText = stripActionPlanFence(streamingTextRef.current);
+          if (isMatchingSession) {
             setIsReviewRunning(false);
             setIsChatRunning(false);
             isChatRunningRef.current = false;
-            setPendingChatQuestion(null);
             setRunningSessionId(null);
             setRunningJobId(null);
             setStreamingText('');
+            streamingTextRef.current = '';
           }
           if (
             !crossCheckRunningRef.current &&
             curPr &&
             ev.session.prId === curPr.prId
           ) {
-            void loadBundle(curPr.owner, curPr.repo, curPr.number);
+            if (isMatchingSession && wasChat && finishedText) {
+              setPendingChatAnswer(finishedText);
+            } else {
+              setPendingChatQuestion(null);
+              setPendingChatAnswer(null);
+            }
+            const completedPrId = curPr.prId;
+            void loadBundle(curPr.owner, curPr.repo, curPr.number).finally(() => {
+              if (
+                selectedRefCurrent.current?.prId === completedPrId &&
+                !isChatRunningRef.current
+              ) {
+                setPendingChatQuestion(null);
+                setPendingChatAnswer(null);
+              }
+            });
+          } else if (isMatchingSession) {
+            setPendingChatQuestion(null);
+            setPendingChatAnswer(null);
           }
           if (!crossCheckRunningRef.current) {
             void loadInbox();
@@ -381,6 +415,9 @@ export function App() {
             setIsChatRunning(false);
             isChatRunningRef.current = false;
             setPendingChatQuestion(null);
+            setPendingChatAnswer(null);
+            setStreamingText('');
+            streamingTextRef.current = '';
             setRunningSessionId(null);
             setRunningJobId(null);
             showToast(ev.error);
@@ -394,6 +431,9 @@ export function App() {
             setIsChatRunning(false);
             isChatRunningRef.current = false;
             setPendingChatQuestion(null);
+            setPendingChatAnswer(null);
+            setStreamingText('');
+            streamingTextRef.current = '';
             setCrossCheckRunning(false);
             setRunningSessionId(null);
             setRunningJobId(null);
@@ -425,6 +465,8 @@ export function App() {
   );
 
   const activeSession = bundle?.sessions[0] ?? null;
+  const reportSession =
+    bundle?.sessions.find((s) => s.mode !== 'chat') ?? activeSession;
   const activeMessages = activeSession
     ? (bundle?.messagesBySession[activeSession.id] ?? [])
     : [];
@@ -436,7 +478,9 @@ export function App() {
       setIsChatRunning(true);
       isChatRunningRef.current = true;
       setPendingChatQuestion(q);
+      setPendingChatAnswer(null);
       setStreamingText('');
+      streamingTextRef.current = '';
       setLiveActivity([]);
       try {
         if (activeSession?.externalSessionId) {
@@ -464,6 +508,7 @@ export function App() {
         setIsChatRunning(false);
         isChatRunningRef.current = false;
         setPendingChatQuestion(null);
+        setPendingChatAnswer(null);
         setRunningJobId(null);
         setRunningSessionId(null);
         showToast(err instanceof Error ? err.message : String(err));
@@ -484,6 +529,9 @@ export function App() {
       setIsChatRunning(false);
       isChatRunningRef.current = false;
       setPendingChatQuestion(null);
+      setPendingChatAnswer(null);
+      setStreamingText('');
+      streamingTextRef.current = '';
       setCrossCheckRunning(false);
       setCrossCheckProgress({});
       setRunningJobId(null);
@@ -562,7 +610,7 @@ export function App() {
 
   // Combine persisted session tool trace with live SSE activity
   const combinedTraceItems: RawTraceInput[] = useMemo(() => {
-    const persisted: RawTraceInput[] = (activeSession?.toolTrace ?? []).map(
+    const persisted: RawTraceInput[] = (reportSession?.toolTrace ?? []).map(
       (entry, idx) => ({
         id: `persisted-${idx}`,
         kind: entry.kind,
@@ -573,7 +621,7 @@ export function App() {
     );
 
     if ((isReviewRunning || isChatRunning) && liveActivity.length > 0) {
-      if (runningSessionId && activeSession?.id === runningSessionId) {
+      if (runningSessionId && reportSession?.id === runningSessionId) {
         return [...persisted, ...liveActivity];
       }
       return liveActivity;
@@ -583,13 +631,15 @@ export function App() {
       return persisted;
     }
     return liveActivity;
-  }, [activeSession, isReviewRunning, isChatRunning, runningSessionId, liveActivity]);
+  }, [reportSession, isReviewRunning, isChatRunning, runningSessionId, liveActivity]);
 
   const handleRunReview = useCallback(async () => {
     if (!selectedRef) return;
     setIsReviewRunning(true);
+    setPendingChatAnswer(null);
     setCrossCheckResult(null);
     setStreamingText('');
+    streamingTextRef.current = '';
     setLiveActivity([]);
     try {
       const started = await triggerPrReview(
@@ -612,8 +662,10 @@ export function App() {
   const handleVerifyFixes = useCallback(async () => {
     if (!selectedRef) return;
     setIsReviewRunning(true);
+    setPendingChatAnswer(null);
     setCrossCheckResult(null);
     setStreamingText('');
+    streamingTextRef.current = '';
     setLiveActivity([]);
     try {
       const started = await triggerVerifyFixes(
@@ -760,6 +812,7 @@ export function App() {
     drafts.some((d) => d.source === 'consensus' || d.harnessIds.length > 1);
   const verdict =
     crossCheckResult?.combinedVerdict ??
+    reportSession?.verdict ??
     activeSession?.verdict ??
     bundle?.localState?.latestVerdict ??
     null;
@@ -960,7 +1013,7 @@ export function App() {
               {activeTab === 'report' && (
                 <ReviewReportView
                   theme={resolvedTheme}
-                  session={activeSession}
+                  session={reportSession}
                   localState={bundle.localState}
                   drafts={drafts}
                   isRunning={isReviewRunning}
@@ -1003,6 +1056,7 @@ export function App() {
               isChatRunning={isChatRunning}
               disabled={isReviewRunning || crossCheckRunning}
               pendingQuestion={pendingChatQuestion}
+              pendingAnswer={pendingChatAnswer}
               expanded={chatExpanded}
               onToggleExpanded={() => setChatExpanded((e) => !e)}
               onCollapse={() => setChatExpanded(false)}
@@ -1063,7 +1117,7 @@ export function App() {
           drafts={bundle.drafts}
           threads={bundle.threads}
           suggestedResolveThreadIds={bundle.suggestedResolveThreadIds}
-          defaultBody={activeSession?.summary ?? ''}
+          defaultBody={reportSession?.summary ?? activeSession?.summary ?? ''}
           onClose={() => setPublishMode(null)}
           onConfirmPending={async (body, draftIds) => {
             const { result } = await savePendingReview(
@@ -1142,11 +1196,11 @@ export function App() {
                 <kbd className="rh-kbd">d</kbd>
               </li>
               <li className="flex items-center justify-between">
-                <span>Save edit / Send chat</span>
+                <span>Save draft / Send chat</span>
                 <kbd className="rh-kbd">⌘ / Ctrl + ↵</kbd>
               </li>
               <li className="flex items-center justify-between">
-                <span>Close modal / drawer</span>
+                <span>Close modal / chat panel</span>
                 <kbd className="rh-kbd">Esc</kbd>
               </li>
             </ul>
@@ -1155,7 +1209,7 @@ export function App() {
       )}
 
       {toast && (
-        <div className="rh-popover-in fixed bottom-16 right-4 z-50 max-w-sm rounded-lg border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] px-3.5 py-2 text-xs text-[var(--rh-text)] shadow-[var(--rh-shadow-popover)]">
+        <div className="rh-popover-in fixed bottom-28 right-4 z-50 max-w-sm rounded-lg border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] px-3.5 py-2 text-xs text-[var(--rh-text)] shadow-[var(--rh-shadow-popover)]">
           {toast}
         </div>
       )}

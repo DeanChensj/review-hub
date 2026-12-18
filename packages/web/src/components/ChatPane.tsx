@@ -8,7 +8,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RichMarkdown } from './RichMarkdown.js';
 
 export interface LiveActivityItem {
@@ -26,6 +26,7 @@ interface ChatPaneProps {
   isChatRunning: boolean;
   disabled?: boolean;
   pendingQuestion?: string | null;
+  pendingAnswer?: string | null;
   expanded: boolean;
   onToggleExpanded: () => void;
   onCollapse: () => void;
@@ -43,6 +44,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   isChatRunning,
   disabled = false,
   pendingQuestion = null,
+  pendingAnswer = null,
   expanded,
   onToggleExpanded,
   onCollapse,
@@ -55,6 +57,24 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   const [question, setQuestion] = useState('');
   const [sending, setSending] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const localInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const setTextareaRef = useCallback(
+    (node: HTMLTextAreaElement | null) => {
+      localInputRef.current = node;
+      if (inputRef) {
+        inputRef.current = node;
+      }
+    },
+    [inputRef],
+  );
+
+  useEffect(() => {
+    const el = localInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+  }, [question]);
 
   const chatMessages = useMemo(() => {
     if (!session) return [];
@@ -64,12 +84,36 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   }, [session, messages]);
 
   const showPendingQuestion = useMemo(() => {
-    if (!isChatRunning || !pendingQuestion) return false;
+    if ((!isChatRunning && !pendingAnswer) || !pendingQuestion) return false;
     const trimmedPending = pendingQuestion.trim();
     if (!trimmedPending) return false;
     const last = chatMessages.at(-1);
-    return !(last && last.role === 'user' && last.content.trim() === trimmedPending);
-  }, [isChatRunning, pendingQuestion, chatMessages]);
+    if (last && last.role === 'user' && last.content.trim() === trimmedPending) {
+      return false;
+    }
+    const prev = chatMessages.at(-2);
+    if (
+      last?.role === 'assistant' &&
+      prev &&
+      prev.role === 'user' &&
+      prev.content.trim() === trimmedPending
+    ) {
+      return false;
+    }
+    return true;
+  }, [isChatRunning, pendingAnswer, pendingQuestion, chatMessages]);
+
+  const showPendingAnswer = useMemo(() => {
+    if (isChatRunning || !pendingAnswer) return false;
+    const trimmedAnswer = pendingAnswer.trim();
+    if (!trimmedAnswer) return false;
+    const last = chatMessages.at(-1);
+    return !(
+      last &&
+      last.role === 'assistant' &&
+      last.content.trim() === trimmedAnswer
+    );
+  }, [isChatRunning, pendingAnswer, chatMessages]);
 
   useEffect(() => {
     if (expanded && scrollRef.current) {
@@ -81,6 +125,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     streamingText,
     chatMessages.length,
     showPendingQuestion,
+    showPendingAnswer,
   ]);
 
   const inputDisabled = isChatRunning || disabled || sending;
@@ -98,7 +143,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   };
 
   const hasThreadContent =
-    chatMessages.length > 0 || showPendingQuestion || isChatRunning;
+    chatMessages.length > 0 ||
+    showPendingQuestion ||
+    showPendingAnswer ||
+    isChatRunning;
 
   return (
     <div className="relative shrink-0 border-t border-[var(--rh-border)] bg-[var(--rh-surface)]">
@@ -184,11 +232,19 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   </div>
                   <RichMarkdown content={streamingText} theme={theme} size="compact" />
                 </div>
+              ) : isChatRunning ? (
+                <div className="flex items-center gap-2 rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] px-3 py-2.5 text-xs text-[var(--rh-muted)]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--rh-accent)]" />
+                  <span>Thinking in read-only worktree...</span>
+                </div>
               ) : (
-                isChatRunning && (
-                  <div className="flex items-center gap-2 rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] px-3 py-2.5 text-xs text-[var(--rh-muted)]">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--rh-accent)]" />
-                    <span>Thinking in read-only worktree...</span>
+                showPendingAnswer &&
+                pendingAnswer && (
+                  <div className="rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] p-3 text-xs">
+                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.05em] text-[var(--rh-muted)]">
+                      {session?.harnessId ?? 'Agent'}
+                    </div>
+                    <RichMarkdown content={pendingAnswer} theme={theme} size="compact" />
                   </div>
                 )
               )}
@@ -236,7 +292,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           </button>
 
           <textarea
-            ref={inputRef}
+            ref={setTextareaRef}
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
             rows={1}
