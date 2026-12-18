@@ -1,0 +1,282 @@
+import { describe, expect, it } from 'vitest';
+import type { InboxPullRequest } from './api.js';
+import {
+  filterInboxPrs,
+  groupInboxPrs,
+  listRepoOptions,
+  sortInboxPrs,
+} from './inbox-view.js';
+
+function makePr(overrides: Partial<InboxPullRequest> & {
+  owner: string;
+  repo: string;
+  number: number;
+}): InboxPullRequest {
+  const { owner, repo, number, ...rest } = overrides;
+  return {
+    id: `github:${owner}/${repo}#${number}`,
+    forge: 'github',
+    owner,
+    repo,
+    number,
+    title: `PR #${number}`,
+    url: `https://github.com/${owner}/${repo}/pull/${number}`,
+    state: 'OPEN',
+    isDraft: false,
+    author: { login: 'alice' },
+    baseRef: 'main',
+    headRef: `feat/${number}`,
+    baseSha: 'aaaa111',
+    headSha: 'bbbb222',
+    additions: 10,
+    deletions: 5,
+    changedFiles: 1,
+    ciStatus: 'SUCCESS',
+    reviewState: 'NONE',
+    createdAt: '2026-12-10T00:00:00Z',
+    updatedAt: '2026-12-17T00:00:00Z',
+    labels: [],
+    localState: null,
+    activeDraftCount: 0,
+    ...rest,
+  };
+}
+
+describe('inbox-view helpers', () => {
+  it('lists repository options sorted by count and disambiguates duplicate repo names', () => {
+    const prs = [
+      makePr({ owner: 'orgA', repo: 'core', number: 1 }),
+      makePr({ owner: 'orgB', repo: 'core', number: 2 }),
+      makePr({ owner: 'orgA', repo: 'web', number: 3 }),
+      makePr({ owner: 'orgA', repo: 'web', number: 4 }),
+    ];
+
+    expect(listRepoOptions(prs)).toEqual([
+      { slug: 'orgA/web', label: 'web', count: 2 },
+      { slug: 'orgA/core', label: 'orgA/core', count: 1 },
+      { slug: 'orgB/core', label: 'orgB/core', count: 1 },
+    ]);
+  });
+
+  it('filters by hideDrafts, repoFilter, statusFilter, and search', () => {
+    const prs = [
+      makePr({
+        owner: 'acme',
+        repo: 'api',
+        number: 10,
+        title: 'Draft feature',
+        isDraft: true,
+      }),
+      makePr({
+        owner: 'acme',
+        repo: 'api',
+        number: 11,
+        title: 'Fix auth token',
+        localState: {
+          prId: 'github:acme/api#11',
+          starred: true,
+          lastReviewedSha: null,
+          lastReviewedAt: null,
+          latestVerdict: 'Needs Work',
+          latestRisk: 'Medium',
+          latestSummary: null,
+          updatedAt: '2026-12-17T00:00:00Z',
+        },
+      }),
+      makePr({
+        owner: 'acme',
+        repo: 'ui',
+        number: 12,
+        title: 'Update styles',
+        author: { login: 'bob' },
+      }),
+    ];
+
+    expect(
+      filterInboxPrs(prs, {
+        search: '',
+        statusFilter: 'All',
+        repoFilter: null,
+        hideDrafts: true,
+      }).map((p) => p.number),
+    ).toEqual([11, 12]);
+
+    expect(
+      filterInboxPrs(prs, {
+        search: 'bob',
+        statusFilter: 'Unreviewed',
+        repoFilter: 'ACME/ui',
+        hideDrafts: true,
+      }).map((p) => p.number),
+    ).toEqual([12]);
+
+    expect(
+      filterInboxPrs(prs, {
+        search: 'acme/api#11',
+        statusFilter: 'Starred',
+        repoFilter: null,
+        hideDrafts: false,
+      }).map((p) => p.number),
+    ).toEqual([11]);
+  });
+
+  it('sorts PRs by updated, smallest, largest, and priority', () => {
+    const lgtmOld = makePr({
+      owner: 'acme',
+      repo: 'a',
+      number: 1,
+      additions: 5,
+      deletions: 0,
+      updatedAt: '2026-12-16T00:00:00Z',
+      localState: {
+        prId: 'github:acme/a#1',
+        starred: false,
+        lastReviewedSha: null,
+        lastReviewedAt: null,
+        latestVerdict: 'LGTM',
+        latestRisk: 'Low',
+        latestSummary: null,
+        updatedAt: '2026-12-16T00:00:00Z',
+      },
+    });
+    const draftBig = makePr({
+      owner: 'acme',
+      repo: 'a',
+      number: 2,
+      isDraft: true,
+      additions: 500,
+      deletions: 200,
+      updatedAt: '2026-12-18T12:00:00Z',
+    });
+    const unreviewedDelta = makePr({
+      owner: 'acme',
+      repo: 'a',
+      number: 3,
+      additions: 40,
+      deletions: 10,
+      hasNewCommits: true,
+      updatedAt: '2026-12-17T10:00:00Z',
+    });
+    const starredPr = makePr({
+      owner: 'acme',
+      repo: 'a',
+      number: 4,
+      additions: 100,
+      deletions: 20,
+      updatedAt: '2026-12-15T00:00:00Z',
+      localState: {
+        prId: 'github:acme/a#4',
+        starred: true,
+        lastReviewedSha: null,
+        lastReviewedAt: null,
+        latestVerdict: 'LGTM with Nits',
+        latestRisk: 'Low',
+        latestSummary: null,
+        updatedAt: '2026-12-15T00:00:00Z',
+      },
+    });
+    const needsWorkPr = makePr({
+      owner: 'acme',
+      repo: 'a',
+      number: 5,
+      additions: 20,
+      deletions: 10,
+      updatedAt: '2026-12-17T08:00:00Z',
+      localState: {
+        prId: 'github:acme/a#5',
+        starred: false,
+        lastReviewedSha: null,
+        lastReviewedAt: null,
+        latestVerdict: 'Needs Work',
+        latestRisk: 'High',
+        latestSummary: null,
+        updatedAt: '2026-12-17T08:00:00Z',
+      },
+    });
+
+    const input = [lgtmOld, draftBig, unreviewedDelta, starredPr, needsWorkPr];
+
+    expect(sortInboxPrs(input, 'updated').map((p) => p.number)).toEqual([
+      2, 3, 5, 1, 4,
+    ]);
+    expect(sortInboxPrs(input, 'smallest').map((p) => p.number)).toEqual([
+      1, 5, 3, 4, 2,
+    ]);
+    expect(sortInboxPrs(input, 'largest').map((p) => p.number)).toEqual([
+      2, 4, 3, 5, 1,
+    ]);
+    expect(sortInboxPrs(input, 'priority').map((p) => p.number)).toEqual([
+      4, // starred
+      5, // Needs Work
+      3, // Unreviewed + delta
+      1, // LGTM
+      2, // Draft last
+    ]);
+  });
+
+  it('groups PRs by repo (auto-flattening single repo), status, or none', () => {
+    const p1 = makePr({
+      owner: 'acme',
+      repo: 'alpha',
+      number: 1,
+      updatedAt: '2026-12-18T10:00:00Z',
+      localState: {
+        prId: 'github:acme/alpha#1',
+        starred: false,
+        lastReviewedSha: null,
+        lastReviewedAt: null,
+        latestVerdict: 'LGTM',
+        latestRisk: 'Low',
+        latestSummary: null,
+        updatedAt: '2026-12-18T10:00:00Z',
+      },
+    });
+    const p2 = makePr({
+      owner: 'other',
+      repo: 'alpha',
+      number: 2,
+      updatedAt: '2026-12-18T08:00:00Z',
+      localState: {
+        prId: 'github:other/alpha#2',
+        starred: false,
+        lastReviewedSha: null,
+        lastReviewedAt: null,
+        latestVerdict: 'Needs Work',
+        latestRisk: 'Medium',
+        latestSummary: null,
+        updatedAt: '2026-12-18T08:00:00Z',
+      },
+    });
+    const p3 = makePr({
+      owner: 'acme',
+      repo: 'alpha',
+      number: 3,
+      updatedAt: '2026-12-17T08:00:00Z',
+    });
+
+    // Multi-repo preserves first-seen order and disambiguates duplicate repo names
+    const repoGroups = groupInboxPrs([p1, p2, p3], 'repo');
+    expect(repoGroups.map((g) => ({ key: g.key, label: g.label, nums: g.prs.map((p) => p.number) }))).toEqual([
+      { key: 'acme/alpha', label: 'acme/alpha', nums: [1, 3] },
+      { key: 'other/alpha', label: 'other/alpha', nums: [2] },
+    ]);
+
+    // Single repo auto-degrades to __flat__
+    const singleRepo = groupInboxPrs([p1, p3], 'repo');
+    expect(singleRepo).toHaveLength(1);
+    expect(singleRepo[0]?.key).toBe('__flat__');
+
+    // Status grouping follows canonical order and omits empty buckets
+    const statusGroups = groupInboxPrs([p1, p2, p3], 'status');
+    expect(statusGroups.map((g) => ({ key: g.key, nums: g.prs.map((p) => p.number) }))).toEqual([
+      { key: 'Needs Work', nums: [2] },
+      { key: 'Unreviewed', nums: [3] },
+      { key: 'LGTM', nums: [1] },
+    ]);
+
+    // None grouping is flat
+    const flatGroups = groupInboxPrs([p1, p2], 'none');
+    expect(flatGroups).toHaveLength(1);
+    expect(flatGroups[0]?.key).toBe('__flat__');
+  });
+});
