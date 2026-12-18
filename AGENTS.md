@@ -8,9 +8,10 @@ Read [ARCHITECTURE.md](./ARCHITECTURE.md) before making non-trivial architectura
 
 **Never edit code directly inside the main repository checkout, and never commit or push directly to `main`.** Every feature, bugfix, refactor, or documentation change MUST happen on an isolated branch in a git worktree and land via a GitHub Pull Request:
 
-1. Create a dedicated branch & worktree from `origin/main` (or `main`) under `.worktrees/`:
+1. Create a dedicated branch & worktree from `origin/main` under `.worktrees/`:
    ```bash
-   git worktree add -b <type>/<short-name> .worktrees/<short-name> main
+   git fetch origin main
+   git worktree add -b <type>/<short-name> .worktrees/<short-name> origin/main
    ```
    Use descriptive branch names such as `feat/multi-repo-inbox`, `fix/delta-fallback`, or `docs/agents-md`.
 2. Perform all file edits, builds, tests, and commits inside `.worktrees/<short-name>`. Keep the main checkout clean.
@@ -23,6 +24,7 @@ Read [ARCHITECTURE.md](./ARCHITECTURE.md) before making non-trivial architectura
 4. After the PR is merged into `main`, remove the worktree and delete the merged local branch:
    ```bash
    git worktree remove .worktrees/<short-name>
+   git branch -d <type>/<short-name>
    ```
 5. Never push, force-push, rewrite git history, or run destructive git commands unless explicitly requested by the user.
 
