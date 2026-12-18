@@ -45,7 +45,7 @@
         <sub>Multi-repo queue, Delta alerts &amp; structured Action Plan</sub>
       </td>
       <td align="center" width="50%">
-        <strong>Inline Diff, Private Drafts &amp; Ask AI</strong><br />
+        <strong>Inline Diff, Private Drafts &amp; Follow-up</strong><br />
         <sub>Edit, toggle <code>nit:</code>, or probe edge cases before publishing</sub>
       </td>
     </tr>
@@ -146,7 +146,7 @@ Optional: link `review-hub` globally so you can run it from any repository: `npm
 | :--- | :--- |
 | `j` / `k` | Next / Previous PR in inbox |
 | `1` / `2` | Switch tabs (**Report** / **Files**) |
-| `c` | Toggle **Ask AI** drawer |
+| `c` | Focus the bottom AI chat bar |
 | `s` | Star / Deep Dive current PR |
 | `d` | Toggle Diff Focus Mode |
 | `Cmd / Ctrl + Enter` | Save draft edit or send chat message |
@@ -199,7 +199,7 @@ npm run test:watch  # Run Vitest in watch mode
 
 1. **Triage your multi-repo inbox** — Filter by `All`, `Requested`, `My Repos`, or `Authored`, add watched repositories, and spot `Delta` badges on PRs with new commits.
 2. **Run a single agent or Cross-Check** — Review the structured Walkthrough, Risk/Verdict pills, collapsible read-only tool trace, and **Action Plan Checklist**.
-3. **Edit inline in Split Diff & Ask AI** — Jump straight to any finding in `Files`, toggle comments on/off, flip tone with `nit:`, or press `c` to ask follow-up questions against the real checked-out codebase.
+3. **Edit inline in Split Diff & chat anytime** — Jump straight to any finding in `Files`, toggle comments on/off, flip tone with `nit:`, or press `c` to focus the persistent bottom AI bar and ask questions against the real checked-out codebase (with or without running a full review first).
 4. **Save Pending or Publish cleanly** — Review every enabled comment and any **AI verified fixed** threads in one confirmation modal before sending anything to GitHub.
 
 ---

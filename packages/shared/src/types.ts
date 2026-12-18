@@ -181,7 +181,7 @@ export const HarnessInfoSchema = z.object({
 });
 export type HarnessInfo = z.infer<typeof HarnessInfoSchema>;
 
-export const ReviewSessionModeSchema = z.enum(['full', 'delta', 'crosscheck']);
+export const ReviewSessionModeSchema = z.enum(['full', 'delta', 'crosscheck', 'chat']);
 export type ReviewSessionMode = z.infer<typeof ReviewSessionModeSchema>;
 
 export const ReviewSessionStatusSchema = z.enum([

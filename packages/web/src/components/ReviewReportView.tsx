@@ -167,7 +167,12 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     );
   };
 
-  const hasReportBody = Boolean(verdict || summary || cleanedWalkthrough || formattedTrace.length > 0);
+  const hasReportBody = Boolean(
+    verdict ||
+      summary ||
+      cleanedWalkthrough ||
+      (session?.mode !== 'chat' && formattedTrace.length > 0),
+  );
   const verdictStyle = verdict ? verdictBadgeClass(verdict) : null;
 
   return (

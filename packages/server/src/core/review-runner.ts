@@ -21,6 +21,7 @@ import { ForgeProvider } from '../forge/provider.js';
 import { HarnessDriver, HarnessEvent, HarnessRegistry } from '../harness/driver.js';
 import { ReviewHubStore } from '../store/db.js';
 import {
+  buildAdHocChatPrompt,
   buildFollowUpPrompt,
   buildInitialReviewPrompt,
   parseReviewActionPlan,
@@ -86,6 +87,27 @@ export interface SendFollowUpOptions {
 }
 
 export interface SendFollowUpResult {
+  session: ReviewSession;
+  answerMarkdown: string;
+  actionPlan: ReviewActionPlan | null;
+  drafts: DraftComment[];
+  warnings: string[];
+}
+
+export interface ChatPullRequestOptions {
+  owner: string;
+  repo: string;
+  number: number;
+  question: string;
+  harnessId?: string;
+  model?: string;
+  signal?: AbortSignal;
+  onEvent?: (event: StreamEvent) => void;
+}
+
+export interface ChatPullRequestResult {
+  pr: PullRequestDetail;
+  worktreePath: string;
   session: ReviewSession;
   answerMarkdown: string;
   actionPlan: ReviewActionPlan | null;
@@ -803,5 +825,150 @@ export class ReviewRunner {
     });
 
     return crossCheckResult;
+  }
+
+  async chatPullRequest(
+    opts: ChatPullRequestOptions,
+  ): Promise<ChatPullRequestResult> {
+    const driver = await this.resolveDriver(opts.harnessId);
+    const ctx = await this.preparePrContext({
+      owner: opts.owner,
+      repo: opts.repo,
+      number: opts.number,
+    });
+    const { pr, diff, threads, worktreePath, rules } = ctx;
+
+    const currentDrafts = this.store.listDraftsByPr(pr.id);
+    const cleanQuestion = opts.question.trim();
+    const prompt = buildAdHocChatPrompt({
+      pr,
+      diff,
+      threads,
+      rules,
+      currentDrafts,
+      question: cleanQuestion,
+    });
+
+    const session = this.store.createSession({
+      prId: pr.id,
+      headSha: pr.headSha,
+      harnessId: driver.id,
+      mode: 'chat',
+      status: 'running',
+    });
+    this.store.appendSessionMessage(session.id, 'user', cleanQuestion);
+    opts.onEvent?.({
+      type: 'session_started',
+      sessionId: session.id,
+      prId: pr.id,
+      harnessId: driver.id,
+    });
+
+    let externalSessionId: string | null = null;
+    let fullText = '';
+    let errorMessage: string | null = null;
+    let toolTrace: ToolTraceEntry[] = [];
+
+    try {
+      const stream = driver.startSession({
+        cwd: worktreePath,
+        prompt,
+        readOnly: true,
+        model: opts.model,
+        signal: opts.signal,
+      });
+
+      const consumed = await this.consumeHarnessStream(
+        stream,
+        session.id,
+        opts.onEvent,
+      );
+      externalSessionId = consumed.externalSessionId;
+      fullText = consumed.fullText;
+      errorMessage = consumed.errorMessage;
+      toolTrace = consumed.toolTrace;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.store.updateSession(session.id, {
+        externalSessionId,
+        status: opts.signal?.aborted ? 'cancelled' : 'failed',
+        walkthroughMarkdown: '',
+        toolTrace,
+      });
+      opts.onEvent?.({
+        type: 'session_error',
+        sessionId: session.id,
+        error: msg,
+      });
+      throw err;
+    }
+
+    if (errorMessage) {
+      this.store.updateSession(session.id, {
+        externalSessionId,
+        status: opts.signal?.aborted ? 'cancelled' : 'failed',
+        walkthroughMarkdown: '',
+        toolTrace,
+      });
+      opts.onEvent?.({
+        type: 'session_error',
+        sessionId: session.id,
+        error: errorMessage,
+      });
+      throw new Error(`Harness '${driver.id}' chat failed: ${errorMessage}`);
+    }
+
+    const parsed = parseReviewActionPlan(fullText);
+    const answerMarkdown = parsed.walkthroughMarkdown || fullText;
+    this.store.appendSessionMessage(session.id, 'assistant', answerMarkdown);
+
+    const updatedSession =
+      this.store.updateSession(session.id, {
+        externalSessionId,
+        status: 'completed',
+        verdict: parsed.actionPlan?.verdict ?? null,
+        risk: parsed.actionPlan?.risk ?? null,
+        summary: parsed.actionPlan?.summary ?? null,
+        walkthroughMarkdown: '',
+        actionPlan: parsed.actionPlan,
+        toolTrace,
+      }) ?? session;
+
+    let drafts = currentDrafts;
+    if (parsed.actionPlan) {
+      drafts = this.store.syncActionPlanDrafts(
+        pr.id,
+        session.id,
+        [driver.id],
+        parsed.actionPlan.draft_comments,
+        'ai',
+      );
+      this.store.upsertPrState(pr.id, {
+        latestVerdict: parsed.actionPlan.verdict,
+        latestRisk: parsed.actionPlan.risk,
+        latestSummary: parsed.actionPlan.summary,
+      });
+      opts.onEvent?.({
+        type: 'action_plan_updated',
+        sessionId: session.id,
+        actionPlan: parsed.actionPlan,
+      });
+    }
+
+    opts.onEvent?.({
+      type: 'session_completed',
+      sessionId: session.id,
+      session: updatedSession,
+    });
+
+    return {
+      pr,
+      worktreePath,
+      session: updatedSession,
+      answerMarkdown,
+      actionPlan: parsed.actionPlan,
+      drafts,
+      warnings: parsed.warnings,
+    };
   }
 }

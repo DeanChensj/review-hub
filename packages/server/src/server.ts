@@ -116,6 +116,12 @@ const FollowUpSchema = z.object({
   model: z.string().optional(),
 });
 
+const ChatPrSchema = z.object({
+  question: z.string().trim().min(1).max(20_000),
+  harnessId: z.string().trim().min(1).optional(),
+  model: z.string().trim().min(1).optional(),
+});
+
 const CreateDraftBodySchema = z.object({
   file: z.string().min(1),
   line: z.number().int().positive(),
@@ -653,7 +659,7 @@ export class ReviewHubServer {
       return;
     }
 
-    const prActionMatch = /^\/api\/prs\/([^/]+)\/([^/]+)\/(\d+)\/(star|review|crosscheck|verify-fixes|drafts|pending-review|publish-review)$/.exec(
+    const prActionMatch = /^\/api\/prs\/([^/]+)\/([^/]+)\/(\d+)\/(star|review|chat|crosscheck|verify-fixes|drafts|pending-review|publish-review)$/.exec(
       pathname,
     );
     if (
@@ -686,6 +692,26 @@ export class ReviewHubServer {
           owner,
           repo,
           number,
+          harnessId: body.harnessId,
+          model: body.model,
+          signal: controller.signal,
+        });
+
+        sendJson(res, 202, { started: true, jobId, prId });
+        return;
+      }
+
+      if (action === 'chat') {
+        const body = ChatPrSchema.parse(await readJsonBody(req));
+        const jobId = crypto.randomUUID();
+        const controller = new AbortController();
+        this.activeJobs.set(jobId, { controller, prId });
+
+        void this.runBackgroundChat(jobId, {
+          owner,
+          repo,
+          number,
+          question: body.question,
           harnessId: body.harnessId,
           model: body.model,
           signal: controller.signal,
@@ -968,6 +994,52 @@ export class ReviewHubServer {
         owner: opts.owner,
         repo: opts.repo,
         number: opts.number,
+        harnessId: opts.harnessId,
+        model: opts.model,
+        signal: opts.signal,
+        onEvent: (ev) => {
+          if (ev.type === 'session_started') {
+            const job = this.activeJobs.get(jobId);
+            if (job) {
+              job.sessionId = ev.sessionId;
+            }
+          }
+          this.broadcast(ev);
+        },
+      });
+      return true;
+    } catch (err) {
+      this.broadcast({
+        type: 'job_failed',
+        jobId,
+        prId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    } finally {
+      this.activeJobs.delete(jobId);
+    }
+  }
+
+  private async runBackgroundChat(
+    jobId: string,
+    opts: {
+      owner: string;
+      repo: string;
+      number: number;
+      question: string;
+      harnessId?: string;
+      model?: string;
+      signal: AbortSignal;
+    },
+  ): Promise<boolean> {
+    const prId = makePrId(opts.owner, opts.repo, opts.number);
+    try {
+      await this.runner.chatPullRequest({
+        owner: opts.owner,
+        repo: opts.repo,
+        number: opts.number,
+        question: opts.question,
         harnessId: opts.harnessId,
         model: opts.model,
         signal: opts.signal,
