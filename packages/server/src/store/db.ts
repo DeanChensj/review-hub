@@ -1,0 +1,881 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  ActionPlanDraftComment,
+  CommentSeverity,
+  CommentSide,
+  DraftComment,
+  DraftSource,
+  DraftStatus,
+  HarnessPrecisionStats,
+  PrLocalState,
+  PrecisionEventOutcome,
+  ReviewActionPlan,
+  ReviewActionPlanSchema,
+  ReviewSession,
+  ReviewSessionMode,
+  ReviewSessionStatus,
+  ReviewVerdict,
+  RiskLevel,
+  SessionMessage,
+  SessionMessageRole,
+} from '@review-hub/shared';
+import { getReviewHubHome } from '../config.js';
+
+export interface CreateSessionInput {
+  id?: string;
+  prId: string;
+  headSha: string;
+  harnessId: string;
+  externalSessionId?: string | null;
+  mode: ReviewSessionMode;
+  status?: ReviewSessionStatus;
+}
+
+export interface UpdateSessionPatch {
+  externalSessionId?: string | null;
+  status?: ReviewSessionStatus;
+  verdict?: ReviewVerdict | null;
+  risk?: RiskLevel | null;
+  summary?: string | null;
+  walkthroughMarkdown?: string;
+  actionPlan?: ReviewActionPlan | null;
+}
+
+export interface UpsertPrStatePatch {
+  starred?: boolean;
+  lastReviewedSha?: string | null;
+  lastReviewedAt?: string | null;
+  latestVerdict?: ReviewVerdict | null;
+  latestRisk?: RiskLevel | null;
+  latestSummary?: string | null;
+}
+
+export interface CreateDraftInput {
+  id?: string;
+  prId: string;
+  sessionId?: string | null;
+  file: string;
+  line: number;
+  side?: CommentSide;
+  severity?: CommentSeverity;
+  body: string;
+  originalBody?: string;
+  isNit?: boolean;
+  enabled?: boolean;
+  source: DraftSource;
+  harnessIds?: string[];
+  status?: DraftStatus;
+}
+
+export interface UpdateDraftPatch {
+  body?: string;
+  isNit?: boolean;
+  enabled?: boolean;
+  severity?: CommentSeverity;
+  status?: DraftStatus;
+  line?: number;
+  side?: CommentSide;
+}
+
+export interface RecordPrecisionEventInput {
+  prId: string;
+  draftId: string | null;
+  harnessId: string;
+  outcome: PrecisionEventOutcome;
+}
+
+interface PrStateRow {
+  pr_id: string;
+  starred: number;
+  last_reviewed_sha: string | null;
+  last_reviewed_at: string | null;
+  latest_verdict: string | null;
+  latest_risk: string | null;
+  latest_summary: string | null;
+  updated_at: string;
+}
+
+interface ReviewSessionRow {
+  id: string;
+  pr_id: string;
+  head_sha: string;
+  harness_id: string;
+  external_session_id: string | null;
+  mode: string;
+  status: string;
+  verdict: string | null;
+  risk: string | null;
+  summary: string | null;
+  walkthrough_markdown: string;
+  action_plan_json: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface SessionMessageRow {
+  id: string;
+  session_id: string;
+  role: string;
+  content: string;
+  created_at: string;
+}
+
+interface DraftCommentRow {
+  id: string;
+  pr_id: string;
+  session_id: string | null;
+  file: string;
+  line: number;
+  side: string;
+  severity: string;
+  body: string;
+  original_body: string;
+  is_nit: number;
+  enabled: number;
+  source: string;
+  harness_ids_json: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface PrecisionStatsRow {
+  harness_id: string;
+  kept_verbatim: number;
+  edited: number;
+  dropped: number;
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function mapPrStateRow(row: PrStateRow): PrLocalState {
+  return {
+    prId: row.pr_id,
+    starred: row.starred === 1,
+    lastReviewedSha: row.last_reviewed_sha,
+    lastReviewedAt: row.last_reviewed_at,
+    latestVerdict: row.latest_verdict as ReviewVerdict | null,
+    latestRisk: row.latest_risk as RiskLevel | null,
+    latestSummary: row.latest_summary,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapSessionRow(row: ReviewSessionRow): ReviewSession {
+  let actionPlan: ReviewActionPlan | null = null;
+  if (row.action_plan_json) {
+    const parsed: unknown = JSON.parse(row.action_plan_json);
+    actionPlan = ReviewActionPlanSchema.parse(parsed);
+  }
+
+  return {
+    id: row.id,
+    prId: row.pr_id,
+    headSha: row.head_sha,
+    harnessId: row.harness_id,
+    externalSessionId: row.external_session_id,
+    mode: row.mode as ReviewSessionMode,
+    status: row.status as ReviewSessionStatus,
+    verdict: row.verdict as ReviewVerdict | null,
+    risk: row.risk as RiskLevel | null,
+    summary: row.summary,
+    walkthroughMarkdown: row.walkthrough_markdown,
+    actionPlan,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapMessageRow(row: SessionMessageRow): SessionMessage {
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    role: row.role as SessionMessageRole,
+    content: row.content,
+    createdAt: row.created_at,
+  };
+}
+
+function mapDraftRow(row: DraftCommentRow): DraftComment {
+  const parsedHarnesses = JSON.parse(row.harness_ids_json) as unknown;
+  const harnessIds = Array.isArray(parsedHarnesses)
+    ? parsedHarnesses.filter((v): v is string => typeof v === 'string')
+    : [];
+
+  return {
+    id: row.id,
+    prId: row.pr_id,
+    sessionId: row.session_id,
+    file: row.file,
+    line: row.line,
+    side: row.side as CommentSide,
+    severity: row.severity as CommentSeverity,
+    body: row.body,
+    originalBody: row.original_body,
+    isNit: row.is_nit === 1,
+    enabled: row.enabled === 1,
+    source: row.source as DraftSource,
+    harnessIds,
+    status: row.status as DraftStatus,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+/**
+ * Local SQLite persistence store powered by Node 22's built-in `node:sqlite`.
+ * Requires zero native compilation so `npx review-hub` works out of the box.
+ */
+export class ReviewHubStore {
+  private readonly db: DatabaseSync;
+  readonly dbPath: string;
+
+  constructor(dbPath?: string) {
+    this.dbPath = dbPath ?? path.join(getReviewHubHome(), 'review-hub.db');
+
+    if (this.dbPath !== ':memory:') {
+      const parent = path.dirname(this.dbPath);
+      fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+    }
+
+    this.db = new DatabaseSync(this.dbPath);
+    if (this.dbPath !== ':memory:') {
+      this.db.exec('PRAGMA journal_mode = WAL;');
+    }
+    this.db.exec('PRAGMA foreign_keys = ON;');
+    this.migrate();
+  }
+
+  private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS pr_state (
+        pr_id TEXT PRIMARY KEY,
+        starred INTEGER NOT NULL DEFAULT 0,
+        last_reviewed_sha TEXT,
+        last_reviewed_at TEXT,
+        latest_verdict TEXT,
+        latest_risk TEXT,
+        latest_summary TEXT,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS review_sessions (
+        id TEXT PRIMARY KEY,
+        pr_id TEXT NOT NULL,
+        head_sha TEXT NOT NULL,
+        harness_id TEXT NOT NULL,
+        external_session_id TEXT,
+        mode TEXT NOT NULL,
+        status TEXT NOT NULL,
+        verdict TEXT,
+        risk TEXT,
+        summary TEXT,
+        walkthrough_markdown TEXT NOT NULL DEFAULT '',
+        action_plan_json TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_review_sessions_pr_created
+        ON review_sessions (pr_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS session_messages (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES review_sessions(id) ON DELETE CASCADE,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_session_messages_session_created
+        ON session_messages (session_id, created_at ASC);
+
+      CREATE TABLE IF NOT EXISTS draft_comments (
+        id TEXT PRIMARY KEY,
+        pr_id TEXT NOT NULL,
+        session_id TEXT REFERENCES review_sessions(id) ON DELETE SET NULL,
+        file TEXT NOT NULL,
+        line INTEGER NOT NULL,
+        side TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        body TEXT NOT NULL,
+        original_body TEXT NOT NULL,
+        is_nit INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        source TEXT NOT NULL,
+        harness_ids_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_draft_comments_pr_status
+        ON draft_comments (pr_id, status);
+
+      CREATE TABLE IF NOT EXISTS precision_events (
+        id TEXT PRIMARY KEY,
+        pr_id TEXT NOT NULL,
+        draft_id TEXT,
+        harness_id TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_precision_events_harness
+        ON precision_events (harness_id);
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_precision_events_draft_harness
+        ON precision_events (draft_id, harness_id)
+        WHERE draft_id IS NOT NULL;
+    `);
+  }
+
+  getPrState(prId: string): PrLocalState | null {
+    const stmt = this.db.prepare('SELECT * FROM pr_state WHERE pr_id = ?');
+    const row = stmt.get(prId) as PrStateRow | undefined;
+    return row ? mapPrStateRow(row) : null;
+  }
+
+  upsertPrState(prId: string, patch: UpsertPrStatePatch): PrLocalState {
+    const existing = this.getPrState(prId);
+    const now = nowIso();
+    const next: PrLocalState = {
+      prId,
+      starred: patch.starred ?? existing?.starred ?? false,
+      lastReviewedSha:
+        patch.lastReviewedSha !== undefined
+          ? patch.lastReviewedSha
+          : (existing?.lastReviewedSha ?? null),
+      lastReviewedAt:
+        patch.lastReviewedAt !== undefined
+          ? patch.lastReviewedAt
+          : (existing?.lastReviewedAt ?? null),
+      latestVerdict:
+        patch.latestVerdict !== undefined
+          ? patch.latestVerdict
+          : (existing?.latestVerdict ?? null),
+      latestRisk:
+        patch.latestRisk !== undefined
+          ? patch.latestRisk
+          : (existing?.latestRisk ?? null),
+      latestSummary:
+        patch.latestSummary !== undefined
+          ? patch.latestSummary
+          : (existing?.latestSummary ?? null),
+      updatedAt: now,
+    };
+
+    const stmt = this.db.prepare(`
+      INSERT INTO pr_state (
+        pr_id, starred, last_reviewed_sha, last_reviewed_at,
+        latest_verdict, latest_risk, latest_summary, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(pr_id) DO UPDATE SET
+        starred = excluded.starred,
+        last_reviewed_sha = excluded.last_reviewed_sha,
+        last_reviewed_at = excluded.last_reviewed_at,
+        latest_verdict = excluded.latest_verdict,
+        latest_risk = excluded.latest_risk,
+        latest_summary = excluded.latest_summary,
+        updated_at = excluded.updated_at
+    `);
+    stmt.run(
+      next.prId,
+      next.starred ? 1 : 0,
+      next.lastReviewedSha,
+      next.lastReviewedAt,
+      next.latestVerdict,
+      next.latestRisk,
+      next.latestSummary,
+      next.updatedAt,
+    );
+
+    return next;
+  }
+
+  setStarred(prId: string, starred: boolean): PrLocalState {
+    return this.upsertPrState(prId, { starred });
+  }
+
+  listPrStates(prIds?: string[]): PrLocalState[] {
+    if (prIds && prIds.length === 0) {
+      return [];
+    }
+    if (prIds && prIds.length > 0) {
+      const placeholders = prIds.map(() => '?').join(', ');
+      const stmt = this.db.prepare(
+        `SELECT * FROM pr_state WHERE pr_id IN (${placeholders})`,
+      );
+      const rows = stmt.all(...prIds) as unknown as PrStateRow[];
+      return rows.map(mapPrStateRow);
+    }
+
+    const stmt = this.db.prepare('SELECT * FROM pr_state');
+    const rows = stmt.all() as unknown as PrStateRow[];
+    return rows.map(mapPrStateRow);
+  }
+
+  createSession(input: CreateSessionInput): ReviewSession {
+    const id = input.id ?? crypto.randomUUID();
+    const now = nowIso();
+    const status = input.status ?? 'running';
+    const externalSessionId = input.externalSessionId ?? null;
+
+    const stmt = this.db.prepare(`
+      INSERT INTO review_sessions (
+        id, pr_id, head_sha, harness_id, external_session_id,
+        mode, status, verdict, risk, summary,
+        walkthrough_markdown, action_plan_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', NULL, ?, ?)
+    `);
+    stmt.run(
+      id,
+      input.prId,
+      input.headSha,
+      input.harnessId,
+      externalSessionId,
+      input.mode,
+      status,
+      now,
+      now,
+    );
+
+    const created = this.getSession(id);
+    if (!created) {
+      throw new Error(`Failed to read back created review session ${id}`);
+    }
+    return created;
+  }
+
+  getSession(id: string): ReviewSession | null {
+    const stmt = this.db.prepare('SELECT * FROM review_sessions WHERE id = ?');
+    const row = stmt.get(id) as ReviewSessionRow | undefined;
+    return row ? mapSessionRow(row) : null;
+  }
+
+  updateSession(id: string, patch: UpdateSessionPatch): ReviewSession | null {
+    const existing = this.getSession(id);
+    if (!existing) {
+      return null;
+    }
+
+    const now = nowIso();
+    const nextActionPlan =
+      patch.actionPlan !== undefined ? patch.actionPlan : existing.actionPlan;
+
+    const stmt = this.db.prepare(`
+      UPDATE review_sessions SET
+        external_session_id = ?,
+        status = ?,
+        verdict = ?,
+        risk = ?,
+        summary = ?,
+        walkthrough_markdown = ?,
+        action_plan_json = ?,
+        updated_at = ?
+      WHERE id = ?
+    `);
+    stmt.run(
+      patch.externalSessionId !== undefined
+        ? patch.externalSessionId
+        : existing.externalSessionId,
+      patch.status ?? existing.status,
+      patch.verdict !== undefined ? patch.verdict : existing.verdict,
+      patch.risk !== undefined ? patch.risk : existing.risk,
+      patch.summary !== undefined ? patch.summary : existing.summary,
+      patch.walkthroughMarkdown ?? existing.walkthroughMarkdown,
+      nextActionPlan ? JSON.stringify(nextActionPlan) : null,
+      now,
+      id,
+    );
+
+    return this.getSession(id);
+  }
+
+  listSessionsByPr(prId: string): ReviewSession[] {
+    const stmt = this.db.prepare(
+      'SELECT * FROM review_sessions WHERE pr_id = ? ORDER BY created_at DESC',
+    );
+    const rows = stmt.all(prId) as unknown as ReviewSessionRow[];
+    return rows.map(mapSessionRow);
+  }
+
+  appendSessionMessage(
+    sessionId: string,
+    role: SessionMessageRole,
+    content: string,
+  ): SessionMessage {
+    const id = crypto.randomUUID();
+    const now = nowIso();
+    const stmt = this.db.prepare(`
+      INSERT INTO session_messages (id, session_id, role, content, created_at)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+    stmt.run(id, sessionId, role, content, now);
+    return {
+      id,
+      sessionId,
+      role,
+      content,
+      createdAt: now,
+    };
+  }
+
+  listSessionMessages(sessionId: string): SessionMessage[] {
+    const stmt = this.db.prepare(
+      'SELECT * FROM session_messages WHERE session_id = ? ORDER BY created_at ASC',
+    );
+    const rows = stmt.all(sessionId) as unknown as SessionMessageRow[];
+    return rows.map(mapMessageRow);
+  }
+
+  createDraft(input: CreateDraftInput): DraftComment {
+    const id = input.id ?? crypto.randomUUID();
+    const now = nowIso();
+    const side = input.side ?? 'RIGHT';
+    const severity = input.severity ?? 'nit';
+    const originalBody = input.originalBody ?? input.body;
+    const isNit =
+      input.isNit ??
+      (severity === 'nit' || /^\s*nit:\s*/i.test(input.body));
+    const enabled = input.enabled ?? true;
+    const status = input.status ?? (enabled ? 'active' : 'disabled');
+    const harnessIds = input.harnessIds ?? [];
+
+    const stmt = this.db.prepare(`
+      INSERT INTO draft_comments (
+        id, pr_id, session_id, file, line, side, severity,
+        body, original_body, is_nit, enabled, source,
+        harness_ids_json, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    stmt.run(
+      id,
+      input.prId,
+      input.sessionId ?? null,
+      input.file,
+      input.line,
+      side,
+      severity,
+      input.body,
+      originalBody,
+      isNit ? 1 : 0,
+      enabled ? 1 : 0,
+      input.source,
+      JSON.stringify(harnessIds),
+      status,
+      now,
+      now,
+    );
+
+    const created = this.getDraft(id);
+    if (!created) {
+      throw new Error(`Failed to read back created draft ${id}`);
+    }
+    return created;
+  }
+
+  getDraft(id: string): DraftComment | null {
+    const stmt = this.db.prepare('SELECT * FROM draft_comments WHERE id = ?');
+    const row = stmt.get(id) as DraftCommentRow | undefined;
+    return row ? mapDraftRow(row) : null;
+  }
+
+  updateDraft(id: string, patch: UpdateDraftPatch): DraftComment | null {
+    const existing = this.getDraft(id);
+    if (!existing) {
+      return null;
+    }
+
+    const now = nowIso();
+    const nextEnabled = patch.enabled ?? existing.enabled;
+    let nextStatus = patch.status ?? existing.status;
+    if (patch.status === undefined && patch.enabled !== undefined) {
+      if (existing.status === 'active' || existing.status === 'disabled') {
+        nextStatus = nextEnabled ? 'active' : 'disabled';
+      }
+    }
+
+    const stmt = this.db.prepare(`
+      UPDATE draft_comments SET
+        body = ?,
+        is_nit = ?,
+        enabled = ?,
+        severity = ?,
+        status = ?,
+        line = ?,
+        side = ?,
+        updated_at = ?
+      WHERE id = ?
+    `);
+    stmt.run(
+      patch.body ?? existing.body,
+      (patch.isNit ?? existing.isNit) ? 1 : 0,
+      nextEnabled ? 1 : 0,
+      patch.severity ?? existing.severity,
+      nextStatus,
+      patch.line ?? existing.line,
+      patch.side ?? existing.side,
+      now,
+      id,
+    );
+
+    return this.getDraft(id);
+  }
+
+  deleteDraft(id: string): boolean {
+    const existing = this.getDraft(id);
+    if (!existing) {
+      return false;
+    }
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (
+        existing.source !== 'human' &&
+        existing.status !== 'published' &&
+        existing.status !== 'dropped'
+      ) {
+        this.recordDraftOutcome(existing, 'dropped');
+      }
+      const stmt = this.db.prepare('DELETE FROM draft_comments WHERE id = ?');
+      stmt.run(id);
+      this.db.exec('COMMIT');
+      return true;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  listDraftsByPr(
+    prId: string,
+    opts?: { includeInactive?: boolean },
+  ): DraftComment[] {
+    const includeInactive = opts?.includeInactive ?? false;
+    const sql = includeInactive
+      ? 'SELECT * FROM draft_comments WHERE pr_id = ? ORDER BY file ASC, line ASC, created_at ASC'
+      : "SELECT * FROM draft_comments WHERE pr_id = ? AND status IN ('active', 'disabled') ORDER BY file ASC, line ASC, created_at ASC";
+    const stmt = this.db.prepare(sql);
+    const rows = stmt.all(prId) as unknown as DraftCommentRow[];
+    return rows.map(mapDraftRow);
+  }
+
+  /**
+   * Reconciles newly emitted AI action-plan draft comments with existing drafts for a PR.
+   * Preserves all human-authored drafts and any AI drafts that the reviewer already edited
+   * or explicitly disabled, while inserting/updating unedited AI drafts cleanly.
+   */
+  syncActionPlanDrafts(
+    prId: string,
+    sessionId: string,
+    harnessIds: string[],
+    comments: ActionPlanDraftComment[],
+    source: DraftSource = 'ai',
+  ): DraftComment[] {
+    const existing = this.listDraftsByPr(prId, { includeInactive: false });
+    const existingByLocation = new Map<string, DraftComment[]>();
+    for (const draft of existing) {
+      const key = `${draft.file}:${draft.line}:${draft.side}`;
+      const bucket = existingByLocation.get(key);
+      if (bucket) {
+        bucket.push(draft);
+      } else {
+        existingByLocation.set(key, [draft]);
+      }
+    }
+
+    const matchedIds = new Set<string>();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const item of comments) {
+        const side = item.side ?? 'RIGHT';
+        const severity = item.severity ?? 'nit';
+        const key = `${item.file}:${item.line}:${side}`;
+
+        const candidates = existingByLocation.get(key) ?? [];
+        const match = candidates.find(
+          (d) => d.source !== 'human' && !matchedIds.has(d.id),
+        );
+
+        if (!match) {
+          this.createDraft({
+            prId,
+            sessionId,
+            file: item.file,
+            line: item.line,
+            side,
+            severity,
+            body: item.message,
+            originalBody: item.message,
+            isNit: severity === 'nit',
+            enabled: true,
+            source,
+            harnessIds,
+            status: 'active',
+          });
+          continue;
+        }
+
+        matchedIds.add(match.id);
+
+        // Never overwrite drafts manually edited or disabled by the reviewer.
+        const wasEdited = match.body.trim() !== match.originalBody.trim();
+        if (wasEdited || !match.enabled) {
+          continue;
+        }
+
+        const mergedHarnesses = Array.from(
+          new Set([...match.harnessIds, ...harnessIds]),
+        );
+        const stmt = this.db.prepare(`
+          UPDATE draft_comments SET
+            session_id = ?,
+            severity = ?,
+            body = ?,
+            original_body = ?,
+            is_nit = ?,
+            source = ?,
+            harness_ids_json = ?,
+            updated_at = ?
+          WHERE id = ?
+        `);
+        stmt.run(
+          sessionId,
+          severity,
+          item.message,
+          item.message,
+          severity === 'nit' ? 1 : 0,
+          source,
+          JSON.stringify(mergedHarnesses),
+          nowIso(),
+          match.id,
+        );
+      }
+
+      // Drop unedited, still-active AI drafts from earlier turns of this PR
+      // that were removed in the refreshed action plan.
+      for (const draft of existing) {
+        if (draft.source === 'human' || matchedIds.has(draft.id)) {
+          continue;
+        }
+        const wasEdited = draft.body.trim() !== draft.originalBody.trim();
+        if (!wasEdited && draft.enabled) {
+          this.updateDraft(draft.id, { status: 'dropped', enabled: false });
+        }
+      }
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return this.listDraftsByPr(prId, { includeInactive: false });
+  }
+
+  recordPrecisionEvent(input: RecordPrecisionEventInput): void {
+    const stmt = this.db.prepare(`
+      INSERT OR IGNORE INTO precision_events (id, pr_id, draft_id, harness_id, outcome, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    stmt.run(
+      crypto.randomUUID(),
+      input.prId,
+      input.draftId,
+      input.harnessId,
+      input.outcome,
+      nowIso(),
+    );
+  }
+
+  recordDraftOutcome(
+    draft: DraftComment,
+    outcome: PrecisionEventOutcome,
+  ): void {
+    if (draft.source === 'human' || draft.harnessIds.length === 0) {
+      return;
+    }
+    for (const harnessId of draft.harnessIds) {
+      this.recordPrecisionEvent({
+        prId: draft.prId,
+        draftId: draft.id,
+        harnessId,
+        outcome,
+      });
+    }
+  }
+
+  /**
+   * Marks published drafts as `published`, marks disabled/remaining AI drafts as `dropped`,
+   * and records per-harness acceptance telemetry (`kept_verbatim` / `edited` / `dropped`).
+   */
+  markDraftsPublishedAndRecordPrecision(
+    prId: string,
+    publishedDraftIds: string[],
+  ): void {
+    const publishedSet = new Set(publishedDraftIds);
+    const workingDrafts = this.listDraftsByPr(prId, { includeInactive: false });
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const draft of workingDrafts) {
+        if (publishedSet.has(draft.id)) {
+          const outcome: PrecisionEventOutcome =
+            draft.body.trim() === draft.originalBody.trim()
+              ? 'kept_verbatim'
+              : 'edited';
+          this.recordDraftOutcome(draft, outcome);
+          this.updateDraft(draft.id, { status: 'published' });
+        } else if (draft.source !== 'human') {
+          this.recordDraftOutcome(draft, 'dropped');
+          this.updateDraft(draft.id, { status: 'dropped', enabled: false });
+        }
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  getHarnessPrecisionStats(): HarnessPrecisionStats[] {
+    const stmt = this.db.prepare(`
+      SELECT
+        harness_id,
+        SUM(CASE WHEN outcome = 'kept_verbatim' THEN 1 ELSE 0 END) AS kept_verbatim,
+        SUM(CASE WHEN outcome = 'edited' THEN 1 ELSE 0 END) AS edited,
+        SUM(CASE WHEN outcome = 'dropped' THEN 1 ELSE 0 END) AS dropped
+      FROM precision_events
+      GROUP BY harness_id
+      ORDER BY harness_id ASC
+    `);
+    const rows = stmt.all() as unknown as PrecisionStatsRow[];
+    return rows.map((row) => {
+      const keptVerbatim = Number(row.kept_verbatim ?? 0);
+      const edited = Number(row.edited ?? 0);
+      const dropped = Number(row.dropped ?? 0);
+      const totalDrafts = keptVerbatim + edited + dropped;
+      const acceptanceRate =
+        totalDrafts > 0 ? (keptVerbatim + edited) / totalDrafts : 0;
+
+      return {
+        harnessId: row.harness_id,
+        totalDrafts,
+        keptVerbatim,
+        edited,
+        dropped,
+        acceptanceRate,
+      };
+    });
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}

@@ -1,0 +1,398 @@
+import { z } from 'zod';
+
+export const ReviewVerdictSchema = z.enum(['LGTM', 'LGTM with Nits', 'Needs Work']);
+export type ReviewVerdict = z.infer<typeof ReviewVerdictSchema>;
+
+export const InboxVerdictFilterSchema = z.enum([
+  'LGTM',
+  'LGTM with Nits',
+  'Needs Work',
+  'Unreviewed',
+]);
+export type InboxVerdictFilter = z.infer<typeof InboxVerdictFilterSchema>;
+
+export const RiskLevelSchema = z.enum(['Low', 'Medium', 'High']);
+export type RiskLevel = z.infer<typeof RiskLevelSchema>;
+
+export const CiStatusSchema = z.enum(['SUCCESS', 'FAILURE', 'PENDING', 'NEUTRAL', 'UNKNOWN']);
+export type CiStatus = z.infer<typeof CiStatusSchema>;
+
+export const PrReviewStateSchema = z.enum([
+  'PENDING',
+  'APPROVED',
+  'CHANGES_REQUESTED',
+  'COMMENTED',
+  'DISMISSED',
+  'NONE',
+]);
+export type PrReviewState = z.infer<typeof PrReviewStateSchema>;
+
+export const PullRequestAuthorSchema = z.object({
+  login: z.string(),
+  avatarUrl: z.string().optional(),
+});
+export type PullRequestAuthor = z.infer<typeof PullRequestAuthorSchema>;
+
+export const PullRequestSummarySchema = z.object({
+  id: z.string(),
+  forge: z.literal('github'),
+  owner: z.string(),
+  repo: z.string(),
+  number: z.number().int().positive(),
+  title: z.string(),
+  url: z.string(),
+  state: z.enum(['OPEN', 'CLOSED', 'MERGED']),
+  isDraft: z.boolean(),
+  author: PullRequestAuthorSchema,
+  baseRef: z.string(),
+  headRef: z.string(),
+  baseSha: z.string(),
+  headSha: z.string(),
+  additions: z.number().int().nonnegative(),
+  deletions: z.number().int().nonnegative(),
+  changedFiles: z.number().int().nonnegative(),
+  ciStatus: CiStatusSchema,
+  reviewState: PrReviewStateSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  requestedAt: z.string().optional(),
+  labels: z.array(z.string()),
+});
+export type PullRequestSummary = z.infer<typeof PullRequestSummarySchema>;
+
+export const PullRequestDetailSchema = PullRequestSummarySchema.extend({
+  body: z.string(),
+  nodeId: z.string(),
+  mergeable: z.enum(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']).optional(),
+  commitsCount: z.number().int().nonnegative(),
+});
+export type PullRequestDetail = z.infer<typeof PullRequestDetailSchema>;
+
+export const DiffFileStatusSchema = z.enum(['added', 'modified', 'removed', 'renamed']);
+export type DiffFileStatus = z.infer<typeof DiffFileStatusSchema>;
+
+export const DiffFileSchema = z.object({
+  path: z.string(),
+  oldPath: z.string().optional(),
+  status: DiffFileStatusSchema,
+  additions: z.number().int().nonnegative(),
+  deletions: z.number().int().nonnegative(),
+  patch: z.string(),
+  isBinary: z.boolean(),
+});
+export type DiffFile = z.infer<typeof DiffFileSchema>;
+
+export const PullRequestDiffSchema = z.object({
+  prId: z.string(),
+  baseSha: z.string(),
+  headSha: z.string(),
+  rawDiff: z.string(),
+  files: z.array(DiffFileSchema),
+});
+export type PullRequestDiff = z.infer<typeof PullRequestDiffSchema>;
+
+export const CommentSideSchema = z.enum(['LEFT', 'RIGHT']);
+export type CommentSide = z.infer<typeof CommentSideSchema>;
+
+export const CommentSeveritySchema = z.enum(['blocking', 'nit', 'style']);
+export type CommentSeverity = z.infer<typeof CommentSeveritySchema>;
+
+export const ReviewThreadCommentSchema = z.object({
+  id: z.string(),
+  author: z.string(),
+  body: z.string(),
+  createdAt: z.string(),
+  url: z.string().optional(),
+});
+export type ReviewThreadComment = z.infer<typeof ReviewThreadCommentSchema>;
+
+export const ReviewThreadSchema = z.object({
+  id: z.string(),
+  path: z.string(),
+  line: z.number().int().positive().nullable(),
+  originalLine: z.number().int().positive().nullable(),
+  side: CommentSideSchema.nullable(),
+  isResolved: z.boolean(),
+  isOutdated: z.boolean(),
+  comments: z.array(ReviewThreadCommentSchema),
+});
+export type ReviewThread = z.infer<typeof ReviewThreadSchema>;
+
+export const ActionPlanDraftCommentSchema = z.object({
+  file: z.string().min(1),
+  line: z.number().int().positive(),
+  side: CommentSideSchema.default('RIGHT'),
+  severity: CommentSeveritySchema.default('nit'),
+  message: z.string().min(1),
+});
+export type ActionPlanDraftComment = z.infer<typeof ActionPlanDraftCommentSchema>;
+
+export const ReviewActionPlanSchema = z.object({
+  verdict: ReviewVerdictSchema,
+  risk: RiskLevelSchema,
+  summary: z.string(),
+  draft_comments: z.array(ActionPlanDraftCommentSchema),
+  resolve_thread_ids: z.array(z.string()).default([]),
+});
+export type ReviewActionPlan = z.infer<typeof ReviewActionPlanSchema>;
+
+export const DraftSourceSchema = z.enum(['ai', 'human', 'consensus']);
+export type DraftSource = z.infer<typeof DraftSourceSchema>;
+
+export const DraftStatusSchema = z.enum(['active', 'disabled', 'published', 'dropped']);
+export type DraftStatus = z.infer<typeof DraftStatusSchema>;
+
+export const DraftCommentSchema = z.object({
+  id: z.string(),
+  prId: z.string(),
+  sessionId: z.string().nullable(),
+  file: z.string(),
+  line: z.number().int().positive(),
+  side: CommentSideSchema,
+  severity: CommentSeveritySchema,
+  body: z.string(),
+  originalBody: z.string(),
+  isNit: z.boolean(),
+  enabled: z.boolean(),
+  source: DraftSourceSchema,
+  harnessIds: z.array(z.string()),
+  status: DraftStatusSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type DraftComment = z.infer<typeof DraftCommentSchema>;
+
+export const HarnessInfoSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  kind: z.enum(['acp', 'claude', 'codex']),
+  available: z.boolean(),
+  version: z.string().optional(),
+  reason: z.string().optional(),
+});
+export type HarnessInfo = z.infer<typeof HarnessInfoSchema>;
+
+export const ReviewSessionModeSchema = z.enum(['full', 'delta', 'crosscheck']);
+export type ReviewSessionMode = z.infer<typeof ReviewSessionModeSchema>;
+
+export const ReviewSessionStatusSchema = z.enum([
+  'running',
+  'completed',
+  'failed',
+  'cancelled',
+]);
+export type ReviewSessionStatus = z.infer<typeof ReviewSessionStatusSchema>;
+
+export const ReviewSessionSchema = z.object({
+  id: z.string(),
+  prId: z.string(),
+  headSha: z.string(),
+  harnessId: z.string(),
+  externalSessionId: z.string().nullable(),
+  mode: ReviewSessionModeSchema,
+  status: ReviewSessionStatusSchema,
+  verdict: ReviewVerdictSchema.nullable(),
+  risk: RiskLevelSchema.nullable(),
+  summary: z.string().nullable(),
+  walkthroughMarkdown: z.string(),
+  actionPlan: ReviewActionPlanSchema.nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ReviewSession = z.infer<typeof ReviewSessionSchema>;
+
+export const SessionMessageRoleSchema = z.enum(['user', 'assistant', 'system']);
+export type SessionMessageRole = z.infer<typeof SessionMessageRoleSchema>;
+
+export const SessionMessageSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  role: SessionMessageRoleSchema,
+  content: z.string(),
+  createdAt: z.string(),
+});
+export type SessionMessage = z.infer<typeof SessionMessageSchema>;
+
+export const CrossCheckFindingSchema = z.object({
+  id: z.string(),
+  file: z.string(),
+  line: z.number().int().positive(),
+  side: CommentSideSchema,
+  severity: CommentSeveritySchema,
+  message: z.string(),
+  consensus: z.boolean(),
+  harnessIds: z.array(z.string()).min(1),
+  perHarnessMessages: z.record(z.string(), z.string()),
+});
+export type CrossCheckFinding = z.infer<typeof CrossCheckFindingSchema>;
+
+export const CrossCheckResultSchema = z.object({
+  prId: z.string(),
+  headSha: z.string(),
+  harnessIds: z.array(z.string()).min(2),
+  sessionIds: z.record(z.string(), z.string()),
+  consensusFindings: z.array(CrossCheckFindingSchema),
+  singleHarnessFindings: z.array(CrossCheckFindingSchema),
+  combinedVerdict: ReviewVerdictSchema,
+  combinedRisk: RiskLevelSchema,
+  createdAt: z.string(),
+});
+export type CrossCheckResult = z.infer<typeof CrossCheckResultSchema>;
+
+export const PrLocalStateSchema = z.object({
+  prId: z.string(),
+  starred: z.boolean(),
+  lastReviewedSha: z.string().nullable(),
+  lastReviewedAt: z.string().nullable(),
+  latestVerdict: ReviewVerdictSchema.nullable(),
+  latestRisk: RiskLevelSchema.nullable(),
+  latestSummary: z.string().nullable(),
+  updatedAt: z.string(),
+});
+export type PrLocalState = z.infer<typeof PrLocalStateSchema>;
+
+export const PrecisionEventOutcomeSchema = z.enum([
+  'kept_verbatim',
+  'edited',
+  'dropped',
+]);
+export type PrecisionEventOutcome = z.infer<typeof PrecisionEventOutcomeSchema>;
+
+export const HarnessPrecisionStatsSchema = z.object({
+  harnessId: z.string(),
+  totalDrafts: z.number().int().nonnegative(),
+  keptVerbatim: z.number().int().nonnegative(),
+  edited: z.number().int().nonnegative(),
+  dropped: z.number().int().nonnegative(),
+  acceptanceRate: z.number().min(0).max(1),
+});
+export type HarnessPrecisionStats = z.infer<typeof HarnessPrecisionStatsSchema>;
+
+export const PublishReviewActionSchema = z.enum([
+  'PENDING',
+  'COMMENT',
+  'APPROVE',
+  'REQUEST_CHANGES',
+]);
+export type PublishReviewAction = z.infer<typeof PublishReviewActionSchema>;
+
+export const PublishReviewRequestSchema = z.object({
+  action: PublishReviewActionSchema,
+  body: z.string().default(''),
+  draftIds: z.array(z.string()).optional(),
+  resolveThreadIds: z.array(z.string()).default([]),
+});
+export type PublishReviewRequest = z.infer<typeof PublishReviewRequestSchema>;
+
+export const PublishReviewResultSchema = z.object({
+  reviewId: z.string(),
+  state: z.string(),
+  url: z.string().optional(),
+  publishedCommentCount: z.number().int().nonnegative(),
+  resolvedThreadCount: z.number().int().nonnegative(),
+});
+export type PublishReviewResult = z.infer<typeof PublishReviewResultSchema>;
+
+export const StreamEventSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('session_started'),
+    sessionId: z.string(),
+    prId: z.string(),
+    harnessId: z.string(),
+  }),
+  z.object({
+    type: z.literal('text_delta'),
+    sessionId: z.string(),
+    delta: z.string(),
+  }),
+  z.object({
+    type: z.literal('tool_call'),
+    sessionId: z.string(),
+    toolName: z.string(),
+    inputSummary: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal('permission_request'),
+    sessionId: z.string(),
+    toolName: z.string(),
+    granted: z.boolean(),
+    reason: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal('action_plan_updated'),
+    sessionId: z.string(),
+    actionPlan: ReviewActionPlanSchema,
+  }),
+  z.object({
+    type: z.literal('session_completed'),
+    sessionId: z.string(),
+    session: ReviewSessionSchema,
+  }),
+  z.object({
+    type: z.literal('session_error'),
+    sessionId: z.string(),
+    error: z.string(),
+  }),
+  z.object({
+    type: z.literal('crosscheck_progress'),
+    prId: z.string(),
+    harnessId: z.string(),
+    status: z.enum(['started', 'completed', 'failed']),
+    message: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal('crosscheck_completed'),
+    prId: z.string(),
+    result: CrossCheckResultSchema,
+  }),
+]);
+export type StreamEvent = z.infer<typeof StreamEventSchema>;
+
+export const CustomAcpHarnessConfigSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  command: z.string().min(1),
+  args: z.array(z.string()).default([]),
+});
+export type CustomAcpHarnessConfig = z.infer<typeof CustomAcpHarnessConfigSchema>;
+
+export const ReviewHubConfigSchema = z.object({
+  defaultHarness: z.string().optional(),
+  linkedRepos: z.record(z.string(), z.string()).default({}),
+  customAcpHarnesses: z.array(CustomAcpHarnessConfigSchema).default([]),
+  rubricGlobs: z
+    .array(z.string())
+    .default(['AGENTS.md', 'CLAUDE.md', '.github/review*.md']),
+});
+export type ReviewHubConfig = z.infer<typeof ReviewHubConfigSchema>;
+
+export function makePrId(owner: string, repo: string, number: number): string {
+  return `github:${owner}/${repo}#${number}`;
+}
+
+export interface ParsedPrId {
+  forge: 'github';
+  owner: string;
+  repo: string;
+  number: number;
+}
+
+const PR_ID_REGEX = /^github:([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)#(\d+)$/;
+
+export function parsePrId(prId: string): ParsedPrId | null {
+  const match = PR_ID_REGEX.exec(prId);
+  if (!match) {
+    return null;
+  }
+  const owner = match[1];
+  const repo = match[2];
+  const numStr = match[3];
+  if (!owner || !repo || !numStr) {
+    return null;
+  }
+  const number = Number(numStr);
+  if (!Number.isSafeInteger(number) || number <= 0) {
+    return null;
+  }
+  return { forge: 'github', owner, repo, number };
+}

@@ -1,0 +1,549 @@
+import { describe, expect, it } from 'vitest';
+import { GitHubForgeProvider } from './github.js';
+
+interface RecordedGqlCall {
+  query: string;
+  variables: Record<string, unknown>;
+}
+
+function makeMockFetch(
+  handler: (url: string, init?: RequestInit) => Promise<Response> | Response,
+): typeof fetch {
+  return ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    return Promise.resolve(handler(url, init));
+  }) as typeof fetch;
+}
+
+describe('GitHubForgeProvider', () => {
+  it('checks auth using gh CLI token and viewer query', async () => {
+    const execCalls: Array<{ file: string; args: string[] }> = [];
+    const provider = new GitHubForgeProvider({
+      execFileFn: async (file, args) => {
+        execCalls.push({ file, args });
+        return { stdout: 'gho_test_token_123\n', stderr: '' };
+      },
+      fetchFn: makeMockFetch(async (_url, init) => {
+        expect(init?.headers).toMatchObject({
+          Authorization: 'Bearer gho_test_token_123',
+        });
+        return new Response(
+          JSON.stringify({ data: { viewer: { login: 'octocat' } } }),
+          { status: 200 },
+        );
+      }),
+    });
+
+    const status = await provider.checkAuth();
+    expect(status).toEqual({
+      authenticated: true,
+      username: 'octocat',
+      host: 'github.com',
+    });
+    expect(execCalls).toEqual([{ file: 'gh', args: ['auth', 'token'] }]);
+  });
+
+  it('lists review-requested PRs and maps CI + review state', async () => {
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async () => {
+        return new Response(
+          JSON.stringify({
+            data: {
+              viewer: { login: 'reviewer1' },
+              search: {
+                nodes: [
+                  {
+                    id: 'PR_kwDO1',
+                    number: 108,
+                    title: 'Fix race in queue',
+                    url: 'https://github.com/acme/core/pull/108',
+                    state: 'OPEN',
+                    isDraft: false,
+                    createdAt: '2026-12-10T00:00:00Z',
+                    updatedAt: '2026-12-17T00:00:00Z',
+                    baseRefName: 'main',
+                    headRefName: 'fix/race',
+                    baseRefOid: 'aaaa111',
+                    headRefOid: 'bbbb222',
+                    additions: 14,
+                    deletions: 3,
+                    changedFiles: 2,
+                    author: { login: 'alice', avatarUrl: 'https://a/1.png' },
+                    repository: { name: 'core', owner: { login: 'acme' } },
+                    labels: { nodes: [{ name: 'bug' }] },
+                    latestReviews: {
+                      nodes: [
+                        { state: 'COMMENTED', author: { login: 'other' } },
+                      ],
+                    },
+                    pendingReviews: {
+                      nodes: [
+                        { state: 'PENDING', author: { login: 'reviewer1' } },
+                      ],
+                    },
+                    commits: {
+                      nodes: [
+                        {
+                          commit: {
+                            statusCheckRollup: { state: 'SUCCESS' },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }),
+    });
+
+    const prs = await provider.listReviewRequests();
+    expect(prs).toHaveLength(1);
+    expect(prs[0]).toMatchObject({
+      id: 'github:acme/core#108',
+      owner: 'acme',
+      repo: 'core',
+      number: 108,
+      ciStatus: 'SUCCESS',
+      reviewState: 'PENDING',
+      labels: ['bug'],
+    });
+  });
+
+  it('does not leak another reviewer reviewState when viewer has not reviewed', async () => {
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async () => {
+        return new Response(
+          JSON.stringify({
+            data: {
+              viewer: { login: 'reviewer1' },
+              search: {
+                nodes: [
+                  {
+                    id: 'PR_kwDO2',
+                    number: 109,
+                    title: 'Other reviewer approved',
+                    url: 'https://github.com/acme/core/pull/109',
+                    state: 'OPEN',
+                    isDraft: false,
+                    createdAt: '2026-12-10T00:00:00Z',
+                    updatedAt: '2026-12-17T00:00:00Z',
+                    baseRefName: 'main',
+                    headRefName: 'feat/x',
+                    baseRefOid: 'aaaa111',
+                    headRefOid: 'bbbb222',
+                    additions: 5,
+                    deletions: 1,
+                    changedFiles: 1,
+                    author: { login: 'alice' },
+                    repository: { name: 'core', owner: { login: 'acme' } },
+                    labels: { nodes: [] },
+                    latestReviews: {
+                      nodes: [{ state: 'APPROVED', author: { login: 'teammate' } }],
+                    },
+                    pendingReviews: { nodes: [] },
+                    commits: { nodes: [] },
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }),
+    });
+
+    const prs = await provider.listReviewRequests();
+    expect(prs[0]?.reviewState).toBe('NONE');
+  });
+
+  it('fetches PR diff and commit range diff via REST', async () => {
+    const requestedUrls: string[] = [];
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async (url) => {
+        requestedUrls.push(url);
+        return new Response(
+          [
+            'diff --git a/src/a.ts b/src/a.ts',
+            '--- a/src/a.ts',
+            '+++ b/src/a.ts',
+            '@@ -1 +1 @@',
+            '-old',
+            '+new',
+          ].join('\n'),
+          { status: 200 },
+        );
+      }),
+    });
+
+    const diff = await provider.getPullRequestDiff('acme', 'core', 5, 'aaa', 'bbb');
+    expect(diff.files).toHaveLength(1);
+    expect(diff.files[0]?.additions).toBe(1);
+
+    const range = await provider.getCommitRangeDiff(
+      'acme',
+      'core',
+      'aaaa111',
+      'bbbb222',
+    );
+    expect(range.files).toHaveLength(1);
+    expect(requestedUrls).toEqual([
+      'https://api.github.com/repos/acme/core/pulls/5',
+      'https://api.github.com/repos/acme/core/compare/aaaa111...bbbb222',
+    ]);
+  });
+
+  it('replaces existing PENDING review before saving a new PENDING review', async () => {
+    const gqlCalls: RecordedGqlCall[] = [];
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+        gqlCalls.push(body);
+
+        if (body.query.includes('ViewerPendingReviews')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'reviewer1' },
+                repository: {
+                  pullRequest: {
+                    id: 'PR_NODE_1',
+                    reviews: {
+                      nodes: [
+                        { id: 'REV_OLD_MINE', author: { login: 'reviewer1' } },
+                        { id: 'REV_OTHER', author: { login: 'someoneelse' } },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+
+        if (body.query.includes('DeletePendingReview')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                deletePullRequestReview: {
+                  pullRequestReview: { id: 'REV_OLD_MINE' },
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+
+        if (body.query.includes('AddPullRequestReview')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                addPullRequestReview: {
+                  pullRequestReview: {
+                    id: 'REV_NEW_PENDING',
+                    state: 'PENDING',
+                    url: 'https://github.com/acme/core/pull/7#pullrequestreview-2',
+                    comments: { totalCount: 1 },
+                  },
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+
+        throw new Error(`Unexpected query: ${body.query}`);
+      }),
+    });
+
+    const result = await provider.savePendingReview({
+      owner: 'acme',
+      repo: 'core',
+      number: 7,
+      body: 'Summary',
+      threads: [
+        {
+          path: 'src/app.ts',
+          line: 12,
+          side: 'RIGHT',
+          body: 'nit: simplify condition',
+        },
+      ],
+    });
+
+    expect(result).toEqual({
+      reviewId: 'REV_NEW_PENDING',
+      state: 'PENDING',
+      url: 'https://github.com/acme/core/pull/7#pullrequestreview-2',
+      publishedCommentCount: 1,
+      resolvedThreadCount: 0,
+    });
+    expect(gqlCalls.map((c) => c.variables)).toContainEqual({
+      reviewId: 'REV_OLD_MINE',
+    });
+    expect(gqlCalls.map((c) => c.variables)).not.toContainEqual({
+      reviewId: 'REV_OTHER',
+    });
+  });
+
+  it('publishes review with threads and resolves specified thread IDs', async () => {
+    const resolvedIds: string[] = [];
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+
+        if (body.query.includes('ViewerPendingReviews')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'reviewer1' },
+                repository: {
+                  pullRequest: { id: 'PR_NODE_9', reviews: { nodes: [] } },
+                },
+              },
+            }),
+          );
+        }
+        if (body.query.includes('AddPullRequestReview')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                addPullRequestReview: {
+                  pullRequestReview: {
+                    id: 'REV_DRAFT_9',
+                    state: 'PENDING',
+                    url: null,
+                  },
+                },
+              },
+            }),
+          );
+        }
+        if (body.query.includes('SubmitPullRequestReview')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                submitPullRequestReview: {
+                  pullRequestReview: {
+                    id: 'REV_DRAFT_9',
+                    state: 'CHANGES_REQUESTED',
+                    url: 'https://github.com/acme/core/pull/9#pullrequestreview-9',
+                  },
+                },
+              },
+            }),
+          );
+        }
+        if (body.query.includes('ResolveReviewThread')) {
+          resolvedIds.push(String(body.variables.threadId));
+          return new Response(
+            JSON.stringify({
+              data: {
+                resolveReviewThread: {
+                  thread: {
+                    id: body.variables.threadId,
+                    isResolved: true,
+                  },
+                },
+              },
+            }),
+          );
+        }
+        throw new Error(`Unexpected query: ${body.query}`);
+      }),
+    });
+
+    const res = await provider.publishReview({
+      owner: 'acme',
+      repo: 'core',
+      number: 9,
+      action: 'REQUEST_CHANGES',
+      body: 'Please address the null check.',
+      threads: [
+        {
+          path: 'src/auth.ts',
+          line: 42,
+          side: 'RIGHT',
+          body: 'Handle null session',
+        },
+      ],
+      resolveThreadIds: ['TH_1', 'TH_2'],
+    });
+
+    expect(res).toEqual({
+      reviewId: 'REV_DRAFT_9',
+      state: 'CHANGES_REQUESTED',
+      url: 'https://github.com/acme/core/pull/9#pullrequestreview-9',
+      publishedCommentCount: 1,
+      resolvedThreadCount: 2,
+    });
+    expect(resolvedIds).toEqual(['TH_1', 'TH_2']);
+  });
+
+  it('validates threads against diffFiles before deleting existing PENDING review', async () => {
+    let fetchCalled = false;
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async () => {
+        fetchCalled = true;
+        return new Response('{}', { status: 200 });
+      }),
+    });
+
+    await expect(
+      provider.savePendingReview({
+        owner: 'acme',
+        repo: 'core',
+        number: 7,
+        threads: [
+          {
+            path: 'src/app.ts',
+            line: 999,
+            side: 'RIGHT',
+            body: 'Out of hunk',
+          },
+        ],
+        diffFiles: [
+          {
+            path: 'src/app.ts',
+            status: 'modified',
+            additions: 1,
+            deletions: 0,
+            isBinary: false,
+            patch: [
+              'diff --git a/src/app.ts b/src/app.ts',
+              '@@ -1,1 +1,2 @@',
+              ' const a = 1;',
+              '+const b = 2;',
+            ].join('\n'),
+          },
+        ],
+      }),
+    ).rejects.toThrow(/line outside diff hunks/);
+    expect(fetchCalled).toBe(false);
+  });
+
+  it('rejects empty COMMENT review and rolls back orphan pending review on submit failure', async () => {
+    const mutationsCalled: string[] = [];
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+        if (body.query.includes('ViewerPendingReviews')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'reviewer1' },
+                repository: {
+                  pullRequest: { id: 'PR_NODE_11', reviews: { nodes: [] } },
+                },
+              },
+            }),
+          );
+        }
+        if (body.query.includes('AddPullRequestReview')) {
+          mutationsCalled.push('AddPullRequestReview');
+          return new Response(
+            JSON.stringify({
+              data: {
+                addPullRequestReview: {
+                  pullRequestReview: { id: 'REV_ORPHAN', state: 'PENDING' },
+                },
+              },
+            }),
+          );
+        }
+        if (body.query.includes('SubmitPullRequestReview')) {
+          mutationsCalled.push('SubmitPullRequestReview');
+          return new Response(
+            JSON.stringify({
+              errors: [{ message: 'Unprocessable entity' }],
+            }),
+          );
+        }
+        if (body.query.includes('DeletePendingReview')) {
+          mutationsCalled.push(`DeletePendingReview:${String(body.variables.reviewId)}`);
+          return new Response(
+            JSON.stringify({
+              data: {
+                deletePullRequestReview: {
+                  pullRequestReview: { id: 'REV_ORPHAN' },
+                },
+              },
+            }),
+          );
+        }
+        throw new Error(`Unexpected query: ${body.query}`);
+      }),
+    });
+
+    await expect(
+      provider.publishReview({
+        owner: 'acme',
+        repo: 'core',
+        number: 11,
+        action: 'COMMENT',
+        body: '   ',
+        threads: [],
+      }),
+    ).rejects.toThrow(/empty COMMENT review/);
+
+    await expect(
+      provider.publishReview({
+        owner: 'acme',
+        repo: 'core',
+        number: 11,
+        action: 'COMMENT',
+        body: 'Checking',
+        threads: [
+          { path: 'src/a.ts', line: 1, side: 'RIGHT', body: 'Check' },
+        ],
+      }),
+    ).rejects.toThrow(/Unprocessable entity/);
+
+    expect(mutationsCalled).toEqual([
+      'AddPullRequestReview',
+      'SubmitPullRequestReview',
+      'DeletePendingReview:REV_ORPHAN',
+    ]);
+  });
+
+  it('parses PR URLs and rejects invalid owner/repo slugs', async () => {
+    const provider = new GitHubForgeProvider({ token: 'tok' });
+
+    expect(
+      provider.parsePrUrl('https://github.com/acme/core/pull/123/files'),
+    ).toEqual({
+      owner: 'acme',
+      repo: 'core',
+      number: 123,
+      host: 'github.com',
+    });
+    expect(provider.parsePrUrl('acme/core#45')).toEqual({
+      owner: 'acme',
+      repo: 'core',
+      number: 45,
+      host: 'github.com',
+    });
+    expect(provider.parsePrUrl('github:acme/core#9')).toEqual({
+      owner: 'acme',
+      repo: 'core',
+      number: 9,
+      host: 'github.com',
+    });
+    expect(provider.parsePrUrl('not-a-pr')).toBeNull();
+
+    await expect(
+      provider.getPullRequest('../evil', 'core', 1),
+    ).rejects.toThrow(/Invalid owner/);
+  });
+});

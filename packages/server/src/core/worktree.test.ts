@@ -1,0 +1,188 @@
+import { execFile as nodeExecFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { WorktreeManager } from './worktree.js';
+
+const execFile = promisify(nodeExecFile);
+
+async function gitCmd(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await execFile('git', ['-C', cwd, ...args]);
+  return stdout.trim();
+}
+
+async function initRepoWithCommits(repoDir: string): Promise<{
+  c1: string;
+  c2: string;
+}> {
+  await fs.mkdir(repoDir, { recursive: true });
+  await execFile('git', ['init', '-b', 'main', repoDir]);
+  await gitCmd(repoDir, ['config', 'user.email', 'test@example.com']);
+  await gitCmd(repoDir, ['config', 'user.name', 'Test User']);
+
+  await fs.writeFile(path.join(repoDir, 'app.ts'), 'export const v = 1;\n');
+  await gitCmd(repoDir, ['add', '.']);
+  await gitCmd(repoDir, ['commit', '-m', 'commit 1']);
+  const c1 = await gitCmd(repoDir, ['rev-parse', 'HEAD']);
+
+  await fs.writeFile(path.join(repoDir, 'app.ts'), 'export const v = 2;\n');
+  await gitCmd(repoDir, ['add', '.']);
+  await gitCmd(repoDir, ['commit', '-m', 'commit 2']);
+  const c2 = await gitCmd(repoDir, ['rev-parse', 'HEAD']);
+
+  return { c1, c2 };
+}
+
+describe('WorktreeManager', () => {
+  let tmpRoot: string;
+  let homeDir: string;
+  let userRepo: string;
+
+  beforeEach(async () => {
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'review-hub-wt-'));
+    homeDir = path.join(tmpRoot, 'review-hub-home');
+    userRepo = path.join(tmpRoot, 'user-repo');
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('checks out detached PR worktrees from a dirty local repo without mutating it', async () => {
+    const { c1, c2 } = await initRepoWithCommits(userRepo);
+
+    // Leave uncommitted changes in the user's active working tree.
+    await fs.writeFile(
+      path.join(userRepo, 'app.ts'),
+      'export const v = 999; // dirty local edit\n',
+    );
+    await fs.writeFile(path.join(userRepo, 'untracked.txt'), 'keep me\n');
+
+    const manager = new WorktreeManager({ homeDir });
+    const res1 = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'demo',
+      prNumber: 42,
+      headSha: c1,
+      localRepoPath: userRepo,
+    });
+
+    expect(res1.reused).toBe(false);
+    expect(res1.source).toBe('local');
+    expect(await gitCmd(res1.worktreePath, ['rev-parse', 'HEAD'])).toBe(c1);
+    expect(
+      await fs.readFile(path.join(res1.worktreePath, 'app.ts'), 'utf8'),
+    ).toBe('export const v = 1;\n');
+
+    // User's repo remains untouched
+    expect(await gitCmd(userRepo, ['rev-parse', 'HEAD'])).toBe(c2);
+    expect(await fs.readFile(path.join(userRepo, 'app.ts'), 'utf8')).toContain(
+      'dirty local edit',
+    );
+    expect(
+      await fs.readFile(path.join(userRepo, 'untracked.txt'), 'utf8'),
+    ).toBe('keep me\n');
+
+    // Second call on same SHA (including 7-char short SHA) reuses existing worktree
+    const resReused = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'demo',
+      prNumber: 42,
+      headSha: c1.slice(0, 7),
+      localRepoPath: userRepo,
+    });
+    expect(resReused.reused).toBe(true);
+    expect(resReused.source).toBe('existing');
+    expect(resReused.headSha).toBe(c1);
+
+    // Updating to c2 moves the detached worktree cleanly
+    const resUpdated = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'demo',
+      prNumber: 42,
+      headSha: c2,
+      localRepoPath: userRepo,
+    });
+    expect(resUpdated.reused).toBe(false);
+    expect(
+      await fs.readFile(path.join(resUpdated.worktreePath, 'app.ts'), 'utf8'),
+    ).toBe('export const v = 2;\n');
+  });
+
+  it('fetches from remote mirror, lists worktrees, and runs GC', async () => {
+    const originRepo = path.join(tmpRoot, 'origin-source');
+    const { c1, c2 } = await initRepoWithCommits(originRepo);
+    const bareRemote = path.join(tmpRoot, 'remote.git');
+    await execFile('git', ['clone', '--bare', originRepo, bareRemote]);
+
+    const manager = new WorktreeManager({ homeDir });
+    const wt1 = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'demo',
+      prNumber: 1,
+      headSha: c1,
+      remoteUrl: bareRemote,
+    });
+    const wt2 = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'demo',
+      prNumber: 2,
+      headSha: c2,
+      remoteUrl: bareRemote,
+    });
+
+    const listed = await manager.listWorktrees();
+    expect(listed).toHaveLength(2);
+
+    // Make wt1 older than wt2 so maxCount=1 removes wt1 and keeps wt2
+    const older = new Date(Date.now() - 100_000);
+    await fs.utimes(wt1.worktreePath, older, older);
+
+    const gc = await manager.gcWorktrees({ maxCount: 1 });
+    expect(gc.removedPaths).toEqual([wt1.worktreePath]);
+    expect(gc.keptCount).toBe(1);
+
+    const afterGc = await manager.listWorktrees();
+    expect(afterGc.map((w) => w.path)).toEqual([wt2.worktreePath]);
+  });
+
+  it('reports cache source after removal and skips auth token lookup for non-HTTP remotes', async () => {
+    const originRepo = path.join(tmpRoot, 'origin-source-2');
+    const { c1 } = await initRepoWithCommits(originRepo);
+    const bareRemote = path.join(tmpRoot, 'remote-2.git');
+    await execFile('git', ['clone', '--bare', originRepo, bareRemote]);
+
+    let tokenLookups = 0;
+    const manager = new WorktreeManager({
+      homeDir,
+      getAuthToken: async () => {
+        tokenLookups += 1;
+        return 'secret-token';
+      },
+    });
+
+    const first = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'demo2',
+      prNumber: 3,
+      headSha: c1,
+      remoteUrl: bareRemote,
+    });
+    expect(first.source).toBe('remote');
+    expect(tokenLookups).toBe(0);
+
+    await manager.removePrWorktree('acme', 'demo2', 3);
+
+    const fromCache = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'demo2',
+      prNumber: 3,
+      headSha: c1,
+      remoteUrl: bareRemote,
+    });
+    expect(fromCache.reused).toBe(false);
+    expect(fromCache.source).toBe('cache');
+  });
+});

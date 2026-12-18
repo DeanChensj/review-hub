@@ -1,0 +1,149 @@
+import { describe, expect, it } from 'vitest';
+import {
+  extractValidDiffLines,
+  parseUnifiedDiff,
+  validateThreadsAgainstDiff,
+} from './diff-parser.js';
+
+describe('parseUnifiedDiff', () => {
+  it('parses added, modified, deleted, renamed, and binary files', () => {
+    const sampleDiff = [
+      'diff --git a/src/new.ts b/src/new.ts',
+      'new file mode 100644',
+      'index 0000000..1111111',
+      '--- /dev/null',
+      '+++ b/src/new.ts',
+      '@@ -0,0 +1,2 @@',
+      '+export const a = 1;',
+      '+export const b = 2;',
+      'diff --git a/src/mod.ts b/src/mod.ts',
+      'index 2222222..3333333 100644',
+      '--- a/src/mod.ts',
+      '+++ b/src/mod.ts',
+      '@@ -1,3 +1,3 @@',
+      ' const x = 1;',
+      '-const y = 2;',
+      '+const y = 3;',
+      '+const z = 4;',
+      'diff --git a/src/old.ts b/src/old.ts',
+      'deleted file mode 100644',
+      'index 4444444..0000000',
+      '--- a/src/old.ts',
+      '+++ /dev/null',
+      '@@ -1,1 +0,0 @@',
+      '-export const legacy = true;',
+      'diff --git a/src/before.ts b/src/after.ts',
+      'similarity index 100%',
+      'rename from src/before.ts',
+      'rename to src/after.ts',
+      'diff --git a/assets/logo.png b/assets/logo.png',
+      'Binary files a/assets/logo.png and b/assets/logo.png differ',
+    ].join('\n');
+
+    const files = parseUnifiedDiff(sampleDiff);
+    expect(files).toHaveLength(5);
+
+    expect(files[0]).toMatchObject({
+      path: 'src/new.ts',
+      status: 'added',
+      additions: 2,
+      deletions: 0,
+      isBinary: false,
+    });
+    expect(files[1]).toMatchObject({
+      path: 'src/mod.ts',
+      status: 'modified',
+      additions: 2,
+      deletions: 1,
+      isBinary: false,
+    });
+    expect(files[2]).toMatchObject({
+      path: 'src/old.ts',
+      status: 'removed',
+      additions: 0,
+      deletions: 1,
+      isBinary: false,
+    });
+    expect(files[3]).toMatchObject({
+      path: 'src/after.ts',
+      oldPath: 'src/before.ts',
+      status: 'renamed',
+      additions: 0,
+      deletions: 0,
+      isBinary: false,
+    });
+    expect(files[4]).toMatchObject({
+      path: 'assets/logo.png',
+      status: 'modified',
+      isBinary: true,
+    });
+  });
+
+  it('returns empty array on blank diff', () => {
+    expect(parseUnifiedDiff('   \n')).toEqual([]);
+  });
+
+  it('counts added +++ and removed --- lines inside hunks accurately', () => {
+    const diff = [
+      'diff --git a/doc.md b/doc.md',
+      'index 1111111..2222222 100644',
+      '--- a/doc.md',
+      '+++ b/doc.md',
+      '@@ -1,2 +1,2 @@',
+      '----',
+      '+++counter;',
+      ' keep',
+    ].join('\n');
+
+    const files = parseUnifiedDiff(diff);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({
+      path: 'doc.md',
+      status: 'modified',
+      additions: 1,
+      deletions: 1,
+    });
+  });
+
+  it('extracts valid hunk lines and validates inline thread targets', () => {
+    const diff = [
+      'diff --git a/src/app.ts b/src/app.ts',
+      'index 1111111..2222222 100644',
+      '--- a/src/app.ts',
+      '+++ b/src/app.ts',
+      '@@ -10,3 +10,4 @@',
+      ' const a = 1;',
+      '-const oldLine = 2;',
+      '+const newLine = 2;',
+      '+const extra = 3;',
+      ' const b = 4;',
+    ].join('\n');
+
+    const files = parseUnifiedDiff(diff);
+    const valid = extractValidDiffLines(files).get('src/app.ts');
+    expect(valid).toBeDefined();
+    expect(Array.from(valid?.left ?? [])).toEqual([10, 11, 12]);
+    expect(Array.from(valid?.right ?? [])).toEqual([10, 11, 12, 13]);
+
+    expect(() =>
+      validateThreadsAgainstDiff(
+        [{ path: 'src/app.ts', line: 12, side: 'RIGHT', body: 'ok' }],
+        files,
+      ),
+    ).not.toThrow();
+
+    expect(() =>
+      validateThreadsAgainstDiff(
+        [{ path: 'src/app.ts', line: 99, side: 'RIGHT', body: 'bad' }],
+        files,
+      ),
+    ).toThrow(/line outside diff hunks/);
+
+    expect(() =>
+      validateThreadsAgainstDiff(
+        [{ path: 'src/missing.ts', line: 1, side: 'RIGHT', body: 'bad' }],
+        files,
+      ),
+    ).toThrow(/file not in diff/);
+  });
+});

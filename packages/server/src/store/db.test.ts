@@ -1,0 +1,321 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ReviewHubStore } from './db.js';
+
+describe('ReviewHubStore', () => {
+  let store: ReviewHubStore;
+
+  beforeEach(() => {
+    store = new ReviewHubStore(':memory:');
+  });
+
+  afterEach(() => {
+    store.close();
+  });
+
+  it('manages pr_state starring and last_reviewed_sha updates', () => {
+    expect(store.getPrState('github:acme/api#10')).toBeNull();
+
+    const starred = store.setStarred('github:acme/api#10', true);
+    expect(starred.starred).toBe(true);
+    expect(starred.lastReviewedSha).toBeNull();
+
+    const updated = store.upsertPrState('github:acme/api#10', {
+      lastReviewedSha: 'abcdef1234567',
+      lastReviewedAt: '2026-12-18T00:00:00.000Z',
+      latestVerdict: 'LGTM with Nits',
+      latestRisk: 'Low',
+      latestSummary: 'Clean endpoint addition.',
+    });
+
+    expect(updated.starred).toBe(true);
+    expect(updated.lastReviewedSha).toBe('abcdef1234567');
+    expect(updated.latestVerdict).toBe('LGTM with Nits');
+    expect(store.listPrStates(['github:acme/api#10'])).toHaveLength(1);
+    expect(store.listPrStates([])).toEqual([]);
+  });
+
+  it('persists review sessions and ordered messages', () => {
+    const session = store.createSession({
+      prId: 'github:acme/api#12',
+      headSha: '1111111',
+      harnessId: 'agy',
+      mode: 'full',
+    });
+
+    expect(session.status).toBe('running');
+
+    const m1 = store.appendSessionMessage(
+      session.id,
+      'user',
+      'Review this PR carefully.',
+    );
+    const m2 = store.appendSessionMessage(
+      session.id,
+      'assistant',
+      'Checked callers, found 1 null-deref.',
+    );
+
+    expect(m1.role).toBe('user');
+    expect(m2.role).toBe('assistant');
+    expect(
+      store.listSessionMessages(session.id).map((m) => m.role),
+    ).toEqual(['user', 'assistant']);
+
+    const completed = store.updateSession(session.id, {
+      externalSessionId: 'acp-999',
+      status: 'completed',
+      verdict: 'Needs Work',
+      risk: 'High',
+      summary: 'Unhandled null check on line 42.',
+      walkthroughMarkdown: '## Walkthrough\nDetails here.',
+      actionPlan: {
+        verdict: 'Needs Work',
+        risk: 'High',
+        summary: 'Unhandled null check on line 42.',
+        draft_comments: [
+          {
+            file: 'src/auth.ts',
+            line: 42,
+            side: 'RIGHT',
+            severity: 'blocking',
+            message: 'Guard against null session before dereferencing userId.',
+          },
+        ],
+        resolve_thread_ids: [],
+      },
+    });
+
+    expect(completed?.status).toBe('completed');
+    expect(completed?.actionPlan?.draft_comments).toHaveLength(1);
+    expect(store.listSessionsByPr('github:acme/api#12')).toHaveLength(1);
+  });
+
+  it('reconciles action plan drafts without clobbering human or manually edited drafts', () => {
+    const prId = 'github:acme/api#15';
+    const session1 = store.createSession({
+      prId,
+      headSha: '2222222',
+      harnessId: 'agy',
+      mode: 'full',
+    });
+
+    // Human-authored draft
+    const humanDraft = store.createDraft({
+      prId,
+      file: 'src/index.ts',
+      line: 10,
+      source: 'human',
+      body: 'Please rename this variable.',
+      severity: 'style',
+    });
+
+    // Turn 1 AI drafts
+    const turn1 = store.syncActionPlanDrafts(prId, session1.id, ['agy'], [
+      {
+        file: 'src/a.ts',
+        line: 20,
+        side: 'RIGHT',
+        severity: 'blocking',
+        message: 'Original blocking comment',
+      },
+      {
+        file: 'src/b.ts',
+        line: 30,
+        side: 'RIGHT',
+        severity: 'nit',
+        message: 'Original nit comment',
+      },
+    ]);
+    expect(turn1).toHaveLength(3);
+
+    const draftA = turn1.find((d) => d.file === 'src/a.ts');
+    expect(draftA).toBeDefined();
+    if (!draftA) throw new Error('missing draftA');
+
+    // User edits draftA manually
+    store.updateDraft(draftA.id, { body: 'Edited by human reviewer' });
+
+    // Turn 2 refresh modifies both lines and drops src/b.ts
+    const turn2 = store.syncActionPlanDrafts(prId, session1.id, ['agy'], [
+      {
+        file: 'src/a.ts',
+        line: 20,
+        side: 'RIGHT',
+        severity: 'blocking',
+        message: 'AI wants to overwrite this',
+      },
+      {
+        file: 'src/c.ts',
+        line: 55,
+        side: 'RIGHT',
+        severity: 'nit',
+        message: 'New finding on line 55',
+      },
+    ]);
+
+    const refreshedA = turn2.find((d) => d.file === 'src/a.ts');
+    const refreshedB = turn2.find((d) => d.file === 'src/b.ts');
+    const refreshedC = turn2.find((d) => d.file === 'src/c.ts');
+    const refreshedHuman = turn2.find((d) => d.id === humanDraft.id);
+
+    expect(refreshedA?.body).toBe('Edited by human reviewer');
+    expect(refreshedB).toBeUndefined(); // dropped because unedited & absent in Turn 2
+    expect(refreshedC?.body).toBe('New finding on line 55');
+    expect(refreshedHuman?.body).toBe('Please rename this variable.');
+  });
+
+  it('records precision telemetry accurately on publish', () => {
+    const prId = 'github:acme/api#20';
+    const session = store.createSession({
+      prId,
+      headSha: '3333333',
+      harnessId: 'codex',
+      mode: 'full',
+    });
+
+    const verbatim = store.createDraft({
+      prId,
+      sessionId: session.id,
+      file: 'src/1.ts',
+      line: 1,
+      source: 'ai',
+      harnessIds: ['codex'],
+      body: 'Fix race condition',
+    });
+    const edited = store.createDraft({
+      prId,
+      sessionId: session.id,
+      file: 'src/2.ts',
+      line: 2,
+      source: 'ai',
+      harnessIds: ['codex', 'agy'],
+      body: 'Original message',
+    });
+    store.updateDraft(edited.id, { body: 'Tightened wording' });
+
+    // Disabled / unpublished AI draft => dropped
+    store.createDraft({
+      prId,
+      sessionId: session.id,
+      file: 'src/3.ts',
+      line: 3,
+      source: 'ai',
+      harnessIds: ['codex'],
+      body: 'False positive',
+      enabled: false,
+    });
+
+    store.markDraftsPublishedAndRecordPrecision(prId, [verbatim.id, edited.id]);
+
+    const stats = store.getHarnessPrecisionStats();
+    const codex = stats.find((s) => s.harnessId === 'codex');
+    const agy = stats.find((s) => s.harnessId === 'agy');
+
+    expect(codex).toEqual({
+      harnessId: 'codex',
+      totalDrafts: 3,
+      keptVerbatim: 1,
+      edited: 1,
+      dropped: 1,
+      acceptanceRate: 2 / 3,
+    });
+    expect(agy).toEqual({
+      harnessId: 'agy',
+      totalDrafts: 1,
+      keptVerbatim: 0,
+      edited: 1,
+      dropped: 0,
+      acceptanceRate: 1,
+    });
+  });
+
+  it('records dropped precision telemetry when deleting an unpublished AI draft', () => {
+    const prId = 'github:acme/api#21';
+    const session = store.createSession({
+      prId,
+      headSha: '4444444',
+      harnessId: 'claude',
+      mode: 'full',
+    });
+
+    const aiDraft = store.createDraft({
+      prId,
+      sessionId: session.id,
+      file: 'src/x.ts',
+      line: 5,
+      source: 'ai',
+      harnessIds: ['claude'],
+      body: 'Noisy suggestion',
+    });
+    const humanDraft = store.createDraft({
+      prId,
+      file: 'src/x.ts',
+      line: 6,
+      source: 'human',
+      body: 'Human note',
+    });
+
+    expect(store.deleteDraft(aiDraft.id)).toBe(true);
+    expect(store.deleteDraft(humanDraft.id)).toBe(true);
+    expect(store.deleteDraft('non-existent')).toBe(false);
+
+    const stats = store.getHarnessPrecisionStats();
+    expect(stats).toEqual([
+      {
+        harnessId: 'claude',
+        totalDrafts: 1,
+        keptVerbatim: 0,
+        edited: 0,
+        dropped: 1,
+        acceptanceRate: 0,
+      },
+    ]);
+  });
+
+  it('syncs AI drafts without shadowing when a human draft occupies the same line', () => {
+    const prId = 'github:acme/api#22';
+    const session = store.createSession({
+      prId,
+      headSha: '5555555',
+      harnessId: 'agy',
+      mode: 'full',
+    });
+
+    const human = store.createDraft({
+      prId,
+      file: 'src/same.ts',
+      line: 10,
+      side: 'RIGHT',
+      source: 'human',
+      body: 'Human question on line 10',
+    });
+
+    const afterTurn1 = store.syncActionPlanDrafts(prId, session.id, ['agy'], [
+      {
+        file: 'src/same.ts',
+        line: 10,
+        side: 'RIGHT',
+        severity: 'blocking',
+        message: 'AI finding v1 on line 10',
+      },
+    ]);
+    expect(afterTurn1).toHaveLength(2);
+
+    const afterTurn2 = store.syncActionPlanDrafts(prId, session.id, ['agy'], [
+      {
+        file: 'src/same.ts',
+        line: 10,
+        side: 'RIGHT',
+        severity: 'blocking',
+        message: 'AI finding v2 on line 10',
+      },
+    ]);
+    expect(afterTurn2).toHaveLength(2);
+    expect(afterTurn2.find((d) => d.id === human.id)?.body).toBe(
+      'Human question on line 10',
+    );
+    expect(afterTurn2.find((d) => d.source === 'ai')?.body).toBe(
+      'AI finding v2 on line 10',
+    );
+  });
+});
