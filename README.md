@@ -1,5 +1,7 @@
 # Review Hub
 
+English | [简体中文](./README.zh-CN.md)
+
 **Review Hub** is a local-first, harness-agnostic AI Pull Request Review Cockpit for GitHub. It pairs a high-density React web UI with a localhost Node.js daemon that reuses your local GitHub CLI (`gh`) authentication and your existing local coding agent CLIs (`agy`, `claude`, `codex`, or any custom ACP JSON-RPC CLI).
 
 ---
@@ -37,7 +39,7 @@ npm run build
 # Verify GitHub CLI auth and detected local agent harnesses
 node packages/server/dist/cli.js doctor
 
-# Start the localhost daemon and open the cockpit UI (http://127.0.0.1:4317)
+# Start the localhost daemon on http://127.0.0.1:4317 (auto-opens browser on macOS)
 npm start
 ```
 
@@ -51,14 +53,14 @@ npm link -w @review-hub/server
 
 ## CLI Reference
 
-```bash
-review-hub [serve] [--port <n>] [--no-open]                              # Start localhost daemon & UI (default port: 4317)
-review-hub doctor                                                       # Check gh auth and detected coding agent harnesses
-review-hub inbox [--limit <n>] [--scope <all|requested|my_repos|authored>]  # List GitHub PRs in the terminal
-review-hub pr <url|owner/repo#num> [--harness <id>] [--model <id>]      # Run a single-PR AI review
-review-hub verify <url|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>]  # Run incremental Delta Verify Fixes
-review-hub stats                                                        # Print local per-harness precision stats
-```
+| Command | Description |
+| :--- | :--- |
+| `review-hub [serve] [--port <n>] [--no-open]` | Start localhost daemon & UI (default port: `4317`; auto-opens browser on macOS unless `--no-open`) |
+| `review-hub doctor` | Check `gh` auth and detected coding agent harnesses |
+| `review-hub inbox [--limit <n>] [--scope <all\|requested\|my_repos\|authored>]` | List GitHub PRs in the terminal |
+| `review-hub pr <url\|owner/repo#num> [--harness <id>] [--model <id>]` | Run a single-PR AI review |
+| `review-hub verify <url\|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>]` | Run incremental Delta Verify Fixes |
+| `review-hub stats` | Print local per-harness precision stats |
 
 ---
 
