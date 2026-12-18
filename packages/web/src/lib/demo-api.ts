@@ -1,0 +1,643 @@
+import {
+  createDemoDataset,
+  DEMO_MODELS_BY_HARNESS,
+  DemoDataset,
+  DemoPrFixture,
+  DraftComment,
+  generateDemoChatReply,
+  HarnessModelOption,
+  HarnessPrecisionStats,
+  InboxScope,
+  makePrId,
+  PrLocalState,
+  PublishReviewAction,
+  PublishReviewResult,
+  PullRequestDetail,
+  ReviewSession,
+  SessionMessage,
+} from '@review-hub/shared';
+import type {
+  HealthResponse,
+  InboxPullRequest,
+  PullRequestBundleResponse,
+  ServerStreamEvent,
+} from './api.js';
+
+interface DemoStoreState {
+  dataset: DemoDataset;
+  watchedRepos: string[];
+  stats: HarnessPrecisionStats[];
+  listeners: Set<(event: ServerStreamEvent) => void>;
+}
+
+let singleton: DemoStoreState | null = null;
+
+function getState(): DemoStoreState {
+  if (!singleton) {
+    const dataset = createDemoDataset();
+    singleton = {
+      dataset,
+      watchedRepos: [...dataset.config.watchedRepos],
+      stats: dataset.precisionStats.map((s) => ({ ...s })),
+      listeners: new Set(),
+    };
+  }
+  return singleton;
+}
+
+function emit(event: ServerStreamEvent): void {
+  const state = getState();
+  for (const listener of state.listeners) {
+    listener(event);
+  }
+}
+
+function findPr(owner: string, repo: string, number: number): DemoPrFixture | null {
+  const id = makePrId(owner, repo, number);
+  return getState().dataset.prs.find((p) => p.pr.id === id) ?? null;
+}
+
+function findDraft(draftId: string): { fixture: DemoPrFixture; draft: DraftComment } | null {
+  for (const fixture of getState().dataset.prs) {
+    const draft = fixture.drafts.find((d) => d.id === draftId);
+    if (draft) {
+      return { fixture, draft };
+    }
+  }
+  return null;
+}
+
+function findSession(sessionId: string): { fixture: DemoPrFixture; session: ReviewSession } | null {
+  for (const fixture of getState().dataset.prs) {
+    const session = fixture.sessions.find((s) => s.id === sessionId);
+    if (session) {
+      return { fixture, session };
+    }
+  }
+  return null;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function buildBundle(fixture: DemoPrFixture): PullRequestBundleResponse {
+  const deltaAvailable = Boolean(
+    fixture.localState?.lastReviewedSha &&
+      fixture.localState.lastReviewedSha !== fixture.pr.headSha,
+  );
+  return {
+    pr: fixture.pr,
+    diff: fixture.diff,
+    threads: fixture.threads.map((t) => ({ ...t })),
+    localState: fixture.localState ? { ...fixture.localState } : null,
+    sessions: fixture.sessions.map((s) => ({ ...s })),
+    messagesBySession: Object.fromEntries(
+      Object.entries(fixture.messagesBySession).map(([k, v]) => [k, v.map((m) => ({ ...m }))]),
+    ),
+    drafts: fixture.drafts
+      .filter((d) => d.status === 'active' || d.status === 'disabled')
+      .map((d) => ({ ...d })),
+    deltaInfo: {
+      available: deltaAvailable,
+      lastReviewedSha: fixture.localState?.lastReviewedSha ?? null,
+      headSha: fixture.pr.headSha,
+    },
+    suggestedResolveThreadIds: fixture.suggestedResolveThreadIds ?? [],
+  };
+}
+
+export async function demoFetchHarnessModels(
+  harnessId: string,
+): Promise<{ harnessId: string; models: HarnessModelOption[] }> {
+  const models = (DEMO_MODELS_BY_HARNESS[harnessId] ?? []).map((m) => ({
+    ...m,
+  }));
+  return { harnessId, models };
+}
+
+export async function demoFetchHealth(): Promise<HealthResponse> {
+  const state = getState();
+  return {
+    ok: true,
+    version: '0.1.0-demo',
+    demoMode: true,
+    auth: {
+      authenticated: true,
+      username: state.dataset.username,
+      host: 'github.com (demo)',
+    },
+    harnesses: state.dataset.harnesses,
+    config: {
+      ...state.dataset.config,
+      watchedRepos: [...state.watchedRepos],
+    },
+  };
+}
+
+export async function demoFetchInbox(
+  limit = 30,
+  scope: InboxScope = 'all',
+): Promise<{
+  prs: InboxPullRequest[];
+  scope?: InboxScope;
+  watchedRepos?: string[];
+}> {
+  const state = getState();
+  const watchedSet = new Set(state.watchedRepos.map((r) => r.toLowerCase()));
+  const prs: InboxPullRequest[] = state.dataset.prs
+    .filter((item) => {
+      if (scope === 'my_repos' && watchedSet.size > 0) {
+        return watchedSet.has(`${item.pr.owner}/${item.pr.repo}`.toLowerCase());
+      }
+      if (scope === 'authored') {
+        return item.pr.author.login === state.dataset.username;
+      }
+      return true;
+    })
+    .slice(0, limit)
+    .map((item) => {
+      const { body: _b, nodeId: _n, mergeable: _m, commitsCount: _c, ...summary } =
+        item.pr;
+      const hasNewCommits = Boolean(
+        item.localState?.lastReviewedSha &&
+          item.localState.lastReviewedSha !== item.pr.headSha,
+      );
+      return {
+        ...summary,
+        localState: item.localState ? { ...item.localState } : null,
+        activeDraftCount: item.drafts.filter(
+          (d) => (d.status === 'active' || d.status === 'disabled') && d.enabled,
+        ).length,
+        hasNewCommits,
+      };
+    });
+
+  return { prs, scope, watchedRepos: [...state.watchedRepos] };
+}
+
+export async function demoAddWatchedRepo(ref: string): Promise<{
+  added: string;
+  watchedRepos: string[];
+}> {
+  const state = getState();
+  const slug = ref.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\/$/, '');
+  if (!state.watchedRepos.some((r) => r.toLowerCase() === slug.toLowerCase())) {
+    state.watchedRepos.push(slug);
+  }
+  return { added: slug, watchedRepos: [...state.watchedRepos] };
+}
+
+export async function demoRemoveWatchedRepo(
+  owner: string,
+  repo: string,
+): Promise<{ removed: string; watchedRepos: string[] }> {
+  const state = getState();
+  const target = `${owner}/${repo}`.toLowerCase();
+  state.watchedRepos = state.watchedRepos.filter((r) => r.toLowerCase() !== target);
+  return { removed: `${owner}/${repo}`, watchedRepos: [...state.watchedRepos] };
+}
+
+export async function demoResolvePrRef(_ref: string): Promise<{
+  owner: string;
+  repo: string;
+  number: number;
+  pr: PullRequestDetail;
+}> {
+  const first = getState().dataset.prs[0]!;
+  return {
+    owner: first.pr.owner,
+    repo: first.pr.repo,
+    number: first.pr.number,
+    pr: first.pr,
+  };
+}
+
+export async function demoTriggerBatchReview(input: {
+  prs: Array<{ owner: string; repo: string; number: number }>;
+}): Promise<{ started: boolean; batchId: string; count: number }> {
+  return {
+    started: true,
+    batchId: `demo-batch-${Date.now()}`,
+    count: input.prs.length,
+  };
+}
+
+export async function demoFetchPullRequestBundle(
+  owner: string,
+  repo: string,
+  number: number,
+): Promise<PullRequestBundleResponse> {
+  const fixture = findPr(owner, repo, number);
+  if (!fixture) {
+    throw new Error(`Demo PR not found: ${owner}/${repo}#${number}`);
+  }
+  return buildBundle(fixture);
+}
+
+export async function demoSetPrStarred(
+  owner: string,
+  repo: string,
+  number: number,
+  starred: boolean,
+): Promise<{ localState: PrLocalState }> {
+  const fixture = findPr(owner, repo, number);
+  if (!fixture) {
+    throw new Error(`Demo PR not found: ${owner}/${repo}#${number}`);
+  }
+  const now = new Date().toISOString();
+  fixture.localState = {
+    prId: fixture.pr.id,
+    starred,
+    lastReviewedSha: fixture.localState?.lastReviewedSha ?? null,
+    lastReviewedAt: fixture.localState?.lastReviewedAt ?? null,
+    latestVerdict: fixture.localState?.latestVerdict ?? null,
+    latestRisk: fixture.localState?.latestRisk ?? null,
+    latestSummary: fixture.localState?.latestSummary ?? null,
+    updatedAt: now,
+  };
+  return { localState: { ...fixture.localState } };
+}
+
+export async function demoTriggerPrReview(
+  owner: string,
+  repo: string,
+  number: number,
+  input: { harnessId?: string },
+  opts?: { markVerified?: boolean },
+): Promise<{ started: boolean; jobId: string; prId: string }> {
+  const fixture = findPr(owner, repo, number);
+  if (!fixture) {
+    throw new Error(`Demo PR not found: ${owner}/${repo}#${number}`);
+  }
+  const jobId = `demo-job-${Date.now()}`;
+  const harnessId = input.harnessId ?? 'codex';
+  const existing = fixture.sessions[0];
+  const sessionId = `demo-sess-${Date.now()}`;
+
+  void (async () => {
+    emit({ type: 'session_started', sessionId, prId: fixture.pr.id, harnessId });
+    emit({ type: 'tool_call', sessionId, toolName: 'read_file', inputSummary: fixture.diff.files[0]?.path });
+    await delay(180);
+    const walkthrough =
+      existing?.walkthroughMarkdown ??
+      `## Walkthrough\n\nSimulated read-only review by **${harnessId}** for **${owner}/${repo}#${number}**.`;
+    const chunks = walkthrough.match(/[\s\S]{1,42}/g) ?? [walkthrough];
+    for (const delta of chunks) {
+      emit({ type: 'text_delta', sessionId, delta });
+      await delay(18);
+    }
+    const now = new Date().toISOString();
+    const session: ReviewSession = {
+      id: sessionId,
+      prId: fixture.pr.id,
+      headSha: fixture.pr.headSha,
+      harnessId,
+      externalSessionId: `demo-ext-${Date.now()}`,
+      mode: 'full',
+      status: 'completed',
+      verdict: existing?.verdict ?? 'LGTM with Nits',
+      risk: existing?.risk ?? 'Low',
+      summary: existing?.summary ?? 'Simulated demo review completed.',
+      walkthroughMarkdown: walkthrough,
+      actionPlan: existing?.actionPlan ?? null,
+      toolTrace: [
+        { kind: 'tool', toolName: 'read_file', detail: fixture.diff.files[0]?.path ?? 'diff' },
+        { kind: 'perm', toolName: 'read_file', detail: "Allowed read-only 'read' tool", granted: true },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    };
+    fixture.sessions.unshift(session);
+    fixture.messagesBySession[sessionId] = [];
+    if (opts?.markVerified) {
+      fixture.localState = {
+        prId: fixture.pr.id,
+        starred: fixture.localState?.starred ?? false,
+        lastReviewedSha: fixture.pr.headSha,
+        lastReviewedAt: now,
+        latestVerdict: session.verdict,
+        latestRisk: session.risk,
+        latestSummary: session.summary,
+        updatedAt: now,
+      };
+    }
+    emit({ type: 'session_completed', sessionId, session });
+  })();
+
+  return { started: true, jobId, prId: fixture.pr.id };
+}
+
+export async function demoFetchPrecisionStats(): Promise<{
+  stats: HarnessPrecisionStats[];
+}> {
+  return { stats: getState().stats.map((s) => ({ ...s })) };
+}
+
+export async function demoTriggerVerifyFixes(
+  owner: string,
+  repo: string,
+  number: number,
+  input: { harnessId?: string },
+): Promise<{
+  started: boolean;
+  jobId: string;
+  prId: string;
+  fromSha: string;
+  headSha: string;
+}> {
+  const fixture = findPr(owner, repo, number);
+  if (!fixture) {
+    throw new Error(`Demo PR not found: ${owner}/${repo}#${number}`);
+  }
+  const fromSha = fixture.localState?.lastReviewedSha ?? fixture.pr.baseSha;
+  const res = await demoTriggerPrReview(
+    owner,
+    repo,
+    number,
+    { harnessId: input.harnessId ?? 'codex' },
+    { markVerified: true },
+  );
+  return {
+    ...res,
+    fromSha,
+    headSha: fixture.pr.headSha,
+  };
+}
+
+export async function demoTriggerCrossCheck(
+  owner: string,
+  repo: string,
+  number: number,
+  input: { harnessIds: string[] },
+): Promise<{ started: boolean; jobId: string; prId: string; harnessIds: string[] }> {
+  const fixture = findPr(owner, repo, number);
+  if (!fixture) {
+    throw new Error(`Demo PR not found: ${owner}/${repo}#${number}`);
+  }
+  const jobId = `demo-cc-${Date.now()}`;
+  const harnessIds = input.harnessIds;
+  void (async () => {
+    for (const h of harnessIds) {
+      emit({ type: 'crosscheck_progress', prId: fixture.pr.id, harnessId: h, status: 'started' });
+    }
+    await delay(260);
+    for (const h of harnessIds) {
+      emit({ type: 'crosscheck_progress', prId: fixture.pr.id, harnessId: h, status: 'completed' });
+    }
+    const result = fixture.crossCheckResult ?? {
+      prId: fixture.pr.id,
+      headSha: fixture.pr.headSha,
+      harnessIds,
+      sessionIds: Object.fromEntries(harnessIds.map((h) => [h, fixture.sessions[0]?.id ?? 'demo'])),
+      consensusFindings: [],
+      singleHarnessFindings: [],
+      combinedVerdict: fixture.localState?.latestVerdict ?? 'LGTM',
+      combinedRisk: fixture.localState?.latestRisk ?? 'Low',
+      createdAt: new Date().toISOString(),
+    };
+    emit({ type: 'crosscheck_completed', prId: fixture.pr.id, result });
+  })();
+
+  return { started: true, jobId, prId: fixture.pr.id, harnessIds };
+}
+
+async function runDemoChatTurn(
+  fixture: DemoPrFixture,
+  session: ReviewSession,
+  question: string,
+): Promise<void> {
+  const now = new Date().toISOString();
+  const list = fixture.messagesBySession[session.id] ?? [];
+  const userMsg: SessionMessage = {
+    id: `demo-msg-u-${Date.now()}`,
+    sessionId: session.id,
+    role: 'user',
+    content: question,
+    createdAt: now,
+  };
+  list.push(userMsg);
+  fixture.messagesBySession[session.id] = list;
+
+  emit({
+    type: 'session_started',
+    sessionId: session.id,
+    prId: fixture.pr.id,
+    harnessId: session.harnessId,
+  });
+  await delay(120);
+  const reply = generateDemoChatReply(question);
+  const chunks = reply.match(/[\s\S]{1,36}/g) ?? [reply];
+  for (const delta of chunks) {
+    emit({ type: 'text_delta', sessionId: session.id, delta });
+    await delay(16);
+  }
+  const assistantMsg: SessionMessage = {
+    id: `demo-msg-a-${Date.now()}`,
+    sessionId: session.id,
+    role: 'assistant',
+    content: reply,
+    createdAt: new Date().toISOString(),
+  };
+  list.push(assistantMsg);
+  emit({
+    type: 'session_completed',
+    sessionId: session.id,
+    session: { ...session, updatedAt: new Date().toISOString() },
+  });
+}
+
+export async function demoSendSessionFollowUp(
+  sessionId: string,
+  input: { question: string },
+): Promise<{ started: boolean; jobId: string; sessionId: string }> {
+  const found = findSession(sessionId);
+  if (!found) {
+    throw new Error(`Demo session not found: ${sessionId}`);
+  }
+  const jobId = `demo-fu-${Date.now()}`;
+  void runDemoChatTurn(found.fixture, found.session, input.question);
+  return { started: true, jobId, sessionId };
+}
+
+export async function demoSendPrChat(
+  owner: string,
+  repo: string,
+  number: number,
+  input: { question: string; harnessId?: string },
+): Promise<{ started: boolean; jobId: string; prId: string }> {
+  const fixture = findPr(owner, repo, number);
+  if (!fixture) {
+    throw new Error(`Demo PR not found: ${owner}/${repo}#${number}`);
+  }
+  let session = fixture.sessions[0];
+  if (!session) {
+    const now = new Date().toISOString();
+    session = {
+      id: `demo-chat-${Date.now()}`,
+      prId: fixture.pr.id,
+      headSha: fixture.pr.headSha,
+      harnessId: input.harnessId ?? 'codex',
+      externalSessionId: `demo-ext-${Date.now()}`,
+      mode: 'chat',
+      status: 'completed',
+      verdict: null,
+      risk: null,
+      summary: null,
+      walkthroughMarkdown: '',
+      actionPlan: null,
+      toolTrace: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    fixture.sessions.unshift(session);
+    fixture.messagesBySession[session.id] = [];
+  }
+  const jobId = `demo-chat-job-${Date.now()}`;
+  void runDemoChatTurn(fixture, session, input.question);
+  return { started: true, jobId, prId: fixture.pr.id };
+}
+
+export async function demoCancel(): Promise<{ cancelled: boolean }> {
+  return { cancelled: true };
+}
+
+export async function demoCreateHumanDraft(
+  owner: string,
+  repo: string,
+  number: number,
+  input: {
+    file: string;
+    line: number;
+    side: 'LEFT' | 'RIGHT';
+    severity: 'blocking' | 'nit' | 'style';
+    body: string;
+  },
+): Promise<{ draft: DraftComment }> {
+  const fixture = findPr(owner, repo, number);
+  if (!fixture) {
+    throw new Error(`Demo PR not found: ${owner}/${repo}#${number}`);
+  }
+  const now = new Date().toISOString();
+  const draft: DraftComment = {
+    id: `demo-draft-${Date.now()}`,
+    prId: fixture.pr.id,
+    sessionId: fixture.sessions[0]?.id ?? null,
+    file: input.file,
+    line: input.line,
+    side: input.side,
+    severity: input.severity,
+    body: input.body,
+    originalBody: input.body,
+    isNit: input.severity === 'nit' || /^\s*nit:\s*/i.test(input.body),
+    enabled: true,
+    source: 'human',
+    harnessIds: [],
+    status: 'active',
+    createdAt: now,
+    updatedAt: now,
+  };
+  fixture.drafts.push(draft);
+  return { draft: { ...draft } };
+}
+
+export async function demoUpdateDraft(
+  draftId: string,
+  patch: Partial<
+    Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity' | 'line' | 'side'>
+  >,
+): Promise<{ draft: DraftComment }> {
+  const found = findDraft(draftId);
+  if (!found) {
+    throw new Error(`Demo draft not found: ${draftId}`);
+  }
+  Object.assign(found.draft, patch, { updatedAt: new Date().toISOString() });
+  if (patch.enabled !== undefined) {
+    found.draft.status = patch.enabled ? 'active' : 'disabled';
+  }
+  return { draft: { ...found.draft } };
+}
+
+export async function demoDeleteDraft(draftId: string): Promise<{ deleted: boolean }> {
+  const found = findDraft(draftId);
+  if (!found) {
+    return { deleted: false };
+  }
+  found.fixture.drafts = found.fixture.drafts.filter((d) => d.id !== draftId);
+  return { deleted: true };
+}
+
+export async function demoSavePendingReview(
+  owner: string,
+  repo: string,
+  number: number,
+  input: { body?: string; draftIds?: string[] },
+): Promise<{ result: PublishReviewResult }> {
+  const fixture = findPr(owner, repo, number);
+  const count = input.draftIds?.length ?? fixture?.drafts.filter((d) => d.enabled).length ?? 0;
+  return {
+    result: {
+      reviewId: `demo-pending-${Date.now()}`,
+      state: 'PENDING',
+      url: `https://github.com/${owner}/${repo}/pull/${number}`,
+      publishedCommentCount: count,
+      resolvedThreadCount: 0,
+    },
+  };
+}
+
+export async function demoPublishReview(
+  owner: string,
+  repo: string,
+  number: number,
+  input: {
+    action: Exclude<PublishReviewAction, 'PENDING'>;
+    body: string;
+    draftIds?: string[];
+    resolveThreadIds?: string[];
+  },
+): Promise<{ result: PublishReviewResult; drafts: DraftComment[] }> {
+  const fixture = findPr(owner, repo, number);
+  if (!fixture) {
+    throw new Error(`Demo PR not found: ${owner}/${repo}#${number}`);
+  }
+  const idSet = new Set(
+    input.draftIds ?? fixture.drafts.filter((d) => d.enabled).map((d) => d.id),
+  );
+  for (const d of fixture.drafts) {
+    if (idSet.has(d.id)) {
+      d.status = 'published';
+      d.enabled = false;
+    }
+  }
+  const resolveIds = input.resolveThreadIds ?? [];
+  for (const t of fixture.threads) {
+    if (resolveIds.includes(t.id)) {
+      t.isResolved = true;
+    }
+  }
+  return {
+    result: {
+      reviewId: `demo-pub-${Date.now()}`,
+      state: input.action,
+      url: `https://github.com/${owner}/${repo}/pull/${number}`,
+      publishedCommentCount: idSet.size,
+      resolvedThreadCount: resolveIds.length,
+    },
+    drafts: fixture.drafts
+      .filter((d) => d.status === 'active' || d.status === 'disabled')
+      .map((d) => ({ ...d })),
+  };
+}
+
+export function demoSubscribeEvents(
+  onEvent: (event: ServerStreamEvent) => void,
+  onStatus?: (connected: boolean) => void,
+): () => void {
+  const state = getState();
+  state.listeners.add(onEvent);
+  queueMicrotask(() => onStatus?.(true));
+  return () => {
+    state.listeners.delete(onEvent);
+  };
+}

@@ -20,12 +20,28 @@
 
 ```text
 packages/
+├── cli/
+│   ├── package.json            # Publishable `@deanchensj/review-hub` (`npx @deanchensj/review-hub`)
+│   └── build.mjs               # Bundles server CLI via esbuild + copies `web-dist`, README, LICENSE
 ├── shared/src/
-│   └── types.ts                # Zod schemas & TS types (PRs, Diffs, Drafts, ActionPlan, StreamEvent, CrossCheck, PrecisionStats)
+│   ├── index.ts                # Re-exports types & demo fixtures
+│   ├── types.ts                # Zod schemas & TS types (PRs, Diffs, Drafts, ActionPlan, StreamEvent, CrossCheck, PrecisionStats)
+│   └── demo-fixtures.ts        # Shared multi-repo demo dataset & `#1/#2` quote-aware reply generator
 ├── server/src/
-│   ├── cli.ts                  # CLI entrypoint (`serve`, `doctor`, `inbox`, `pr`, `verify`, `stats`)
+│   ├── cli.ts                  # CLI entrypoint (`serve [--demo]`, `doctor`, `inbox`, `pr`, `verify`, `stats`, `--version`)
+│   ├── cli-utils.ts            # Cross-platform browser launcher (`open` on macOS, `xdg-open` on Linux)
+│   ├── version.ts              # Package version reader
 │   ├── config.ts               # `~/.review-hub/config.json` loader & defaults
-│   ├── server.ts               # Localhost HTTP + SSE API + static web bundle server
+│   ├── server.ts               # Localhost HTTP + SSE API + auth/origin middleware + static web bundle server
+│   ├── routes/
+│   │   ├── context.ts          # Shared RouteContext, HttpError, JSON helpers, tracked job runner
+│   │   ├── health.ts           # `/api/health`, `/api/stats/precision`
+│   │   ├── inbox.ts            # `/api/inbox`, watched-repos, resolve-pr, batch-review
+│   │   ├── prs.ts              # `/api/prs/:owner/:repo/:number` + star/review/chat/crosscheck/verify-fixes/publish
+│   │   ├── sessions.ts         # `/api/sessions/:id/followup`, `/cancel`, `/api/jobs/:id/cancel`
+│   │   └── drafts.ts           # Draft comment CRUD (`/api/prs/.../drafts`, `/api/drafts/:id`)
+│   ├── demo/
+│   │   └── demo-runtime.ts     # Offline DemoForgeProvider, DemoWorktreeManager, simulated HarnessRegistry, seeded temp SQLite
 │   ├── forge/
 │   │   ├── provider.ts         # ForgeProvider abstraction (allows future forges without touching core)
 │   │   ├── github.ts           # `gh auth` + GitHub GraphQL/REST client + PENDING review handling
@@ -33,7 +49,7 @@ packages/
 │   ├── harness/
 │   │   ├── driver.ts           # Unified HarnessDriver interface & HarnessRegistry
 │   │   ├── detect.ts           # Fallback path probing, warning-safe version parsing
-│   │   ├── acp.ts              # Generic ACP JSON-RPC 2.0 over stdio (`agy acp` + custom presets)
+│   │   ├── acp.ts              # Generic ACP JSON-RPC 2.0 over stdio (`agy`, `gemini`, `opencode`, `copilot` + custom)
 │   │   ├── claude.ts           # Claude Code CLI driver (`--permission-mode plan`)
 │   │   ├── codex.ts            # OpenAI Codex CLI driver (`--sandbox read-only` + auth check)
 │   │   └── registry.ts         # Built-in, override (`harnessCommands` / `REVIEW_HUB_*_BIN`), & custom ACP registration
@@ -46,25 +62,32 @@ packages/
 │   └── store/
 │       └── db.ts               # Zero-native-build SQLite persistence (`node:sqlite`)
 └── web/src/
-    ├── App.tsx                 # Main cockpit state, SSE listener, keyboard navigation
+    ├── App.tsx                 # Slim cockpit layout shell (< 330 lines)
+    ├── hooks/
+    │   └── useReviewHub.ts     # Centralized cockpit state, SSE stream handler, keyboard shortcuts, & actions
     ├── lib/
-    │   ├── api.ts              # Authenticated HTTP + SSE client
+    │   ├── api.ts              # Authenticated HTTP + SSE client (auto-delegates to `demo-api.ts` in demo mode)
+    │   ├── demo-api.ts         # Stateful in-memory API + SSE bus for GitHub Pages interactive demo
     │   ├── diff.ts             # Intraline diff helpers & file tree builder
+    │   ├── diff-quotes.ts      # `#1/#2` numbered diff quote helpers & prompt composer
     │   ├── markdown.ts         # Safe Markdown renderer helpers (XSS-guarded URLs)
     │   ├── report.ts           # Walkthrough header normalization
     │   └── tool-trace.ts       # Collapsible 1-line tool/permission trace formatter
     └── components/
-        ├── ReviewInbox.tsx     # Triaged PR queue (Needs Work / Nits / LGTM / Unreviewed / Delta pills / Star)
+        ├── ReviewInbox.tsx     # Triaged PR queue shell
+        ├── inbox/              # `InboxControls`, `InboxPrCard`, `WatchedReposPanel`
         ├── HarnessToolbar.tsx  # Report/Files tabs, Run Review / Verify Fixes / Compare popover
         ├── ModelSelector.tsx   # Lazy-loaded native model select with L2 Custom model fallback
         ├── ReviewReportView.tsx# Verdict/risk/Delta cards, Cross-Check consensus, single tool trace, Action Plan
-        ├── SplitView.tsx       # File tree + DiffViewer + inline PrivateDraftStrips
-        ├── DiffViewer.tsx      # Unified & Split diff viewer with inline draft creation & editing
-        ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, `nit:` toggle, delete
-        ├── ChatPane.tsx        # Single persistent bottom AI bar + upward expandable conversation panel
+        ├── SplitView.tsx       # Diff viewport container
+        ├── DiffViewer.tsx      # Unified & Split diff orchestrator with `#1/#2` line quoting
+        ├── diff/               # `DiffToolbar`, `DiffHunkTable`, `DiffInlineComposer`, `DiffThreadBox`
+        ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, `Quote`, `nit:` toggle, delete
+        ├── ChatPane.tsx        # Single persistent bottom AI bar + `#1/#2` Quote Tray + upward conversation panel
         ├── PrivateStickyBar.tsx# Explicit local-to-GitHub action bar
         ├── PublishModal.tsx    # Confirm Pending or Publish/Approve + AI-suggested thread resolution
         ├── PrecisionStatsPanel.tsx # 100% local per-harness acceptance telemetry modal
+        ├── ShortcutsModal.tsx  # Keyboard shortcuts overlay
         └── SettingsMenu.tsx    # Theme (`Light`/`Dark`/`System`), health, detected harnesses, shortcuts, stats
 ```
 
@@ -110,11 +133,19 @@ flowchart LR
 
 ### Unified `HarnessDriver` & Read-Only Enforcement
 All agent integrations implement `HarnessDriver` (`startSession` + optional `sendFollowUp`):
-- **Discovery & Overrides (`detect.ts`, `registry.ts`)**: Built-in drivers (`agy`, `claude`, `codex`) probe `PATH` plus common OS install locations (such as ChatGPT Desktop's bundled `codex`, `~/.claude/local/claude`, and `~/.local/bin/*`), strip noisy warning lines from `--version` output, and accept explicit binary overrides via `harnessCommands` in `~/.review-hub/config.json` or `REVIEW_HUB_AGY_BIN` / `REVIEW_HUB_CLAUDE_BIN` / `REVIEW_HUB_CODEX_BIN`.
-- **Model Discovery & Caching (`GET /api/harnesses/:id/models`)**: `HarnessDriver.listModels()` lazily discovers available models per engine when the user opens the Engine/Model popover (`agy models` for Antigravity, best-effort `~/.codex/models_cache.json` read for Codex, standard aliases + `~/.claude/settings.json` / `ANTHROPIC_MODEL` for Claude, and empty list by default for custom ACP harnesses — zero hardcoded versioned fallbacks). `HarnessRegistry` caches non-empty results in memory (5-minute TTL, `?refresh=1` to bypass) and deduplicates concurrent fetches without caching failures.
-- **`acp` (`acp.ts`)**: JSON-RPC 2.0 over stdio (`initialize`, `session/new`, `session/load`, `session/prompt`, `session/request_permission`). Presets include Antigravity (`agy acp`), and custom ACP commands can be added via `~/.review-hub/config.json`. File-write and destructive shell permission requests are automatically rejected by default.
+- **Discovery & Overrides (`detect.ts`, `registry.ts`)**: Built-in drivers (`agy`, `claude`, `codex`, `gemini`, `opencode`, `copilot`) probe `PATH` plus common OS install locations (such as ChatGPT Desktop's bundled `codex`, `~/.claude/local/claude`, `~/.opencode/bin/opencode`, and `~/.local/bin/*`), strip noisy warning lines from `--version` output, and accept explicit binary overrides via `harnessCommands` in `~/.review-hub/config.json` or `REVIEW_HUB_<ID>_BIN` (`AGY`, `CLAUDE`, `CODEX`, `GEMINI`, `OPENCODE`, `COPILOT`).
+- **Model Discovery & Caching (`GET /api/harnesses/:id/models`)**: `HarnessDriver.listModels()` lazily discovers available models per engine when the user opens the Engine/Model popover (`agy models` for Antigravity, best-effort `~/.codex/models_cache.json` read for Codex, standard aliases + `~/.claude/settings.json` / `ANTHROPIC_MODEL` for Claude, and empty list by default for other ACP harnesses — zero hardcoded versioned fallbacks). `HarnessRegistry` caches non-empty results in memory (5-minute TTL, `?refresh=1` to bypass) and deduplicates concurrent fetches without caching failures.
+- **`acp` (`acp.ts`)**: JSON-RPC 2.0 over stdio (`initialize`, `session/new`, `session/load`, `session/prompt`, `session/request_permission`). Built-in presets include Antigravity (`agy acp`), Gemini CLI (`gemini --acp`), OpenCode (`opencode acp`), and GitHub Copilot CLI (`copilot --acp`), and custom ACP commands can be added via `~/.review-hub/config.json`. File-write and destructive shell permission requests are automatically rejected by default.
 - **`claude` (`claude.ts`)**: Invokes Claude Code CLI with `--permission-mode plan` and restricted read-only tools.
 - **`codex` (`codex.ts`)**: Invokes Codex CLI with `--sandbox read-only` (and `exec --sandbox read-only resume` for follow-ups), and checks `OPENAI_API_KEY` or `codex login status` during detection so unauthenticated installs surface clearly in `review-hub doctor` and `SettingsMenu`.
+
+### Harness Protocol Comparison & Real-World Gotchas
+
+| Driver | Transport & Flags | Session Resume | Read-Only Enforcement | Notable Gotchas Discovered in Practice |
+| :--- | :--- | :--- | :--- | :--- |
+| **`claude`** | `-p --output-format stream-json --verbose --permission-mode plan --allowedTools Read,Glob,Grep,LS` (prompt on `stdin`) | `--resume <session_id>` | Plan mode + explicit tool allowlist (no write/bash) | Streams both `stream_event` deltas and final `assistant` blocks; driver sets `sawStreamEventText` so text is never double-emitted. |
+| **`codex`** | `exec --json --sandbox read-only --skip-git-repo-check -` (prompt on `stdin`) | `exec --sandbox read-only resume --json --skip-git-repo-check <thread_id> -` | OS-level `--sandbox read-only` | `--sandbox read-only` **must** precede the `resume` subcommand or CLI rejects flags. Desktop-bundled installs live under `/Applications/ChatGPT.app/.../codex`, and auth checks must parse `codex login status` in addition to `OPENAI_API_KEY`. |
+| **`agy` / ACP** | JSON-RPC 2.0 NDJSON over stdio (`initialize`, `session/new`, `session/prompt`) | `session/resume` or `session/load` per `agentCapabilities` | `clientCapabilities` disables `fs`/`terminal`; `session/request_permission` denies non-read kinds | History replay emits old `session/update` chunks during `session/load` — guarded with `suppressHistoryReplay`. Permission checks inspect structured tool `name` before display `title` so filenames like `create_user.ts` do not trigger false-positive write denials. |
 
 ### Multi-Harness Cross-Check
 `ReviewRunner.crossCheckPullRequest` launches 2+ harnesses concurrently on the same isolated worktree:
@@ -148,10 +179,11 @@ All agent integrations implement `HarnessDriver` (`startSession` + optional `sen
 ## 5. CLI Reference
 
 ```bash
-review-hub serve [--port 4317] [--no-open]   # Start localhost daemon + cockpit UI
+review-hub serve [--port 4317] [--no-open]   # Start localhost daemon + cockpit UI (auto-opens browser on macOS & Linux)
 review-hub doctor                            # Verify gh auth, node:sqlite, harnesses, and worktree paths
 review-hub inbox [--limit <n>]               # List open GitHub PR review requests in terminal
 review-hub pr <url|owner/repo#num> [opts]    # Run single-PR review (--harness, --model)
 review-hub verify <url|owner/repo#num>       # Run Delta Verify Fixes (--base <sha>, --harness, --model)
 review-hub stats                             # Print local per-harness acceptance precision table
+review-hub --version | -v                    # Print CLI version
 ```

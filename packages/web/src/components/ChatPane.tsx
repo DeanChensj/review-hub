@@ -4,11 +4,17 @@ import {
   ChevronUp,
   Loader2,
   MessageSquare,
+  Quote,
   Send,
   Square,
   X,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  composeQuotedPrompt,
+  DiffQuote,
+  formatQuoteLocation,
+} from '../lib/diff-quotes.js';
 import { RichMarkdown } from './RichMarkdown.js';
 
 export interface LiveActivityItem {
@@ -33,6 +39,10 @@ interface ChatPaneProps {
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
   showEngineBadge?: boolean;
   streamingText: string;
+  quotes?: DiffQuote[];
+  onUpdateQuoteQuestion?: (quoteId: string, question: string) => void;
+  onRemoveQuote?: (quoteId: string) => void;
+  onClearQuotes?: () => void;
   onSendMessage: (question: string) => Promise<void>;
   onCancel?: () => Promise<void>;
 }
@@ -51,6 +61,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   inputRef,
   showEngineBadge = false,
   streamingText,
+  quotes = [],
+  onUpdateQuoteQuestion,
+  onRemoveQuote,
+  onClearQuotes,
   onSendMessage,
   onCancel,
 }) => {
@@ -129,14 +143,17 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   ]);
 
   const inputDisabled = isChatRunning || disabled || sending;
+  const canSend = question.trim().length > 0 || quotes.length > 0;
 
   const handleSubmit = async () => {
-    const trimmed = question.trim();
-    if (!trimmed || inputDisabled) return;
+    if (!canSend || inputDisabled) return;
+    const composed = composeQuotedPrompt(quotes, question);
+    if (!composed) return;
     setSending(true);
     try {
       setQuestion('');
-      await onSendMessage(trimmed);
+      onClearQuotes?.();
+      await onSendMessage(composed);
     } finally {
       setSending(false);
     }
@@ -259,6 +276,103 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         </section>
       )}
 
+      {/* Numbered #1/#2 Diff Quote Tray */}
+      {quotes.length > 0 && (
+        <div
+          aria-label="Quoted diff context"
+          className="border-b border-[var(--rh-border)] bg-[var(--rh-surface-2)]/65 px-3 py-2"
+        >
+          <div className="mx-auto max-w-[920px] space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--rh-text-secondary)]">
+                <Quote className="h-3 w-3 text-[var(--rh-accent)]" />
+                Quoted for AI ({quotes.length})
+              </span>
+              {onClearQuotes && (
+                <button
+                  type="button"
+                  onClick={onClearQuotes}
+                  className="text-[11px] text-[var(--rh-muted)] transition hover:text-[var(--rh-text)]"
+                >
+                  Clear all
+                </button>
+              )}
+            </div>
+            <div className="max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
+              {quotes.map((q, idx) => (
+                <div
+                  key={q.id}
+                  className="flex items-start gap-2 rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-xs"
+                >
+                  <span className="mt-0.5 shrink-0 rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--rh-accent)]">
+                    #{idx + 1}
+                  </span>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate font-mono text-[11px] font-medium text-[var(--rh-text)]">
+                        {formatQuoteLocation(q)}
+                      </span>
+                      {q.side === 'LEFT' && (
+                        <span className="rounded bg-rose-500/12 px-1 py-0.2 font-mono text-[9px] font-semibold uppercase text-rose-600 dark:text-rose-400">
+                          Deleted
+                        </span>
+                      )}
+                      {q.draftBody && (
+                        <span className="rounded bg-amber-500/12 px-1 py-0.2 font-mono text-[9px] font-semibold uppercase text-amber-700 dark:text-amber-400">
+                          Draft
+                        </span>
+                      )}
+                    </div>
+                    {q.snippet.trim() && (
+                      <pre className="line-clamp-2 overflow-hidden whitespace-pre-wrap rounded bg-[var(--rh-surface-2)]/70 px-1.5 py-0.5 font-mono text-[10.5px] leading-4 text-[var(--rh-text-secondary)]">
+                        {q.snippet}
+                      </pre>
+                    )}
+                    {q.draftBody && (
+                      <p className="line-clamp-1 text-[11px] text-[var(--rh-muted)]">
+                        Draft: {q.draftBody}
+                      </p>
+                    )}
+                    {onUpdateQuoteQuestion && (
+                      <input
+                        type="text"
+                        value={q.question}
+                        disabled={inputDisabled}
+                        onChange={(e) => onUpdateQuoteQuestion(q.id, e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.currentTarget.blur();
+                            onCollapse();
+                            return;
+                          }
+                          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            void handleSubmit();
+                          }
+                        }}
+                        placeholder={`Ask about #${idx + 1}…`}
+                        className="w-full rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] px-2 py-0.5 text-[11px] text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)] focus:outline-none disabled:opacity-50"
+                      />
+                    )}
+                  </div>
+                  {onRemoveQuote && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveQuote(q.id)}
+                      title={`Remove quote #${idx + 1}`}
+                      aria-label={`Remove quote #${idx + 1}`}
+                      className="mt-0.5 shrink-0 rounded p-0.5 text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Always-Visible Single-Row Bottom Input Bar */}
       <div className="px-3 py-2">
         <div className="mx-auto flex max-w-[920px] items-end gap-2">
@@ -327,7 +441,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           ) : (
             <button
               type="button"
-              disabled={inputDisabled || !question.trim()}
+              disabled={inputDisabled || !canSend}
               onClick={() => void handleSubmit()}
               className="inline-flex h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-[var(--rh-btn-primary-bg)] px-3 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px] disabled:bg-[var(--rh-surface-2)] disabled:text-[var(--rh-muted)]"
             >

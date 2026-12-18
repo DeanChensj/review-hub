@@ -7,8 +7,11 @@ import { ReviewRunner } from './core/review-runner.js';
 import { WorktreeManager } from './core/worktree.js';
 import { GitHubForgeProvider } from './forge/github.js';
 import { createDefaultHarnessRegistry } from './harness/registry.js';
+import { getBrowserOpenCommand } from './cli-utils.js';
+import { createDemoRuntime } from './demo/demo-runtime.js';
 import { ReviewHubServer } from './server.js';
 import { ReviewHubStore } from './store/db.js';
+import { getPackageVersion } from './version.js';
 
 function printUsage(): void {
   console.log(
@@ -16,12 +19,13 @@ function printUsage(): void {
       'Review Hub CLI (local-first AI PR review cockpit)',
       '',
       'Usage:',
-      '  review-hub [serve] [--port <n>] [--no-open]',
+      '  review-hub [serve] [--port <n>] [--no-open] [--demo]',
       '  review-hub doctor',
       '  review-hub inbox [--limit <n>] [--scope <all|requested|my_repos|authored>]',
       '  review-hub pr <url|owner/repo#num> [--harness <id>] [--model <id>]',
       '  review-hub verify <url|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>]',
       '  review-hub stats',
+      '  review-hub --version | -v',
     ].join('\n'),
   );
 }
@@ -344,35 +348,61 @@ async function runServe(args: string[]): Promise<number> {
     return 1;
   }
   const noOpen = args.includes('--no-open');
+  const demoMode = args.includes('--demo');
 
-  const config = await loadConfig();
-  const forge = new GitHubForgeProvider();
-  const store = new ReviewHubStore();
-  const worktrees = new WorktreeManager({
-    getAuthToken: () => forge.getToken().catch(() => null),
-  });
-  const harnesses = createDefaultHarnessRegistry(config);
-  const server = new ReviewHubServer({
-    forge,
-    store,
-    worktrees,
-    harnesses,
-    config,
-    port,
-  });
+  let server: ReviewHubServer;
+  let cleanupResources: () => Promise<void>;
+
+  if (demoMode) {
+    const demo = await createDemoRuntime();
+    server = new ReviewHubServer({
+      forge: demo.forge,
+      store: demo.store,
+      worktrees: demo.worktrees,
+      harnesses: demo.harnesses,
+      config: demo.config,
+      port,
+      demoMode: true,
+    });
+    cleanupResources = demo.cleanup;
+  } else {
+    const config = await loadConfig();
+    const forge = new GitHubForgeProvider();
+    const store = new ReviewHubStore();
+    const worktrees = new WorktreeManager({
+      getAuthToken: () => forge.getToken().catch(() => null),
+    });
+    const harnesses = createDefaultHarnessRegistry(config);
+    server = new ReviewHubServer({
+      forge,
+      store,
+      worktrees,
+      harnesses,
+      config,
+      port,
+    });
+    cleanupResources = async () => {
+      store.close();
+    };
+  }
 
   const info = await server.start();
   console.log(`Review Hub Cockpit running at ${info.url}`);
-  console.log('Localhost-only (127.0.0.1) with per-session Bearer auth.');
+  if (demoMode) {
+    console.log('Demo Mode (zero GitHub writes, simulated AI streams, temp SQLite).');
+  } else {
+    console.log('Localhost-only (127.0.0.1) with per-session Bearer auth.');
+  }
 
-  if (!noOpen && process.platform === 'darwin') {
-    execFile('open', [info.url], () => undefined);
+  const openCmd = getBrowserOpenCommand(process.platform);
+  if (!noOpen && openCmd) {
+    execFile(openCmd, [info.url], () => undefined);
   }
 
   await new Promise<void>((resolve) => {
     const shutdown = async (): Promise<void> => {
       await server.close();
-      store.close();
+      await cleanupResources();
       resolve();
     };
     process.once('SIGINT', () => void shutdown());
@@ -389,6 +419,12 @@ async function main(): Promise<void> {
 
   if (cmd === '--help' || cmd === '-h') {
     printUsage();
+    process.exitCode = 0;
+    return;
+  }
+
+  if (cmd === '--version' || cmd === '-v') {
+    console.log(`review-hub v${getPackageVersion()}`);
     process.exitCode = 0;
     return;
   }

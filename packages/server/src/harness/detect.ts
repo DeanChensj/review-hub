@@ -31,7 +31,7 @@ export function extractVersionLine(stdout: string, stderr: string): string {
 }
 
 export function defaultFallbackCommands(
-  kind: 'agy' | 'claude' | 'codex',
+  kind: 'agy' | 'claude' | 'codex' | 'gemini' | 'opencode' | 'copilot',
   platform: NodeJS.Platform = process.platform,
   homeDir: string = os.homedir(),
 ): string[] {
@@ -55,6 +55,34 @@ export function defaultFallbackCommands(
       ...(platform === 'darwin'
         ? ['/opt/homebrew/bin/claude', '/usr/local/bin/claude']
         : []),
+    ];
+  }
+
+  if (kind === 'gemini') {
+    return [
+      path.join(homeDir, '.local', 'bin', 'gemini'),
+      ...(platform === 'darwin'
+        ? ['/opt/homebrew/bin/gemini', '/usr/local/bin/gemini']
+        : ['/usr/local/bin/gemini']),
+    ];
+  }
+
+  if (kind === 'opencode') {
+    return [
+      path.join(homeDir, '.opencode', 'bin', 'opencode'),
+      path.join(homeDir, '.local', 'bin', 'opencode'),
+      ...(platform === 'darwin'
+        ? ['/opt/homebrew/bin/opencode', '/usr/local/bin/opencode']
+        : ['/usr/local/bin/opencode']),
+    ];
+  }
+
+  if (kind === 'copilot') {
+    return [
+      path.join(homeDir, '.local', 'bin', 'copilot'),
+      ...(platform === 'darwin'
+        ? ['/opt/homebrew/bin/copilot', '/usr/local/bin/copilot']
+        : ['/usr/local/bin/copilot']),
     ];
   }
 

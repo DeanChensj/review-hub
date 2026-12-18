@@ -17,6 +17,18 @@ import type {
   StreamEvent,
 } from '@review-hub/shared';
 
+import * as demoApi from './demo-api.js';
+
+export function isStaticDemoMode(): boolean {
+  if (import.meta.env.VITE_DEMO_MODE === 'true') {
+    return true;
+  }
+  if (typeof window !== 'undefined') {
+    return new URLSearchParams(window.location.search).get('demo') === '1';
+  }
+  return false;
+}
+
 export interface DeltaInfo {
   available: boolean;
   lastReviewedSha: string | null;
@@ -32,6 +44,7 @@ export interface InboxPullRequest extends PullRequestSummary {
 export interface HealthResponse {
   ok: boolean;
   version?: string;
+  demoMode?: boolean;
   auth: { authenticated: boolean; username?: string; host: string; reason?: string };
   harnesses: HarnessInfo[];
   config: ReviewHubConfig;
@@ -105,6 +118,7 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export function fetchHealth(): Promise<HealthResponse> {
+  if (isStaticDemoMode()) return demoApi.demoFetchHealth();
   return apiRequest<HealthResponse>('/api/health');
 }
 
@@ -112,6 +126,7 @@ export function fetchHarnessModels(
   harnessId: string,
   opts: { refresh?: boolean } = {},
 ): Promise<{ harnessId: string; models: HarnessModelOption[] }> {
+  if (isStaticDemoMode()) return demoApi.demoFetchHarnessModels(harnessId);
   const qs = opts.refresh ? '?refresh=1' : '';
   return apiRequest(
     `/api/harnesses/${encodeURIComponent(harnessId)}/models${qs}`,
@@ -126,6 +141,7 @@ export function fetchInbox(
   scope?: InboxScope;
   watchedRepos?: string[];
 }> {
+  if (isStaticDemoMode()) return demoApi.demoFetchInbox(limit, scope);
   return apiRequest(
     `/api/inbox?limit=${limit}&scope=${encodeURIComponent(scope)}`,
   );
@@ -135,6 +151,7 @@ export function addWatchedRepo(ref: string): Promise<{
   added: string;
   watchedRepos: string[];
 }> {
+  if (isStaticDemoMode()) return demoApi.demoAddWatchedRepo(ref);
   return apiRequest('/api/inbox/watched-repos', {
     method: 'POST',
     body: JSON.stringify({ ref }),
@@ -145,6 +162,7 @@ export function removeWatchedRepo(
   owner: string,
   repo: string,
 ): Promise<{ removed: string; watchedRepos: string[] }> {
+  if (isStaticDemoMode()) return demoApi.demoRemoveWatchedRepo(owner, repo);
   return apiRequest(
     `/api/inbox/watched-repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
     { method: 'DELETE' },
@@ -157,6 +175,7 @@ export function resolvePrRef(ref: string): Promise<{
   number: number;
   pr: PullRequestDetail;
 }> {
+  if (isStaticDemoMode()) return demoApi.demoResolvePrRef(ref);
   return apiRequest('/api/inbox/resolve-pr', {
     method: 'POST',
     body: JSON.stringify({ ref }),
@@ -168,6 +187,7 @@ export function triggerBatchReview(input: {
   harnessId?: string;
   model?: string;
 }): Promise<{ started: boolean; batchId: string; count: number }> {
+  if (isStaticDemoMode()) return demoApi.demoTriggerBatchReview(input);
   return apiRequest('/api/inbox/batch-review', {
     method: 'POST',
     body: JSON.stringify(input),
@@ -179,6 +199,7 @@ export function fetchPullRequestBundle(
   repo: string,
   number: number,
 ): Promise<PullRequestBundleResponse> {
+  if (isStaticDemoMode()) return demoApi.demoFetchPullRequestBundle(owner, repo, number);
   return apiRequest(
     `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}`,
   );
@@ -190,6 +211,7 @@ export function setPrStarred(
   number: number,
   starred: boolean,
 ): Promise<{ localState: PrLocalState }> {
+  if (isStaticDemoMode()) return demoApi.demoSetPrStarred(owner, repo, number, starred);
   return apiRequest(
     `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/star`,
     {
@@ -205,6 +227,7 @@ export function triggerPrReview(
   number: number,
   input: { harnessId?: string; model?: string },
 ): Promise<{ started: boolean; jobId: string; prId: string }> {
+  if (isStaticDemoMode()) return demoApi.demoTriggerPrReview(owner, repo, number, input);
   return apiRequest(
     `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/review`,
     {
@@ -217,6 +240,7 @@ export function triggerPrReview(
 export function fetchPrecisionStats(): Promise<{
   stats: HarnessPrecisionStats[];
 }> {
+  if (isStaticDemoMode()) return demoApi.demoFetchPrecisionStats();
   return apiRequest('/api/stats/precision');
 }
 
@@ -232,6 +256,7 @@ export function triggerVerifyFixes(
   fromSha: string;
   headSha: string;
 }> {
+  if (isStaticDemoMode()) return demoApi.demoTriggerVerifyFixes(owner, repo, number, input);
   return apiRequest(
     `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/verify-fixes`,
     {
@@ -251,6 +276,7 @@ export function triggerCrossCheck(
     models?: Record<string, string>;
   },
 ): Promise<{ started: boolean; jobId: string; prId: string; harnessIds: string[] }> {
+  if (isStaticDemoMode()) return demoApi.demoTriggerCrossCheck(owner, repo, number, input);
   return apiRequest(
     `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/crosscheck`,
     {
@@ -264,6 +290,7 @@ export function sendSessionFollowUp(
   sessionId: string,
   input: { question: string; model?: string },
 ): Promise<{ started: boolean; jobId: string; sessionId: string }> {
+  if (isStaticDemoMode()) return demoApi.demoSendSessionFollowUp(sessionId, input);
   return apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/followup`, {
     method: 'POST',
     body: JSON.stringify(input),
@@ -276,6 +303,7 @@ export function sendPrChat(
   number: number,
   input: { question: string; harnessId?: string; model?: string },
 ): Promise<{ started: boolean; jobId: string; prId: string }> {
+  if (isStaticDemoMode()) return demoApi.demoSendPrChat(owner, repo, number, input);
   return apiRequest(
     `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/chat`,
     {
@@ -288,6 +316,7 @@ export function sendPrChat(
 export function cancelSession(
   sessionId: string,
 ): Promise<{ cancelled: boolean }> {
+  if (isStaticDemoMode()) return demoApi.demoCancel();
   return apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/cancel`, {
     method: 'POST',
     body: JSON.stringify({}),
@@ -295,6 +324,7 @@ export function cancelSession(
 }
 
 export function cancelJob(jobId: string): Promise<{ cancelled: boolean }> {
+  if (isStaticDemoMode()) return demoApi.demoCancel();
   return apiRequest(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
     method: 'POST',
     body: JSON.stringify({}),
@@ -313,6 +343,7 @@ export function createHumanDraft(
     body: string;
   },
 ): Promise<{ draft: DraftComment }> {
+  if (isStaticDemoMode()) return demoApi.demoCreateHumanDraft(owner, repo, number, input);
   return apiRequest(
     `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/drafts`,
     {
@@ -328,6 +359,7 @@ export function updateDraft(
     Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity' | 'line' | 'side'>
   >,
 ): Promise<{ draft: DraftComment }> {
+  if (isStaticDemoMode()) return demoApi.demoUpdateDraft(draftId, patch);
   return apiRequest(`/api/drafts/${encodeURIComponent(draftId)}`, {
     method: 'PATCH',
     body: JSON.stringify(patch),
@@ -335,6 +367,7 @@ export function updateDraft(
 }
 
 export function deleteDraft(draftId: string): Promise<{ deleted: boolean }> {
+  if (isStaticDemoMode()) return demoApi.demoDeleteDraft(draftId);
   return apiRequest(`/api/drafts/${encodeURIComponent(draftId)}`, {
     method: 'DELETE',
   });
@@ -346,6 +379,7 @@ export function savePendingReview(
   number: number,
   input: { body?: string; draftIds?: string[] },
 ): Promise<{ result: PublishReviewResult }> {
+  if (isStaticDemoMode()) return demoApi.demoSavePendingReview(owner, repo, number, input);
   return apiRequest(
     `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/pending-review`,
     {
@@ -366,6 +400,7 @@ export function publishReview(
     resolveThreadIds?: string[];
   },
 ): Promise<{ result: PublishReviewResult; drafts: DraftComment[] }> {
+  if (isStaticDemoMode()) return demoApi.demoPublishReview(owner, repo, number, input);
   return apiRequest(
     `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/publish-review`,
     {
@@ -383,6 +418,7 @@ export function subscribeEvents(
   onEvent: (event: ServerStreamEvent) => void,
   onStatus?: (connected: boolean) => void,
 ): () => void {
+  if (isStaticDemoMode()) return demoApi.demoSubscribeEvents(onEvent, onStatus);
   let stopped = false;
   let activeController: AbortController | null = null;
   let retryDelayMs = 1000;

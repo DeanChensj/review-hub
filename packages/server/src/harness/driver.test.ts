@@ -63,6 +63,9 @@ describe('HarnessRegistry', () => {
       'agy',
       'claude',
       'codex',
+      'gemini',
+      'opencode',
+      'copilot',
       'my-acp',
     ]);
   });
@@ -77,11 +80,15 @@ describe('HarnessRegistry', () => {
           agy: '/cfg/agy',
           claude: '/cfg/claude',
           codex: '/cfg/codex',
+          gemini: '/cfg/gemini',
+          opencode: '/cfg/opencode',
+          copilot: '/cfg/copilot',
         },
         rubricGlobs: ['AGENTS.md'],
       },
       {
         REVIEW_HUB_CODEX_BIN: '/env/codex',
+        REVIEW_HUB_OPENCODE_BIN: '/env/opencode',
       },
     );
 
@@ -94,6 +101,15 @@ describe('HarnessRegistry', () => {
     expect(
       (registry.get('codex') as unknown as { command: string }).command,
     ).toBe('/env/codex');
+    expect(
+      (registry.get('gemini') as unknown as { command: string }).command,
+    ).toBe('/cfg/gemini');
+    expect(
+      (registry.get('opencode') as unknown as { command: string }).command,
+    ).toBe('/env/opencode');
+    expect(
+      (registry.get('copilot') as unknown as { command: string }).command,
+    ).toBe('/cfg/copilot');
   });
 
   it('caches and deduplicates listModels calls, supports refresh, and does not cache failures', async () => {

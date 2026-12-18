@@ -1,6 +1,6 @@
 import type { HarnessModelOption } from '@review-hub/shared';
 import { List, RefreshCw } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 interface ModelSelectorProps {
   harnessId: string;
@@ -27,16 +27,24 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
 }) => {
   const [customMode, setCustomMode] = useState(false);
   const [draft, setDraft] = useState(value);
+  const beforeCustomRef = useRef(value);
 
   useEffect(() => {
     setCustomMode(false);
     setDraft(value);
-  }, [harnessId, value]);
+  }, [harnessId]);
+
+  useEffect(() => {
+    if (!customMode) {
+      setDraft(value);
+    }
+  }, [value, customMode]);
 
   const inModels = value !== '' && models.some((m) => m.id === value);
 
-  const commitCustom = () => {
-    onChange(draft.trim());
+  const cancelCustom = () => {
+    onChange(beforeCustomRef.current);
+    setDraft(beforeCustomRef.current);
     setCustomMode(false);
   };
 
@@ -69,17 +77,23 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
             value={draft}
             autoFocus
             disabled={disabled}
-            onChange={(e) => setDraft(e.target.value)}
-            onBlur={commitCustom}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setDraft(raw);
+              const trimmed = raw.trim();
+              if (trimmed !== CUSTOM_SENTINEL) {
+                onChange(trimmed);
+              }
+            }}
+            onBlur={() => setCustomMode(false)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
-                commitCustom();
+                setCustomMode(false);
               } else if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
-                setDraft(value);
-                setCustomMode(false);
+                cancelCustom();
               }
             }}
             placeholder="Enter model ID"
@@ -88,12 +102,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              setDraft(value);
-              setCustomMode(false);
-            }}
-            title="Back to model list"
-            aria-label="Back to model list"
+            onClick={cancelCustom}
+            title="Cancel and return to model list"
+            aria-label="Cancel and return to model list"
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-muted)] transition hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]"
           >
             <List className="h-3.5 w-3.5" />
@@ -108,6 +119,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           onChange={(e) => {
             const next = e.target.value;
             if (next === CUSTOM_SENTINEL) {
+              beforeCustomRef.current = value;
               setDraft(value);
               setCustomMode(true);
               return;

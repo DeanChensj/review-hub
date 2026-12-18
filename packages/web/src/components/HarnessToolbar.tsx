@@ -95,11 +95,14 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
     () => harnesses.filter((h) => h.available),
     [harnesses],
   );
+  const selectedHarnessAvailable = harnesses.some(
+    (h) => h.id === selectedHarnessId && h.available,
+  );
 
   useEffect(() => {
     if (!menuOpen) return;
     const defaults = new Set<string>();
-    if (harnesses.some((h) => h.id === selectedHarnessId && h.available)) {
+    if (selectedHarnessAvailable) {
       defaults.add(selectedHarnessId);
     }
     for (const h of availableHarnesses) {
@@ -107,12 +110,12 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
       defaults.add(h.id);
     }
     setPickedHarnesses(Array.from(defaults));
-  }, [menuOpen, selectedHarnessId, harnesses, availableHarnesses]);
+  }, [menuOpen, selectedHarnessId, selectedHarnessAvailable, availableHarnesses]);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen || !selectedHarnessAvailable) return;
     onEnsureModels(selectedHarnessId);
-  }, [menuOpen, selectedHarnessId, onEnsureModels]);
+  }, [menuOpen, selectedHarnessId, selectedHarnessAvailable, onEnsureModels]);
 
   useEffect(() => {
     if (!menuOpen) return;

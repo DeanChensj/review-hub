@@ -1,0 +1,334 @@
+import crypto from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { makePrId, PublishReviewRequestSchema } from '@review-hub/shared';
+import { z } from 'zod';
+import { computeDeltaStatus } from '../core/delta.js';
+import type { DraftThreadInput } from '../forge/provider.js';
+import type { ReviewHubStore } from '../store/db.js';
+import {
+  HttpError,
+  parsePrRouteParams,
+  readJsonBody,
+  RouteContext,
+  runTrackedJob,
+  selectEnabledDrafts,
+  sendJson,
+} from './context.js';
+
+const StarPrSchema = z.object({
+  starred: z.boolean(),
+});
+
+const TriggerReviewSchema = z.object({
+  harnessId: z.string().optional(),
+  model: z.string().optional(),
+});
+
+const VerifyFixesSchema = z.object({
+  baseSha: z
+    .string()
+    .regex(/^[0-9a-fA-F]{7,64}$/, 'baseSha must be a 7-64 char hex commit SHA')
+    .optional(),
+  harnessId: z.string().optional(),
+  model: z.string().optional(),
+});
+
+const CrossCheckSchema = z.object({
+  harnessIds: z.array(z.string().min(1)).min(2).max(4),
+  model: z.string().optional(),
+  models: z.record(z.string(), z.string().trim().min(1)).optional(),
+});
+
+const ChatPrSchema = z.object({
+  question: z.string().trim().min(1).max(20_000),
+  harnessId: z.string().trim().min(1).optional(),
+  model: z.string().trim().min(1).optional(),
+});
+
+const PendingReviewBodySchema = z.object({
+  body: z.string().default(''),
+  draftIds: z.array(z.string()).optional(),
+});
+
+export async function handlePrRoutes(
+  ctx: RouteContext,
+  method: string,
+  pathname: string,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<boolean> {
+  const prBaseMatch = /^\/api\/prs\/([^/]+)\/([^/]+)\/(\d+)$/.exec(pathname);
+  if (method === 'GET' && prBaseMatch?.[1] && prBaseMatch[2] && prBaseMatch[3]) {
+    const { owner, repo, number } = parsePrRouteParams(
+      prBaseMatch[1],
+      prBaseMatch[2],
+      prBaseMatch[3],
+    );
+
+    const pr = await ctx.forge.getPullRequest(owner, repo, number);
+    const [diff, threads] = await Promise.all([
+      ctx.forge.getPullRequestDiff(owner, repo, number, pr.baseSha, pr.headSha),
+      ctx.forge.listReviewThreads(owner, repo, number),
+    ]);
+
+    const localState = ctx.store.getPrState(pr.id);
+    const sessions = ctx.store.listSessionsByPr(pr.id);
+    const messagesBySession: Record<
+      string,
+      ReturnType<ReviewHubStore['listSessionMessages']>
+    > = {};
+    for (const sess of sessions.slice(0, 5)) {
+      messagesBySession[sess.id] = ctx.store.listSessionMessages(sess.id);
+    }
+    const drafts = ctx.store.listDraftsByPr(pr.id);
+    const deltaInfo = computeDeltaStatus(localState, pr.headSha);
+    const currentHeadSha = pr.headSha.toLowerCase();
+    const resolveSourceSession = sessions.find(
+      (s) =>
+        s.headSha.toLowerCase() === currentHeadSha &&
+        (s.actionPlan?.resolve_thread_ids?.length ?? 0) > 0,
+    );
+    const suggestedResolveThreadIds =
+      resolveSourceSession?.actionPlan?.resolve_thread_ids ?? [];
+
+    sendJson(res, 200, {
+      pr,
+      diff,
+      threads,
+      localState,
+      sessions,
+      messagesBySession,
+      drafts,
+      deltaInfo,
+      suggestedResolveThreadIds,
+    });
+    return true;
+  }
+
+  const prActionMatch =
+    /^\/api\/prs\/([^/]+)\/([^/]+)\/(\d+)\/(star|review|chat|crosscheck|verify-fixes|pending-review|publish-review)$/.exec(
+      pathname,
+    );
+  if (
+    method !== 'POST' ||
+    !prActionMatch?.[1] ||
+    !prActionMatch[2] ||
+    !prActionMatch[3] ||
+    !prActionMatch[4]
+  ) {
+    return false;
+  }
+
+  const { owner, repo, number } = parsePrRouteParams(
+    prActionMatch[1],
+    prActionMatch[2],
+    prActionMatch[3],
+  );
+  const action = prActionMatch[4];
+  const prId = makePrId(owner, repo, number);
+
+  if (action === 'star') {
+    const body = StarPrSchema.parse(await readJsonBody(req));
+    const localState = ctx.store.setStarred(prId, body.starred);
+    sendJson(res, 200, { localState });
+    return true;
+  }
+
+  if (action === 'review') {
+    const body = TriggerReviewSchema.parse(await readJsonBody(req));
+    const jobId = crypto.randomUUID();
+    const controller = new AbortController();
+    ctx.activeJobs.set(jobId, { controller, prId });
+
+    void runTrackedJob(ctx, jobId, prId, async (onEvent) => {
+      await ctx.runner.reviewPullRequest({
+        owner,
+        repo,
+        number,
+        harnessId: body.harnessId,
+        model: body.model,
+        signal: controller.signal,
+        onEvent,
+      });
+    });
+
+    sendJson(res, 202, { started: true, jobId, prId });
+    return true;
+  }
+
+  if (action === 'chat') {
+    const body = ChatPrSchema.parse(await readJsonBody(req));
+    const jobId = crypto.randomUUID();
+    const controller = new AbortController();
+    ctx.activeJobs.set(jobId, { controller, prId });
+
+    void runTrackedJob(ctx, jobId, prId, async (onEvent) => {
+      await ctx.runner.chatPullRequest({
+        owner,
+        repo,
+        number,
+        question: body.question,
+        harnessId: body.harnessId,
+        model: body.model,
+        signal: controller.signal,
+        onEvent,
+      });
+    });
+
+    sendJson(res, 202, { started: true, jobId, prId });
+    return true;
+  }
+
+  if (action === 'crosscheck') {
+    const body = CrossCheckSchema.parse(await readJsonBody(req));
+    const jobId = crypto.randomUUID();
+    const controller = new AbortController();
+    ctx.activeJobs.set(jobId, { controller, prId });
+
+    void runTrackedJob(ctx, jobId, prId, async (onEvent) => {
+      await ctx.runner.crossCheckPullRequest({
+        owner,
+        repo,
+        number,
+        harnessIds: body.harnessIds,
+        model: body.model,
+        models: body.models,
+        signal: controller.signal,
+        onEvent,
+      });
+    });
+
+    sendJson(res, 202, {
+      started: true,
+      jobId,
+      prId,
+      harnessIds: body.harnessIds,
+    });
+    return true;
+  }
+
+  if (action === 'verify-fixes') {
+    const body = VerifyFixesSchema.parse(await readJsonBody(req));
+    const localState = ctx.store.getPrState(prId);
+    const fromSha = body.baseSha ?? localState?.lastReviewedSha ?? null;
+    if (!fromSha) {
+      throw new HttpError(
+        400,
+        `No last_reviewed_sha recorded for ${prId}. Run an initial review first or provide baseSha.`,
+      );
+    }
+    const pr = await ctx.forge.getPullRequest(owner, repo, number);
+    if (fromSha.toLowerCase() === pr.headSha.toLowerCase()) {
+      throw new HttpError(
+        400,
+        `PR ${prId} has no new commits since ${fromSha.slice(0, 7)}.`,
+      );
+    }
+
+    const jobId = crypto.randomUUID();
+    const controller = new AbortController();
+    ctx.activeJobs.set(jobId, { controller, prId });
+
+    void runTrackedJob(ctx, jobId, prId, async (onEvent) => {
+      await ctx.deltaVerifier.verifyFixes({
+        owner,
+        repo,
+        number,
+        baseSha: fromSha,
+        harnessId: body.harnessId,
+        model: body.model,
+        signal: controller.signal,
+        onEvent,
+      });
+    });
+
+    sendJson(res, 202, {
+      started: true,
+      jobId,
+      prId,
+      fromSha,
+      headSha: pr.headSha,
+    });
+    return true;
+  }
+
+  if (action === 'pending-review') {
+    const body = PendingReviewBodySchema.parse(await readJsonBody(req));
+    const pr = await ctx.forge.getPullRequest(owner, repo, number);
+    const diff = await ctx.forge.getPullRequestDiff(
+      owner,
+      repo,
+      number,
+      pr.baseSha,
+      pr.headSha,
+    );
+    const selected = selectEnabledDrafts(ctx.store, prId, body.draftIds);
+    const threads: DraftThreadInput[] = selected.map((d) => ({
+      path: d.file,
+      line: d.line,
+      side: d.side,
+      body: d.body,
+    }));
+
+    const result = await ctx.forge.savePendingReview({
+      owner,
+      repo,
+      number,
+      commitOid: pr.headSha,
+      body: body.body,
+      threads,
+      diffFiles: diff.files,
+    });
+
+    sendJson(res, 200, { result });
+    return true;
+  }
+
+  // publish-review
+  const body = PublishReviewRequestSchema.parse(await readJsonBody(req));
+  if (body.action === 'PENDING') {
+    throw new HttpError(400, 'Use /pending-review endpoint for PENDING action');
+  }
+  const pr = await ctx.forge.getPullRequest(owner, repo, number);
+  const diff = await ctx.forge.getPullRequestDiff(
+    owner,
+    repo,
+    number,
+    pr.baseSha,
+    pr.headSha,
+  );
+  const selected = selectEnabledDrafts(ctx.store, prId, body.draftIds);
+  const threads: DraftThreadInput[] = selected.map((d) => ({
+    path: d.file,
+    line: d.line,
+    side: d.side,
+    body: d.body,
+  }));
+
+  const result = await ctx.forge.publishReview({
+    owner,
+    repo,
+    number,
+    action: body.action,
+    commitOid: pr.headSha,
+    body: body.body,
+    threads,
+    resolveThreadIds: body.resolveThreadIds,
+    diffFiles: diff.files,
+  });
+
+  ctx.store.markDraftsPublishedAndRecordPrecision(
+    prId,
+    selected.map((d) => d.id),
+  );
+  ctx.store.upsertPrState(prId, {
+    lastReviewedSha: pr.headSha,
+    lastReviewedAt: new Date().toISOString(),
+  });
+
+  sendJson(res, 200, {
+    result,
+    drafts: ctx.store.listDraftsByPr(prId),
+  });
+  return true;
+}
