@@ -219,6 +219,10 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   const [topN, setTopN] = useState(3);
 
   useEffect(() => {
+    setRepoFilter(null);
+  }, [scope]);
+
+  useEffect(() => {
     writeStored('rh-inbox-group-by', groupBy);
   }, [groupBy]);
 
@@ -266,10 +270,6 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
     () => new Map(repoOptions.map((o) => [o.slug.toLowerCase(), o.label])),
     [repoOptions],
   );
-  const draftCount = useMemo(
-    () => prs.reduce((acc, pr) => acc + (pr.isDraft ? 1 : 0), 0),
-    [prs],
-  );
 
   const effectiveRepoFilter = useMemo(() => {
     if (!repoFilter) return null;
@@ -277,6 +277,16 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
     const matched = repoOptions.find((o) => o.slug.toLowerCase() === lower);
     return matched ? matched.slug : null;
   }, [repoFilter, repoOptions]);
+
+  const draftCount = useMemo(() => {
+    const repoLower = effectiveRepoFilter?.toLowerCase() ?? null;
+    return prs.reduce((acc, pr) => {
+      if (repoLower && `${pr.owner}/${pr.repo}`.toLowerCase() !== repoLower) {
+        return acc;
+      }
+      return acc + (pr.isDraft ? 1 : 0);
+    }, 0);
+  }, [prs, effectiveRepoFilter]);
 
   const basePrsForStatusCounts = useMemo(
     () =>
@@ -958,7 +968,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                     <span className="truncate font-mono text-[11px] font-semibold text-[var(--rh-text)]">
                       {group.label}
                     </span>
-                    <span className="shrink-0 rounded bg-[var(--rh-bg)] px-1.5 py-0.2 font-mono text-[10px] text-[var(--rh-muted)]">
+                    <span className="shrink-0 rounded bg-[var(--rh-bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
                       {group.prs.length}
                     </span>
                   </button>
@@ -982,7 +992,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                         effectiveRepoFilter?.toLowerCase() ===
                         group.repoSlug.toLowerCase()
                           ? 'text-[var(--rh-accent)]'
-                          : 'text-[var(--rh-muted)] opacity-0 hover:bg-[var(--rh-bg)] hover:text-[var(--rh-text)] group-hover:opacity-100'
+                          : 'text-[var(--rh-muted)] opacity-0 hover:bg-[var(--rh-bg)] hover:text-[var(--rh-text)] focus-visible:opacity-100 group-hover:opacity-100'
                       }`}
                     >
                       <Filter className="h-3 w-3" />
