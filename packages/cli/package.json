@@ -1,5 +1,5 @@
 {
-  "name": "@deanchensj/review-hub",
+  "name": "@review-hub/cli",
   "version": "0.1.0",
   "private": false,
   "publishConfig": {
