@@ -53,13 +53,8 @@ export function createDefaultHarnessRegistry(
         label: custom.label,
         command: custom.command,
         args: custom.args,
-        staticModels: custom.models?.map((id) => ({ id, label: id })),
       }),
     );
-  }
-
-  for (const [harnessId, models] of Object.entries(config?.harnessModels ?? {})) {
-    registry.setConfiguredModels(harnessId, models);
   }
 
   return registry;

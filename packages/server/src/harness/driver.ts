@@ -55,7 +55,6 @@ const MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export function mergeModelOptions(
   discovered: HarnessModelOption[],
-  configuredIds?: string[],
 ): HarnessModelOption[] {
   const seen = new Set<string>();
   const merged: HarnessModelOption[] = [];
@@ -72,19 +71,11 @@ export function mergeModelOptions(
     });
   }
 
-  for (const rawId of configuredIds ?? []) {
-    const id = rawId.trim();
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
-    merged.push({ id, label: id });
-  }
-
   return merged;
 }
 
 export class HarnessRegistry {
   private readonly drivers = new Map<string, HarnessDriver>();
-  private readonly configuredModels = new Map<string, string[]>();
   private readonly modelCache = new Map<
     string,
     { models: HarnessModelOption[]; fetchedAt: number }
@@ -93,15 +84,6 @@ export class HarnessRegistry {
 
   register(driver: HarnessDriver): void {
     this.drivers.set(driver.id, driver);
-  }
-
-  setConfiguredModels(harnessId: string, modelIds: string[]): void {
-    const cleaned = modelIds.map((m) => m.trim()).filter(Boolean);
-    if (cleaned.length === 0) {
-      this.configuredModels.delete(harnessId);
-    } else {
-      this.configuredModels.set(harnessId, cleaned);
-    }
   }
 
   get(id: string): HarnessDriver | undefined {
@@ -121,7 +103,6 @@ export class HarnessRegistry {
       return [];
     }
 
-    const configuredIds = this.configuredModels.get(harnessId);
     const now = Date.now();
 
     if (opts.refresh) {
@@ -129,17 +110,16 @@ export class HarnessRegistry {
     } else {
       const cached = this.modelCache.get(harnessId);
       if (cached && now - cached.fetchedAt < MODEL_CACHE_TTL_MS) {
-        return mergeModelOptions(cached.models, configuredIds);
+        return cached.models;
       }
       const pending = this.inFlightModels.get(harnessId);
       if (pending) {
-        const res = await pending;
-        return mergeModelOptions(res, configuredIds);
+        return pending;
       }
     }
 
     if (!driver.listModels) {
-      return mergeModelOptions([], configuredIds);
+      return [];
     }
 
     const listModelsFn = driver.listModels.bind(driver);
@@ -165,8 +145,7 @@ export class HarnessRegistry {
         this.inFlightModels.delete(harnessId);
       }
     });
-    const discovered = await fetchPromise;
-    return mergeModelOptions(discovered, configuredIds);
+    return fetchPromise;
   }
 
   async detectAll(): Promise<HarnessInfo[]> {

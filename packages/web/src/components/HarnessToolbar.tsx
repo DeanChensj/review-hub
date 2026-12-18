@@ -33,6 +33,7 @@ interface HarnessToolbarProps {
   models: HarnessModelOption[];
   modelsLoading: boolean;
   modelsError?: string | null;
+  onEnsureModels: (harnessId: string) => void;
   onRefreshModels: () => void;
   isRunning: boolean;
   isChatRunning?: boolean;
@@ -73,6 +74,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   models,
   modelsLoading,
   modelsError = null,
+  onEnsureModels,
   onRefreshModels,
   isRunning,
   isChatRunning = false,
@@ -106,6 +108,11 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
     }
     setPickedHarnesses(Array.from(defaults));
   }, [menuOpen, selectedHarnessId, harnesses, availableHarnesses]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    onEnsureModels(selectedHarnessId);
+  }, [menuOpen, selectedHarnessId, onEnsureModels]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -242,45 +249,32 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
             {isChatRunning ? 'Stop' : 'Stop Review'}
           </button>
         ) : (
-          <div className="relative flex items-center gap-1.5" ref={popoverRef}>
+          <div className="relative inline-flex" ref={popoverRef}>
+            <button
+              type="button"
+              title={runReviewTitle}
+              onClick={() => void onRunReview()}
+              className="inline-flex items-center gap-1.5 rounded-l-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
+            >
+              <Play className="h-3 w-3" />
+              <span>Run Review</span>
+            </button>
             <button
               type="button"
               onClick={() => setMenuOpen((o) => !o)}
-              title="Switch engine or model"
-              className="hidden max-w-[200px] items-center gap-1.5 rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-[11px] text-[var(--rh-text-secondary)] transition hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)] md:inline-flex"
+              title="Configure engine, model, or multi-agent Compare"
+              aria-label="Configure engine, model, or Compare"
+              aria-expanded={menuOpen}
+              className="relative inline-flex items-center rounded-r-md border-l border-[var(--rh-btn-primary-divider)] bg-[var(--rh-btn-primary-bg)] px-1.5 py-1 text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
             >
-              <span className="shrink-0 font-mono font-medium text-[var(--rh-text)]">
-                {selectedHarnessId}
-              </span>
-              {selectedModelLabel && (
-                <>
-                  <span className="text-[var(--rh-muted)]">·</span>
-                  <span className="truncate">{selectedModelLabel}</span>
-                </>
+              <ChevronDown className="h-3.5 w-3.5" />
+              {selectedModel !== '' && (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-white/90"
+                />
               )}
             </button>
-
-            <div className="inline-flex">
-              <button
-                type="button"
-                title={runReviewTitle}
-                onClick={() => void onRunReview()}
-                className="inline-flex items-center gap-1.5 rounded-l-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
-              >
-                <Play className="h-3 w-3" />
-                <span>Run Review</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMenuOpen((o) => !o)}
-                title="Configure engine, model, or multi-agent Compare"
-                aria-label="Configure engine, model, or Compare"
-                aria-expanded={menuOpen}
-                className="inline-flex items-center rounded-r-md border-l border-[var(--rh-btn-primary-divider)] bg-[var(--rh-btn-primary-bg)] px-1.5 py-1 text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
-              >
-                <ChevronDown className="h-3.5 w-3.5" />
-              </button>
-            </div>
 
             {menuOpen && (
               <div className="rh-popover-in absolute right-0 top-full z-40 mt-1.5 w-76 rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-3 text-xs shadow-[var(--rh-shadow-popover)]">

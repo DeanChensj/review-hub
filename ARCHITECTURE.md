@@ -56,7 +56,7 @@ packages/
     └── components/
         ├── ReviewInbox.tsx     # Triaged PR queue (Needs Work / Nits / LGTM / Unreviewed / Delta pills / Star)
         ├── HarnessToolbar.tsx  # Report/Files tabs, Run Review / Verify Fixes / Compare popover
-        ├── ModelSelector.tsx   # Searchable per-engine model dropdown backed by /api/harnesses/:id/models
+        ├── ModelSelector.tsx   # Lazy-loaded native model select with L2 Custom model fallback
         ├── ReviewReportView.tsx# Verdict/risk/Delta cards, Cross-Check consensus, single tool trace, Action Plan
         ├── SplitView.tsx       # File tree + DiffViewer + inline PrivateDraftStrips
         ├── DiffViewer.tsx      # Unified & Split diff viewer with inline draft creation & editing
@@ -111,7 +111,7 @@ flowchart LR
 ### Unified `HarnessDriver` & Read-Only Enforcement
 All agent integrations implement `HarnessDriver` (`startSession` + optional `sendFollowUp`):
 - **Discovery & Overrides (`detect.ts`, `registry.ts`)**: Built-in drivers (`agy`, `claude`, `codex`) probe `PATH` plus common OS install locations (such as ChatGPT Desktop's bundled `codex`, `~/.claude/local/claude`, and `~/.local/bin/*`), strip noisy warning lines from `--version` output, and accept explicit binary overrides via `harnessCommands` in `~/.review-hub/config.json` or `REVIEW_HUB_AGY_BIN` / `REVIEW_HUB_CLAUDE_BIN` / `REVIEW_HUB_CODEX_BIN`.
-- **Model Discovery & Caching (`GET /api/harnesses/:id/models`)**: `HarnessDriver.listModels()` discovers available models per engine (`agy models` for Antigravity, `~/.codex/models_cache.json` with curated fallback for Codex, standard aliases + `~/.claude/settings.json` / `ANTHROPIC_MODEL` for Claude, and `models` for custom ACP harnesses). `HarnessRegistry` caches non-empty results in memory (5-minute TTL, `?refresh=1` to bypass), deduplicates concurrent fetches, and merges optional `harnessModels` overrides from `~/.review-hub/config.json`.
+- **Model Discovery & Caching (`GET /api/harnesses/:id/models`)**: `HarnessDriver.listModels()` lazily discovers available models per engine when the user opens the Engine/Model popover (`agy models` for Antigravity, best-effort `~/.codex/models_cache.json` read for Codex, standard aliases + `~/.claude/settings.json` / `ANTHROPIC_MODEL` for Claude, and empty list by default for custom ACP harnesses — zero hardcoded versioned fallbacks). `HarnessRegistry` caches non-empty results in memory (5-minute TTL, `?refresh=1` to bypass) and deduplicates concurrent fetches without caching failures.
 - **`acp` (`acp.ts`)**: JSON-RPC 2.0 over stdio (`initialize`, `session/new`, `session/load`, `session/prompt`, `session/request_permission`). Presets include Antigravity (`agy acp`), and custom ACP commands can be added via `~/.review-hub/config.json`. File-write and destructive shell permission requests are automatically rejected by default.
 - **`claude` (`claude.ts`)**: Invokes Claude Code CLI with `--permission-mode plan` and restricted read-only tools.
 - **`codex` (`codex.ts`)**: Invokes Codex CLI with `--sandbox read-only` (and `exec --sandbox read-only resume` for follow-ups), and checks `OPENAI_API_KEY` or `codex login status` during detection so unauthenticated installs surface clearly in `review-hub doctor` and `SettingsMenu`.

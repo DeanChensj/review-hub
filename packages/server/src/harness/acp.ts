@@ -37,7 +37,6 @@ export interface AcpHarnessDriverOptions {
   args: string[];
   detectArgs?: string[];
   listModelsArgs?: string[];
-  staticModels?: HarnessModelOption[];
   env?: NodeJS.ProcessEnv;
   spawnFn?: SpawnFn;
   execFileFn?: ExecFileFn;
@@ -391,7 +390,6 @@ export class AcpHarnessDriver implements HarnessDriver {
   private readonly args: string[];
   private readonly detectArgs: string[];
   private readonly listModelsArgs?: string[];
-  private readonly staticModels: HarnessModelOption[];
   private hasDetected = false;
   private readonly env?: NodeJS.ProcessEnv;
   private readonly spawnFn: SpawnFn;
@@ -406,7 +404,6 @@ export class AcpHarnessDriver implements HarnessDriver {
     this.args = opts.args;
     this.detectArgs = opts.detectArgs ?? ['--version'];
     this.listModelsArgs = opts.listModelsArgs;
-    this.staticModels = opts.staticModels ?? [];
     this.env = opts.env;
     this.spawnFn =
       opts.spawnFn ??
@@ -455,30 +452,29 @@ export class AcpHarnessDriver implements HarnessDriver {
   }
 
   async listModels(): Promise<HarnessModelOption[]> {
-    if (this.listModelsArgs && this.listModelsArgs.length > 0) {
-      if (!this.hasDetected) {
-        const detected = await this.detect();
-        if (!detected.available) {
-          return mergeModelOptions(this.staticModels);
-        }
-      }
-      const mergedEnv: NodeJS.ProcessEnv = {
-        ...process.env,
-        ...(this.env ?? {}),
-      };
-      try {
-        const { stdout } = await this.execFileFn(
-          this.resolvedCommand,
-          this.listModelsArgs,
-          { env: mergedEnv, timeout: 10_000 },
-        );
-        const discovered = parseAgyModelsOutput(stdout);
-        return mergeModelOptions([...discovered, ...this.staticModels]);
-      } catch {
-        return mergeModelOptions(this.staticModels);
+    if (!this.listModelsArgs || this.listModelsArgs.length === 0) {
+      return [];
+    }
+    if (!this.hasDetected) {
+      const detected = await this.detect();
+      if (!detected.available) {
+        return [];
       }
     }
-    return mergeModelOptions(this.staticModels);
+    const mergedEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...(this.env ?? {}),
+    };
+    try {
+      const { stdout } = await this.execFileFn(
+        this.resolvedCommand,
+        this.listModelsArgs,
+        { env: mergedEnv, timeout: 10_000 },
+      );
+      return mergeModelOptions(parseAgyModelsOutput(stdout));
+    } catch {
+      return [];
+    }
   }
 
   startSession(opts: HarnessStartSessionOptions): AsyncIterable<HarnessEvent> {

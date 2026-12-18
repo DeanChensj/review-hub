@@ -298,20 +298,19 @@ rl.on('line', (line) => {
     ]);
   });
 
-  it('discovers models via listModelsArgs, merges staticModels, and falls back gracefully on error', async () => {
+  it('discovers models via listModelsArgs and returns [] on error', async () => {
     const driver = new AcpHarnessDriver({
       id: 'agy',
       label: 'Agy',
       command: 'agy',
       args: ['acp'],
       listModelsArgs: ['models'],
-      staticModels: [{ id: 'static-one', label: 'Static One' }],
       execFileFn: async (_file, args) => {
         if (args[0] === '--version') {
           return { stdout: '1.5.17\n', stderr: '' };
         }
         return {
-          stdout: 'gemini-4-neon-high\tGemini Neon (High)\nstatic-one\tOverridden Static\n',
+          stdout: 'gemini-4-neon-high\tGemini Neon (High)\n',
           stderr: '',
         };
       },
@@ -319,7 +318,6 @@ rl.on('line', (line) => {
 
     expect(await driver.listModels()).toEqual([
       { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
-      { id: 'static-one', label: 'Overridden Static' },
     ]);
 
     const failingDriver = new AcpHarnessDriver({
@@ -328,7 +326,6 @@ rl.on('line', (line) => {
       command: 'agy',
       args: ['acp'],
       listModelsArgs: ['models'],
-      staticModels: [{ id: 'fallback-model', label: 'Fallback Model' }],
       execFileFn: async (_file, args) => {
         if (args[0] === '--version') {
           return { stdout: '1.5.17\n', stderr: '' };
@@ -337,8 +334,6 @@ rl.on('line', (line) => {
       },
     });
 
-    expect(await failingDriver.listModels()).toEqual([
-      { id: 'fallback-model', label: 'Fallback Model' },
-    ]);
+    expect(await failingDriver.listModels()).toEqual([]);
   });
 });

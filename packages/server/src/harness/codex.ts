@@ -30,18 +30,6 @@ const CODEX_LOGGED_OUT_REGEX =
   /not logged in|logged out|no active session|login required/i;
 const CODEX_LOGGED_IN_REGEX = /logged in/i;
 
-export const CODEX_FALLBACK_MODELS: HarnessModelOption[] = [
-  { id: 'gpt-5.4', label: 'GPT-5.4', description: 'General coding & review' },
-  { id: 'gpt-5.3-codex', label: 'GPT-5.3-Codex', description: 'Codex optimized' },
-  { id: 'gpt-5.2-codex', label: 'GPT-5.2-Codex', description: 'Codex optimized' },
-  {
-    id: 'gpt-5.1-codex-max',
-    label: 'GPT-5.1-Codex-Max',
-    description: 'Deep reasoning Codex',
-  },
-  { id: 'o3', label: 'o3', description: 'Reasoning model' },
-];
-
 export function parseCodexModelsCache(raw: string): HarnessModelOption[] {
   let parsed: unknown;
   try {
@@ -226,14 +214,11 @@ export class CodexHarnessDriver implements HarnessDriver {
     const cachePath = path.join(codexHome, 'models_cache.json');
     try {
       const raw = await fs.readFile(cachePath, 'utf8');
-      const parsed = parseCodexModelsCache(raw);
-      if (parsed.length > 0) {
-        return parsed;
-      }
+      return parseCodexModelsCache(raw);
     } catch {
-      // Fall back to curated defaults if models_cache.json is missing or unreadable
+      // Best-effort internal cache read; degrade cleanly to Default + Custom
+      return [];
     }
-    return [...CODEX_FALLBACK_MODELS];
   }
 
   startSession(opts: HarnessStartSessionOptions): AsyncIterable<HarnessEvent> {

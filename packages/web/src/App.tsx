@@ -157,6 +157,12 @@ export function App() {
     Record<string, string | null>
   >({});
   const modelRequestSeqRef = useRef<Record<string, number>>({});
+  const modelsByHarnessRef = useRef(modelsByHarness);
+  modelsByHarnessRef.current = modelsByHarness;
+  const modelsLoadingByHarnessRef = useRef(modelsLoadingByHarness);
+  modelsLoadingByHarnessRef.current = modelsLoadingByHarness;
+  const healthRef = useRef(health);
+  healthRef.current = health;
   const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
   const [runningJobId, setRunningJobId] = useState<string | null>(null);
   const [isReviewRunning, setIsReviewRunning] = useState(false);
@@ -345,23 +351,20 @@ export function App() {
     [selectedHarnessId],
   );
 
-  useEffect(() => {
-    const info = health?.harnesses.find((h) => h.id === selectedHarnessId);
-    if (!info?.available) return;
-    if (
-      modelsByHarness[selectedHarnessId] !== undefined ||
-      modelsLoadingByHarness[selectedHarnessId]
-    ) {
-      return;
-    }
-    void loadHarnessModels(selectedHarnessId);
-  }, [
-    health,
-    selectedHarnessId,
-    modelsByHarness,
-    modelsLoadingByHarness,
-    loadHarnessModels,
-  ]);
+  const ensureHarnessModelsLoaded = useCallback(
+    (harnessId: string) => {
+      const info = healthRef.current?.harnesses.find((h) => h.id === harnessId);
+      if (!info?.available) return;
+      if (
+        harnessId in modelsByHarnessRef.current ||
+        modelsLoadingByHarnessRef.current[harnessId]
+      ) {
+        return;
+      }
+      void loadHarnessModels(harnessId);
+    },
+    [loadHarnessModels],
+  );
 
   useEffect(() => {
     void (async () => {
@@ -1102,6 +1105,7 @@ export function App() {
               models={modelsByHarness[selectedHarnessId] ?? []}
               modelsLoading={Boolean(modelsLoadingByHarness[selectedHarnessId])}
               modelsError={modelsErrorByHarness[selectedHarnessId] ?? null}
+              onEnsureModels={ensureHarnessModelsLoaded}
               onRefreshModels={() =>
                 void loadHarnessModels(selectedHarnessId, { refresh: true })
               }

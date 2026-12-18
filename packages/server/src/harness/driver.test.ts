@@ -96,7 +96,7 @@ describe('HarnessRegistry', () => {
     ).toBe('/env/codex');
   });
 
-  it('caches and deduplicates listModels calls, merges config models, supports refresh, and does not cache failures', async () => {
+  it('caches and deduplicates listModels calls, supports refresh, and does not cache failures', async () => {
     let calls = 0;
     let shouldFail = false;
     const registry = new HarnessRegistry();
@@ -125,7 +125,6 @@ describe('HarnessRegistry', () => {
         yield { type: 'done', fullText: '' };
       },
     });
-    registry.setConfiguredModels('agy', ['m2', 'm-extra']);
 
     // Concurrent calls should deduplicate into a single driver.listModels call
     const [r1, r2] = await Promise.all([
@@ -136,7 +135,6 @@ describe('HarnessRegistry', () => {
     expect(r1).toEqual([
       { id: 'm1', label: 'Model 1' },
       { id: 'm2', label: 'Model 2' },
-      { id: 'm-extra', label: 'm-extra' },
     ]);
     expect(r2).toEqual(r1);
 
@@ -144,42 +142,16 @@ describe('HarnessRegistry', () => {
     await registry.listModels('agy');
     expect(calls).toBe(1);
 
-    // refresh: true bypasses cache; failure falls back to configured models without caching failure
+    // refresh: true bypasses cache; failure returns [] without caching failure
     shouldFail = true;
     const errRes = await registry.listModels('agy', { refresh: true });
     expect(calls).toBe(2);
-    expect(errRes).toEqual([{ id: 'm2', label: 'm2' }, { id: 'm-extra', label: 'm-extra' }]);
+    expect(errRes).toEqual([]);
 
     // Next call retries because failure was not cached
     shouldFail = false;
     const recovered = await registry.listModels('agy');
     expect(calls).toBe(3);
     expect(recovered).toEqual(r1);
-  });
-
-  it('wires custom ACP models and harnessModels from config in createDefaultHarnessRegistry', async () => {
-    const registry = createDefaultHarnessRegistry({
-      linkedRepos: {},
-      watchedRepos: [],
-      customAcpHarnesses: [
-        {
-          id: 'my-acp',
-          label: 'My ACP',
-          command: 'my-acp-cli',
-          args: ['--stdio'],
-          models: ['alpha', 'beta'],
-        },
-      ],
-      harnessModels: {
-        'my-acp': ['beta', 'gamma'],
-      },
-      rubricGlobs: ['AGENTS.md'],
-    });
-
-    expect(await registry.listModels('my-acp')).toEqual([
-      { id: 'alpha', label: 'alpha' },
-      { id: 'beta', label: 'beta' },
-      { id: 'gamma', label: 'gamma' },
-    ]);
   });
 });
