@@ -20,12 +20,28 @@
 
 ```text
 packages/
+├── cli/
+│   ├── package.json            # Publishable `@deanchensj/review-hub` (`npx @deanchensj/review-hub`)
+│   └── build.mjs               # Bundles server CLI via esbuild + copies `web-dist`, README, LICENSE
 ├── shared/src/
-│   └── types.ts                # Zod schemas & TS types (PRs, Diffs, Drafts, ActionPlan, StreamEvent, CrossCheck, PrecisionStats)
+│   ├── index.ts                # Re-exports types & demo fixtures
+│   ├── types.ts                # Zod schemas & TS types (PRs, Diffs, Drafts, ActionPlan, StreamEvent, CrossCheck, PrecisionStats)
+│   └── demo-fixtures.ts        # Shared multi-repo demo dataset & `#1/#2` quote-aware reply generator
 ├── server/src/
-│   ├── cli.ts                  # CLI entrypoint (`serve`, `doctor`, `inbox`, `pr`, `verify`, `stats`)
+│   ├── cli.ts                  # CLI entrypoint (`serve [--demo]`, `doctor`, `inbox`, `pr`, `verify`, `stats`, `--version`)
+│   ├── cli-utils.ts            # Cross-platform browser launcher (`open` on macOS, `xdg-open` on Linux)
+│   ├── version.ts              # Package version reader
 │   ├── config.ts               # `~/.review-hub/config.json` loader & defaults
-│   ├── server.ts               # Localhost HTTP + SSE API + static web bundle server
+│   ├── server.ts               # Localhost HTTP + SSE API + auth/origin middleware + static web bundle server
+│   ├── routes/
+│   │   ├── context.ts          # Shared RouteContext, HttpError, JSON helpers, tracked job runner
+│   │   ├── health.ts           # `/api/health`, `/api/stats/precision`
+│   │   ├── inbox.ts            # `/api/inbox`, watched-repos, resolve-pr, batch-review
+│   │   ├── prs.ts              # `/api/prs/:owner/:repo/:number` + star/review/chat/crosscheck/verify-fixes/publish
+│   │   ├── sessions.ts         # `/api/sessions/:id/followup`, `/cancel`, `/api/jobs/:id/cancel`
+│   │   └── drafts.ts           # Draft comment CRUD (`/api/prs/.../drafts`, `/api/drafts/:id`)
+│   ├── demo/
+│   │   └── demo-runtime.ts     # Offline DemoForgeProvider, DemoWorktreeManager, simulated HarnessRegistry, seeded temp SQLite
 │   ├── forge/
 │   │   ├── provider.ts         # ForgeProvider abstraction (allows future forges without touching core)
 │   │   ├── github.ts           # `gh auth` + GitHub GraphQL/REST client + PENDING review handling
@@ -33,7 +49,7 @@ packages/
 │   ├── harness/
 │   │   ├── driver.ts           # Unified HarnessDriver interface & HarnessRegistry
 │   │   ├── detect.ts           # Fallback path probing, warning-safe version parsing
-│   │   ├── acp.ts              # Generic ACP JSON-RPC 2.0 over stdio (`agy acp` + custom presets)
+│   │   ├── acp.ts              # Generic ACP JSON-RPC 2.0 over stdio (`agy`, `gemini`, `opencode`, `copilot` + custom)
 │   │   ├── claude.ts           # Claude Code CLI driver (`--permission-mode plan`)
 │   │   ├── codex.ts            # OpenAI Codex CLI driver (`--sandbox read-only` + auth check)
 │   │   └── registry.ts         # Built-in, override (`harnessCommands` / `REVIEW_HUB_*_BIN`), & custom ACP registration
@@ -46,24 +62,31 @@ packages/
 │   └── store/
 │       └── db.ts               # Zero-native-build SQLite persistence (`node:sqlite`)
 └── web/src/
-    ├── App.tsx                 # Main cockpit state, SSE listener, keyboard navigation
+    ├── App.tsx                 # Slim cockpit layout shell (< 330 lines)
+    ├── hooks/
+    │   └── useReviewHub.ts     # Centralized cockpit state, SSE stream handler, keyboard shortcuts, & actions
     ├── lib/
-    │   ├── api.ts              # Authenticated HTTP + SSE client
+    │   ├── api.ts              # Authenticated HTTP + SSE client (auto-delegates to `demo-api.ts` in demo mode)
+    │   ├── demo-api.ts         # Stateful in-memory API + SSE bus for GitHub Pages interactive demo
     │   ├── diff.ts             # Intraline diff helpers & file tree builder
+    │   ├── diff-quotes.ts      # `#1/#2` numbered diff quote helpers & prompt composer
     │   ├── markdown.ts         # Safe Markdown renderer helpers (XSS-guarded URLs)
     │   ├── report.ts           # Walkthrough header normalization
     │   └── tool-trace.ts       # Collapsible 1-line tool/permission trace formatter
     └── components/
-        ├── ReviewInbox.tsx     # Triaged PR queue (Needs Work / Nits / LGTM / Unreviewed / Delta pills / Star)
+        ├── ReviewInbox.tsx     # Triaged PR queue shell
+        ├── inbox/              # `InboxControls`, `InboxPrCard`, `WatchedReposPanel`
         ├── HarnessToolbar.tsx  # Report/Files tabs, Run Review / Verify Fixes / Compare popover
         ├── ReviewReportView.tsx# Verdict/risk/Delta cards, Cross-Check consensus, single tool trace, Action Plan
-        ├── SplitView.tsx       # File tree + DiffViewer + inline PrivateDraftStrips
-        ├── DiffViewer.tsx      # Unified & Split diff viewer with inline draft creation & editing
-        ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, `nit:` toggle, delete
-        ├── ChatPane.tsx        # Single persistent bottom AI bar + upward expandable conversation panel
+        ├── SplitView.tsx       # Diff viewport container
+        ├── DiffViewer.tsx      # Unified & Split diff orchestrator with `#1/#2` line quoting
+        ├── diff/               # `DiffToolbar`, `DiffHunkTable`, `DiffInlineComposer`, `DiffThreadBox`
+        ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, `Quote`, `nit:` toggle, delete
+        ├── ChatPane.tsx        # Single persistent bottom AI bar + `#1/#2` Quote Tray + upward conversation panel
         ├── PrivateStickyBar.tsx# Explicit local-to-GitHub action bar
         ├── PublishModal.tsx    # Confirm Pending or Publish/Approve + AI-suggested thread resolution
         ├── PrecisionStatsPanel.tsx # 100% local per-harness acceptance telemetry modal
+        ├── ShortcutsModal.tsx  # Keyboard shortcuts overlay
         └── SettingsMenu.tsx    # Theme (`Light`/`Dark`/`System`), health, detected harnesses, shortcuts, stats
 ```
 

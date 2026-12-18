@@ -1,0 +1,133 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { ReviewHubConfig, StreamEvent } from '@review-hub/shared';
+import type { DeltaVerifier } from '../core/delta.js';
+import type { ReviewRunner } from '../core/review-runner.js';
+import { assertValidPrNumber, assertValidSlug } from '../forge/github.js';
+import type { ForgeProvider } from '../forge/provider.js';
+import type { HarnessRegistry } from '../harness/driver.js';
+import type { ReviewHubStore } from '../store/db.js';
+
+export interface ActiveJob {
+  controller: AbortController;
+  sessionId?: string;
+  prId: string;
+}
+
+export interface RouteContext {
+  version: string;
+  demoMode: boolean;
+  forge: ForgeProvider;
+  store: ReviewHubStore;
+  harnesses: HarnessRegistry;
+  config: ReviewHubConfig;
+  configHomeDir?: string;
+  runner: ReviewRunner;
+  deltaVerifier: DeltaVerifier;
+  activeJobs: Map<string, ActiveJob>;
+  broadcast: (event: StreamEvent | Record<string, unknown>) => void;
+}
+
+export class HttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function parsePrRouteParams(
+  rawOwner: string,
+  rawRepo: string,
+  rawNumber: string,
+): { owner: string; repo: string; number: number } {
+  try {
+    return {
+      owner: assertValidSlug(decodeURIComponent(rawOwner), 'owner'),
+      repo: assertValidSlug(decodeURIComponent(rawRepo), 'repo'),
+      number: assertValidPrNumber(Number(rawNumber)),
+    };
+  } catch (err) {
+    throw new HttpError(
+      400,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+}
+
+export async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  const maxBytes = 1024 * 1024;
+
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > maxBytes) {
+      throw new HttpError(413, 'Request body too large');
+    }
+    chunks.push(buf);
+  }
+
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) {
+    return {};
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, 'Invalid JSON body');
+  }
+}
+
+export function sendJson(res: ServerResponse, status: number, data: unknown): void {
+  const payload = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(payload);
+}
+
+export function selectEnabledDrafts(
+  store: ReviewHubStore,
+  prId: string,
+  draftIds?: string[],
+): ReturnType<ReviewHubStore['listDraftsByPr']> {
+  const allEnabled = store.listDraftsByPr(prId).filter((d) => d.enabled);
+  if (!draftIds) {
+    return allEnabled;
+  }
+  const allowed = new Set(draftIds);
+  return allEnabled.filter((d) => allowed.has(d.id));
+}
+
+export async function runTrackedJob(
+  ctx: RouteContext,
+  jobId: string,
+  prId: string,
+  work: (onEvent: (ev: StreamEvent) => void) => Promise<void>,
+): Promise<boolean> {
+  try {
+    await work((ev) => {
+      if (ev.type === 'session_started') {
+        const job = ctx.activeJobs.get(jobId);
+        if (job) {
+          job.sessionId = ev.sessionId;
+        }
+      }
+      ctx.broadcast(ev);
+    });
+    return true;
+  } catch (err) {
+    ctx.broadcast({
+      type: 'job_failed',
+      jobId,
+      prId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  } finally {
+    ctx.activeJobs.delete(jobId);
+  }
+}
