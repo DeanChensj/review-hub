@@ -91,16 +91,6 @@
 - **两个脑子交叉验毒（Cross-Check）** — 一键让 2 个及以上引擎同时审同一个 PR worktree。两边都抓到的真问题直接合并成 **Consensus（共识）** 草稿，单边脑补也能按引擎一眼分辨。
 - **作者补提交后，只验“到底修没修好”（Delta Verify Fixes）** — 新 commit 一推送进来，收件箱立即亮起 `Delta` 标记；只看 `lastReviewedSha..headSha` 的增量改动和未解决线程，并在发布弹窗里帮你把已修好的线程标上 **AI verified fixed**。
 
-### 与主流方案对比
-
-| 核心维度 | **Review Hub** | CodeRabbit / Greptile | Graphite | Cerber |
-| :--- | :--- | :--- | :--- | :--- |
-| **零公屏噪音** | ✅ 本地 SQLite 草稿 + 显式确认后发布 GitHub | ❌ Bot 直接评论在团队 PR | ⚠️ 堆叠 PR 工作流、云端评论 | ❌ 单次 Bot 评论 |
-| **零二次订阅** | ✅ 复用本机 `claude` / `codex` / `agy` / ACP CLI | ❌ 按席位 SaaS 付费 | ❌ 按席位 SaaS 付费 | ⚠️ 需自有 API Key / 单模型 |
-| **多引擎 Cross-Check** | ✅ 多引擎并发审查 + 共识去重降噪 | ❌ 单厂商流水线 | ❌ 单厂商流水线 | ❌ 单引擎 |
-| **隔离 Worktree + Delta 复核** | ✅ 游离只读 Worktree + 增量线程核验 | ⚠️ 云端克隆，重审偏吵 | ❌ 无本地 Agent Worktree | ❌ 仅看 Diff |
-| **本地隐私与遥测** | ✅ 仅监听 `127.0.0.1`，零外部遥测 | ❌ 云端代码索引 | ❌ 云端托管 | ⚠️ 部分本地 CLI |
-
 ---
 
 ## 真实开源 PR 实测案例

@@ -91,16 +91,6 @@
 - **Two heads beat one (`Cross-Check`)** — Launch two or more harnesses concurrently on the same PR worktree. Overlapping bugs get promoted to **Consensus Findings**, while one-off hunches stay clearly labeled by engine.
 - **Know what actually got fixed (`Delta Verify Fixes`)** — When an author pushes follow-up commits, Review Hub diffs `lastReviewedSha..headSha` alongside unresolved threads and pre-checks **AI verified fixed** threads inside the publish modal.
 
-### How Review Hub Compares
-
-| Capability | **Review Hub** | CodeRabbit / Greptile | Graphite | Cerber |
-| :--- | :--- | :--- | :--- | :--- |
-| **Zero public PR spam** | ✅ Local SQLite drafts + explicit GitHub publish | ❌ Bot posts directly on team PRs | ⚠️ Stacked PR workflow, cloud comments | ❌ Single-pass bot review |
-| **Zero extra subscription** | ✅ Reuses local `claude` / `codex` / `agy` / ACP CLIs | ❌ Per-seat SaaS fee | ❌ Per-seat SaaS fee | ⚠️ Own API keys / single model |
-| **Multi-engine Cross-Check** | ✅ Consensus dedup across 2+ engines concurrently | ❌ Single vendor pipeline | ❌ Single vendor pipeline | ❌ Single engine |
-| **Worktree + Delta Verify Fixes** | ✅ Detached read-only worktree + incremental thread verify | ⚠️ Cloud clone, noisy re-reviews | ❌ No local agent worktree | ❌ Diff-only |
-| **Local-first privacy & telemetry** | ✅ `127.0.0.1` only, zero external telemetry | ❌ Cloud-hosted code indexing | ❌ Cloud-hosted | ⚠️ Partial / local CLI |
-
 ---
 
 ## Real Open-Source PR Case Study
