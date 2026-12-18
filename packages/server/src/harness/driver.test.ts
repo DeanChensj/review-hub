@@ -1,0 +1,68 @@
+import { describe, expect, it } from 'vitest';
+import { HarnessDriver, HarnessEvent, HarnessRegistry } from './driver.js';
+import { createDefaultHarnessRegistry } from './registry.js';
+
+function fakeDriver(
+  id: string,
+  available: boolean,
+  version?: string,
+): HarnessDriver {
+  return {
+    id,
+    label: `Driver ${id}`,
+    kind: 'acp',
+    async detect() {
+      return available
+        ? { available: true, version }
+        : { available: false, reason: 'missing' };
+    },
+    async *startSession(): AsyncIterable<HarnessEvent> {
+      yield { type: 'done', fullText: '' };
+    },
+    async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+      yield { type: 'done', fullText: '' };
+    },
+  };
+}
+
+describe('HarnessRegistry', () => {
+  it('detects all registered drivers and picks preferred available default', async () => {
+    const registry = new HarnessRegistry();
+    registry.register(fakeDriver('claude', false));
+    registry.register(fakeDriver('agy', true, '1.5.17'));
+    registry.register(fakeDriver('codex', true, '0.25.0'));
+
+    const all = await registry.detectAll();
+    expect(all).toHaveLength(3);
+    expect(all[0]).toMatchObject({ id: 'claude', available: false });
+    expect(all[1]).toMatchObject({ id: 'agy', available: true, version: '1.5.17' });
+
+    const preferred = await registry.getDefaultAvailable('codex');
+    expect(preferred?.id).toBe('codex');
+
+    const fallback = await registry.getDefaultAvailable('claude');
+    expect(fallback?.id).toBe('agy');
+  });
+
+  it('registers built-in and custom ACP harnesses from config', () => {
+    const registry = createDefaultHarnessRegistry({
+      linkedRepos: {},
+      customAcpHarnesses: [
+        {
+          id: 'my-acp',
+          label: 'My ACP',
+          command: 'my-acp-cli',
+          args: ['--stdio'],
+        },
+      ],
+      rubricGlobs: ['AGENTS.md'],
+    });
+
+    expect(registry.list().map((d) => d.id)).toEqual([
+      'agy',
+      'claude',
+      'codex',
+      'my-acp',
+    ]);
+  });
+});

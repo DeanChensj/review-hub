@@ -264,29 +264,50 @@ export class WorktreeManager {
             'fetch',
             '--no-tags',
             '--force',
+            '--depth=1',
             remoteUrl,
             `${prRef}:refs/remotes/pr/${prNumber}`,
           ],
           { withAuth: true, remoteUrl },
         );
       } catch {
-        // Fallback when remote doesn't expose GitHub PR refs (e.g. local bare mirror or direct SHA fetch).
-        await this.git(
-          [
-            '-C',
-            bareRepoPath,
-            'fetch',
-            '--no-tags',
-            '--force',
-            remoteUrl,
-            'refs/heads/*:refs/remotes/origin/*',
-            'HEAD:refs/remotes/origin/HEAD',
-          ],
-          { withAuth: true, remoteUrl },
-        ).catch(() => undefined);
+        // Fallback below when remote doesn't expose PR refs or rejects shallow fetch
       }
 
       commitReady = await this.hasCommit(bareRepoPath, headSha);
+      if (!commitReady) {
+        try {
+          await this.git(
+            [
+              '-C',
+              bareRepoPath,
+              'fetch',
+              '--no-tags',
+              '--force',
+              remoteUrl,
+              `${prRef}:refs/remotes/pr/${prNumber}`,
+            ],
+            { withAuth: true, remoteUrl },
+          );
+        } catch {
+          // Fallback when remote doesn't expose GitHub PR refs (e.g. local bare mirror or direct SHA fetch).
+          await this.git(
+            [
+              '-C',
+              bareRepoPath,
+              'fetch',
+              '--no-tags',
+              '--force',
+              remoteUrl,
+              'refs/heads/*:refs/remotes/origin/*',
+              'HEAD:refs/remotes/origin/HEAD',
+            ],
+            { withAuth: true, remoteUrl },
+          ).catch(() => undefined);
+        }
+        commitReady = await this.hasCommit(bareRepoPath, headSha);
+      }
+
       if (!commitReady) {
         await this.git(
           [

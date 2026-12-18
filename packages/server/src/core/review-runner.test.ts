@@ -1,0 +1,353 @@
+import { execFile as nodeExecFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ForgeProvider } from '../forge/provider.js';
+import { HarnessDriver, HarnessEvent, HarnessRegistry } from '../harness/driver.js';
+import { ReviewHubStore } from '../store/db.js';
+import { ReviewRunner } from './review-runner.js';
+import { WorktreeManager } from './worktree.js';
+
+const execFile = promisify(nodeExecFile);
+
+describe('ReviewRunner', () => {
+  let tmpRoot: string;
+  let store: ReviewHubStore;
+  let localRepo: string;
+  let headSha: string;
+
+  beforeEach(async () => {
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'review-hub-runner-'));
+    store = new ReviewHubStore(':memory:');
+    localRepo = path.join(tmpRoot, 'local-repo');
+    await fs.mkdir(localRepo, { recursive: true });
+    await execFile('git', ['init', '-b', 'main', localRepo]);
+    await execFile('git', ['-C', localRepo, 'config', 'user.email', 't@example.com']);
+    await execFile('git', ['-C', localRepo, 'config', 'user.name', 'Tester']);
+    await fs.writeFile(path.join(localRepo, 'AGENTS.md'), 'Always check error handling.');
+    await fs.writeFile(path.join(localRepo, 'index.ts'), 'export const x = 1;\n');
+    await execFile('git', ['-C', localRepo, 'add', '.']);
+    await execFile('git', ['-C', localRepo, 'commit', '-m', 'init']);
+    const { stdout } = await execFile('git', ['-C', localRepo, 'rev-parse', 'HEAD']);
+    headSha = stdout.trim();
+  });
+
+  afterEach(async () => {
+    store.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('orchestrates Turn 1 review and Turn 2 follow-up preserving Turn 1 walkthrough', async () => {
+    const prompts: string[] = [];
+    const mockDriver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.5.17' };
+      },
+      async *startSession(opts): AsyncIterable<HarnessEvent> {
+        prompts.push(opts.prompt);
+        yield { type: 'session_id', sessionId: 'ext-1' };
+        yield {
+          type: 'text_delta',
+          delta: [
+            'Turn 1 summary & walkthrough.',
+            '',
+            '```json:review_action_plan',
+            JSON.stringify({
+              verdict: 'LGTM with Nits',
+              risk: 'Low',
+              summary: 'Adds index export.',
+              draft_comments: [
+                {
+                  file: 'index.ts',
+                  line: 1,
+                  side: 'RIGHT',
+                  severity: 'nit',
+                  message: 'nit: add explicit type',
+                },
+              ],
+              resolve_thread_ids: [],
+            }),
+            '```',
+          ].join('\n'),
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(opts): AsyncIterable<HarnessEvent> {
+        prompts.push(opts.prompt);
+        yield { type: 'session_id', sessionId: opts.sessionId };
+        yield {
+          type: 'text_delta',
+          delta: [
+            'Checked callers: line 1 is fine as-is.',
+            '',
+            '```json:review_action_plan',
+            JSON.stringify({
+              verdict: 'LGTM',
+              risk: 'Low',
+              summary: 'Verified safe.',
+              draft_comments: [],
+              resolve_thread_ids: [],
+            }),
+            '```',
+          ].join('\n'),
+        };
+        yield { type: 'done', fullText: '' };
+      },
+    };
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(mockDriver);
+
+    const mockForge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'dev', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Init export',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/init',
+          baseSha: headSha,
+          headSha,
+          additions: 1,
+          deletions: 0,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'NONE',
+          createdAt: '2026-12-17T00:00:00Z',
+          updatedAt: '2026-12-17T00:00:00Z',
+          labels: [],
+          body: 'PR body',
+          nodeId: 'PR_1',
+          commitsCount: 1,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: headSha,
+          headSha,
+          rawDiff: 'diff --git a/index.ts b/index.ts\n+export const x = 1;',
+          files: [
+            {
+              path: 'index.ts',
+              status: 'modified',
+              additions: 1,
+              deletions: 0,
+              patch: '',
+              isBinary: false,
+            },
+          ],
+        };
+      },
+      async getCommitRangeDiff() {
+        throw new Error('not needed');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('not needed');
+      },
+      async publishReview() {
+        throw new Error('not needed');
+      },
+      async resolveReviewThread() {
+        throw new Error('not needed');
+      },
+      parsePrUrl() {
+        return { owner: 'acme', repo: 'demo', number: 1, host: 'github.com' };
+      },
+    };
+
+    const worktrees = new WorktreeManager({
+      homeDir: path.join(tmpRoot, 'rh-home'),
+    });
+    const runner = new ReviewRunner({
+      forge: mockForge,
+      store,
+      worktrees,
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/demo': localRepo },
+        customAcpHarnesses: [],
+        rubricGlobs: ['AGENTS.md'],
+      },
+    });
+
+    const turn1 = await runner.reviewPullRequest({
+      owner: 'acme',
+      repo: 'demo',
+      number: 1,
+    });
+
+    expect(turn1.rules.files.map((f) => f.relativePath)).toEqual(['AGENTS.md']);
+    expect(prompts[0]).toContain('Always check error handling.');
+    expect(turn1.actionPlan?.verdict).toBe('LGTM with Nits');
+    expect(turn1.drafts).toHaveLength(1);
+    expect(turn1.session.walkthroughMarkdown).toBe('Turn 1 summary & walkthrough.');
+
+    const turn2 = await runner.sendFollowUp({
+      sessionId: turn1.session.id,
+      question: 'Is explicit type really needed?',
+    });
+
+    expect(turn2.answerMarkdown).toBe('Checked callers: line 1 is fine as-is.');
+    expect(turn2.actionPlan?.verdict).toBe('LGTM');
+    expect(turn2.drafts).toHaveLength(0);
+    // Turn 1 walkthrough is preserved across follow-up
+    expect(turn2.session.walkthroughMarkdown).toBe('Turn 1 summary & walkthrough.');
+    expect(store.getPrState('github:acme/demo#1')?.latestVerdict).toBe('LGTM');
+  });
+
+  it('marks Turn 1 session failed on stream exception and preserves Turn 1 status if follow-up fails', async () => {
+    let failFollowUp = false;
+    let failStart = true;
+
+    const flakyDriver: HarnessDriver = {
+      id: 'agy',
+      label: 'Flaky Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.5.17' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: 'ext-flaky' };
+        if (failStart) {
+          throw new Error('Unexpected stream crash');
+        }
+        yield {
+          type: 'text_delta',
+          delta:
+            'Turn 1 OK\n```json:review_action_plan\n{"verdict":"LGTM","risk":"Low","summary":"OK","draft_comments":[]}\n```',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        if (failFollowUp) {
+          throw new Error('Follow-up transport crash');
+        }
+        yield { type: 'done', fullText: '' };
+      },
+    };
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(flakyDriver);
+
+    const mockForge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'dev', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Test PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/test',
+          baseSha: headSha,
+          headSha,
+          additions: 1,
+          deletions: 0,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'NONE',
+          createdAt: '2026-12-17T00:00:00Z',
+          updatedAt: '2026-12-17T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_2',
+          commitsCount: 1,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: headSha,
+          headSha,
+          rawDiff: '',
+          files: [],
+        };
+      },
+      async getCommitRangeDiff() {
+        throw new Error('not needed');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('not needed');
+      },
+      async publishReview() {
+        throw new Error('not needed');
+      },
+      async resolveReviewThread() {
+        throw new Error('not needed');
+      },
+      parsePrUrl() {
+        return { owner: 'acme', repo: 'demo', number: 2, host: 'github.com' };
+      },
+    };
+
+    const runner = new ReviewRunner({
+      forge: mockForge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-home-2') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/demo': localRepo },
+        customAcpHarnesses: [],
+        rubricGlobs: ['AGENTS.md'],
+      },
+    });
+
+    await expect(
+      runner.reviewPullRequest({ owner: 'acme', repo: 'demo', number: 2 }),
+    ).rejects.toThrow(/Unexpected stream crash/);
+    expect(store.listSessionsByPr('github:acme/demo#2')[0]?.status).toBe('failed');
+
+    failStart = false;
+    failFollowUp = true;
+    const good = await runner.reviewPullRequest({
+      owner: 'acme',
+      repo: 'demo',
+      number: 2,
+    });
+    expect(good.session.status).toBe('completed');
+
+    await expect(
+      runner.sendFollowUp({ sessionId: good.session.id, question: 'Check?' }),
+    ).rejects.toThrow(/Follow-up transport crash/);
+    // Turn 1's completed status is preserved despite failed follow-up
+    expect(store.getSession(good.session.id)?.status).toBe('completed');
+  });
+});

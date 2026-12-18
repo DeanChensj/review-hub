@@ -1,0 +1,381 @@
+import {
+  ActionPlanDraftCommentSchema,
+  DraftComment,
+  PullRequestDetail,
+  PullRequestDiff,
+  ReviewActionPlan,
+  ReviewActionPlanSchema,
+  ReviewThread,
+} from '@review-hub/shared';
+import { DiscoverRepoRulesResult } from './rules.js';
+
+export interface BuildInitialReviewPromptInput {
+  pr: PullRequestDetail;
+  diff: PullRequestDiff;
+  threads: ReviewThread[];
+  rules: DiscoverRepoRulesResult;
+  maxDiffChars?: number;
+}
+
+export interface BuildFollowUpPromptInput {
+  question: string;
+  currentDrafts: DraftComment[];
+}
+
+export interface ParsedActionPlanResult {
+  actionPlan: ReviewActionPlan | null;
+  walkthroughMarkdown: string;
+  rawJson: string | null;
+  warnings: string[];
+}
+
+const DEFAULT_MAX_DIFF_CHARS = 60_000;
+
+const OUTPUT_CONTRACT_INSTRUCTIONS = `
+## Required Response Structure
+Please provide:
+1. A 1-sentence plain summary of the external behavior change.
+2. Overall Verdict (\`LGTM\` | \`LGTM with Nits\` | \`Needs Work\`) and Risk (\`Low\` | \`Medium\` | \`High\`).
+3. A concise architecture walkthrough referencing the key files/symbols you inspected in the checked-out repository.
+4. At the VERY END of your response, emit a fenced \`\`\`json:review_action_plan block matching this exact schema:
+
+\`\`\`json:review_action_plan
+{
+  "verdict": "LGTM | LGTM with Nits | Needs Work",
+  "risk": "Low | Medium | High",
+  "summary": "One plain sentence describing what this PR changes.",
+  "draft_comments": [
+    {
+      "file": "path/to/file.ts",
+      "line": 42,
+      "side": "RIGHT",
+      "severity": "blocking | nit | style",
+      "message": "Clear, actionable English comment."
+    }
+  ],
+  "resolve_thread_ids": []
+}
+\`\`\`
+
+Rules for \`draft_comments\`:
+- Only report real, high-confidence issues you verified by reading the code in this read-only worktree.
+- \`file\` must be the repository-relative path from the PR diff, and \`line\` must be an actual changed/context line number inside the diff hunk (\`RIGHT\` for new/context lines, \`LEFT\` for removed lines).
+- If the PR looks clean, return \`"draft_comments": []\` and \`"verdict": "LGTM"\`.
+`.trim();
+
+export function buildInitialReviewPrompt(
+  input: BuildInitialReviewPromptInput,
+): string {
+  const maxDiffChars = input.maxDiffChars ?? DEFAULT_MAX_DIFF_CHARS;
+  const unresolvedThreads = input.threads.filter((t) => !t.isResolved);
+
+  const threadsSection =
+    unresolvedThreads.length > 0
+      ? [
+          '## Existing Unresolved GitHub Review Threads',
+          ...unresolvedThreads.map((t) => {
+            const first = t.comments[0];
+            const author = first?.author ?? 'reviewer';
+            const snippet = (first?.body ?? '').replace(/\s+/g, ' ').slice(0, 220);
+            return `- Thread \`${t.id}\` at \`${t.path}:${t.line ?? t.originalLine ?? 1}\` (@${author}): ${snippet}`;
+          }),
+        ].join('\n')
+      : '';
+
+  let diffText = input.diff.rawDiff;
+  let diffNotice = '';
+  if (diffText.length > maxDiffChars) {
+    diffText = diffText.slice(0, maxDiffChars);
+    diffNotice = `\n\n[Diff truncated at ${maxDiffChars} characters. You are in the full checked-out PR worktree — use your read-only file/search tools to inspect remaining changed files: ${input.diff.files.map((f) => f.path).join(', ')}]`;
+  }
+
+  const parts = [
+    `You are performing a strict, read-only pull request code review in an isolated worktree checked out at HEAD \`${input.pr.headSha}\`.`,
+    'Do NOT modify any files and do NOT run shell/terminal commands or tests (execution permissions are disabled; only read-only file/search tools are allowed, even if repo docs mention test commands). Use read-only tools to verify callers, types, and edge cases.',
+    `## Pull Request Metadata\n- Repository: \`${input.pr.owner}/${input.pr.repo}#${input.pr.number}\`\n- Title: ${input.pr.title}\n- Author: @${input.pr.author.login}\n- Branch: \`${input.pr.headRef}\` -> \`${input.pr.baseRef}\`\n- Diff Stats: +${input.pr.additions} -${input.pr.deletions} across ${input.pr.changedFiles} files`,
+    input.pr.body.trim()
+      ? `## PR Description\n${input.pr.body.trim()}`
+      : '',
+    input.rules.combinedPromptSection,
+    threadsSection,
+    `## Unified Diff\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``,
+    OUTPUT_CONTRACT_INSTRUCTIONS,
+  ].filter(Boolean);
+
+  return parts.join('\n\n');
+}
+
+export function buildFollowUpPrompt(input: BuildFollowUpPromptInput): string {
+  const activeDrafts = input.currentDrafts.filter((d) => d.enabled);
+  const draftsList =
+    activeDrafts.length > 0
+      ? activeDrafts
+          .map(
+            (d) =>
+              `- [${d.severity}] \`${d.file}:${d.line}\` (${d.side}): ${d.body}`,
+          )
+          .join('\n')
+      : '- (No active draft comments currently queued)';
+
+  return [
+    `Reviewer follow-up question:\n${input.question.trim()}`,
+    `## Current Active Draft Comments\n${draftsList}`,
+    [
+      'Please investigate in the checked-out read-only worktree (using read-only file/search tools only — do NOT modify files or run shell commands/tests), answer the reviewer question clearly, and emit an updated trailing fenced block:',
+      '```json:review_action_plan',
+      '{ "verdict": "...", "risk": "...", "summary": "...", "draft_comments": [...], "resolve_thread_ids": [...] }',
+      '```',
+      'reflecting the complete updated review state (keeping any valid prior comments unless your investigation changed them).',
+    ].join('\n'),
+  ].join('\n\n');
+}
+
+function extractBalancedJsonObject(
+  source: string,
+  startIdx: number,
+): { json: string; endIdx: number } | null {
+  const firstBrace = source.indexOf('{', startIdx);
+  if (firstBrace === -1) {
+    return null;
+  }
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = firstBrace; i < source.length; i++) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return {
+          json: source.slice(firstBrace, i + 1),
+          endIdx: i + 1,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+function normalizeActionPlanInput(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return raw;
+  }
+  const obj = { ...(raw as Record<string, unknown>) };
+
+  if (typeof obj.verdict === 'string') {
+    const v = obj.verdict.trim().toLowerCase();
+    if (v === 'lgtm') obj.verdict = 'LGTM';
+    else if (v === 'lgtm with nits' || v === 'lgtm_with_nits')
+      obj.verdict = 'LGTM with Nits';
+    else if (v === 'needs work' || v === 'needs_work')
+      obj.verdict = 'Needs Work';
+  }
+
+  if (typeof obj.risk === 'string') {
+    const r = obj.risk.trim().toLowerCase();
+    if (r === 'low') obj.risk = 'Low';
+    else if (r === 'medium') obj.risk = 'Medium';
+    else if (r === 'high') obj.risk = 'High';
+  }
+
+  if (Array.isArray(obj.draft_comments)) {
+    obj.draft_comments = obj.draft_comments.map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        return item;
+      }
+      const c = { ...(item as Record<string, unknown>) };
+      if (typeof c.side === 'string') {
+        const s = c.side.trim().toUpperCase();
+        if (s === 'LEFT' || s === 'RIGHT') {
+          c.side = s;
+        }
+      }
+      if (typeof c.severity === 'string') {
+        const sev = c.severity.trim().toLowerCase();
+        if (sev === 'blocking' || sev === 'nit' || sev === 'style') {
+          c.severity = sev;
+        }
+      }
+      if (typeof c.line === 'string' && /^\d+$/.test(c.line.trim())) {
+        c.line = Number(c.line.trim());
+      }
+      return c;
+    });
+  }
+
+  return obj;
+}
+
+function findLastFenceMatch(
+  text: string,
+  regex: RegExp,
+): { index: number; endIndex: number } | null {
+  let last: { index: number; endIndex: number } | null = null;
+  for (const match of text.matchAll(regex)) {
+    if (match.index !== undefined) {
+      last = {
+        index: match.index,
+        endIndex: match.index + match[0].length,
+      };
+    }
+  }
+  return last;
+}
+
+/**
+ * Extracts and validates the trailing `json:review_action_plan` block defensively
+ * using a JSON string/brace state machine so triple-backticks inside `"message"`
+ * strings never prematurely break extraction.
+ */
+export function parseReviewActionPlan(
+  markdown: string,
+): ParsedActionPlanResult {
+  const warnings: string[] = [];
+  const trimmed = markdown.trim();
+  if (!trimmed) {
+    return {
+      actionPlan: null,
+      walkthroughMarkdown: '',
+      rawJson: null,
+      warnings: ['Agent returned empty output'],
+    };
+  }
+
+  const targetMatch = findLastFenceMatch(
+    trimmed,
+    /```\s*json\s*:\s*review_action_plan\b/gi,
+  );
+  let fenceStart = targetMatch ? targetMatch.index : -1;
+  let searchFrom = targetMatch ? targetMatch.endIndex : -1;
+
+  // Fallback to the last ```json fence that looks like a review action plan
+  if (fenceStart === -1) {
+    const jsonMatches = Array.from(trimmed.matchAll(/```\s*json\b/gi));
+    for (let i = jsonMatches.length - 1; i >= 0; i--) {
+      const m = jsonMatches[i];
+      if (!m || m.index === undefined) continue;
+      const candidate = extractBalancedJsonObject(
+        trimmed,
+        m.index + m[0].length,
+      );
+      if (
+        candidate &&
+        candidate.json.includes('"verdict"') &&
+        candidate.json.includes('"draft_comments"')
+      ) {
+        fenceStart = m.index;
+        searchFrom = m.index + m[0].length;
+        warnings.push(
+          'Used fallback ```json block because ```json:review_action_plan marker was omitted',
+        );
+        break;
+      }
+    }
+  }
+
+  if (fenceStart === -1 || searchFrom === -1) {
+    return {
+      actionPlan: null,
+      walkthroughMarkdown: trimmed,
+      rawJson: null,
+      warnings: ['No ```json:review_action_plan block found in agent output'],
+    };
+  }
+
+  const extracted = extractBalancedJsonObject(trimmed, searchFrom);
+  if (!extracted) {
+    return {
+      actionPlan: null,
+      walkthroughMarkdown: trimmed.slice(0, fenceStart).trim(),
+      rawJson: null,
+      warnings: ['Found review_action_plan fence but JSON object was incomplete'],
+    };
+  }
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(extracted.json);
+  } catch (err) {
+    return {
+      actionPlan: null,
+      walkthroughMarkdown: trimmed.slice(0, fenceStart).trim(),
+      rawJson: extracted.json,
+      warnings: [
+        `Failed to parse review_action_plan JSON: ${err instanceof Error ? err.message : String(err)}`,
+      ],
+    };
+  }
+
+  const normalized = normalizeActionPlanInput(parsedJson);
+  if (
+    normalized &&
+    typeof normalized === 'object' &&
+    !Array.isArray(normalized) &&
+    Array.isArray((normalized as Record<string, unknown>).draft_comments)
+  ) {
+    const obj = normalized as Record<string, unknown>;
+    const rawComments = obj.draft_comments as unknown[];
+    const validComments: unknown[] = [];
+    rawComments.forEach((entry, idx) => {
+      const checked = ActionPlanDraftCommentSchema.safeParse(entry);
+      if (checked.success) {
+        validComments.push(checked.data);
+      } else {
+        warnings.push(
+          `Dropped invalid draft_comments[${idx}]: ${checked.error.issues.map((iss) => `${iss.path.join('.')}: ${iss.message}`).join('; ')}`,
+        );
+      }
+    });
+    obj.draft_comments = validComments;
+  }
+
+  const validated = ReviewActionPlanSchema.safeParse(normalized);
+  if (!validated.success) {
+    return {
+      actionPlan: null,
+      walkthroughMarkdown: trimmed.slice(0, fenceStart).trim(),
+      rawJson: extracted.json,
+      warnings: [
+        `review_action_plan failed schema validation: ${validated.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`,
+      ],
+    };
+  }
+
+  // Strip the trailing action-plan fence (and any closing ```) from walkthroughMarkdown
+  const afterObject = trimmed.slice(extracted.endIdx);
+  const closingFenceOffset = afterObject.indexOf('```');
+  const tailAfterFence =
+    closingFenceOffset !== -1
+      ? afterObject.slice(closingFenceOffset + 3).trim()
+      : afterObject.trim();
+
+  const beforeFence = trimmed.slice(0, fenceStart).trim();
+  const walkthroughMarkdown = tailAfterFence
+    ? `${beforeFence}\n\n${tailAfterFence}`.trim()
+    : beforeFence;
+
+  return {
+    actionPlan: validated.data,
+    walkthroughMarkdown,
+    rawJson: extracted.json,
+    warnings,
+  };
+}

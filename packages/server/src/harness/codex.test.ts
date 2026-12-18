@@ -1,0 +1,102 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { CodexHarnessDriver } from './codex.js';
+import { HarnessEvent } from './driver.js';
+
+describe('CodexHarnessDriver', () => {
+  let tmpDir: string;
+  let mockScript: string;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'review-hub-codex-'));
+    mockScript = path.join(tmpDir, 'mock-codex.mjs');
+    await fs.writeFile(
+      mockScript,
+      `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  const args = process.argv.slice(2);
+  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'codex-thread-9' }));
+  console.log(JSON.stringify({ type: 'item.started', item: { type: 'command_execution', command: 'rg foo src/' } }));
+  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Codex review done: ' + args[0] } }));
+  console.log(JSON.stringify({ type: 'turn.completed' }));
+});
+`,
+      'utf8',
+    );
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('invokes codex in --sandbox read-only mode and supports exec resume', async () => {
+    const recordedArgs: string[][] = [];
+    const driver = new CodexHarnessDriver({
+      spawnFn: (_cmd, args, opts) => {
+        recordedArgs.push(args);
+        return spawn(process.execPath, [mockScript, ...args], opts);
+      },
+      execFileFn: async () => ({ stdout: 'codex-cli 0.25.0\n', stderr: '' }),
+    });
+
+    expect(await driver.detect()).toEqual({
+      available: true,
+      version: 'codex-cli 0.25.0',
+    });
+
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review PR',
+      readOnly: true,
+      model: 'gpt-5-codex',
+    })) {
+      events.push(ev);
+    }
+
+    expect(recordedArgs[0]).toEqual([
+      'exec',
+      '--json',
+      '--sandbox',
+      'read-only',
+      '--skip-git-repo-check',
+      '-m',
+      'gpt-5-codex',
+      '-',
+    ]);
+    expect(events.find((e) => e.type === 'session_id')).toEqual({
+      type: 'session_id',
+      sessionId: 'codex-thread-9',
+    });
+    expect(events.find((e) => e.type === 'tool_call')).toMatchObject({
+      type: 'tool_call',
+      toolName: 'command_execution',
+    });
+    expect(events.find((e) => e.type === 'done')).toEqual({
+      type: 'done',
+      fullText: 'Codex review done: exec',
+      stopReason: 'end_turn',
+    });
+
+    for await (const _ of driver.sendFollowUp({
+      sessionId: 'codex-thread-9',
+      cwd: tmpDir,
+      prompt: 'Follow-up',
+    })) {
+      // consume
+    }
+    expect(recordedArgs[1]).toEqual([
+      'exec',
+      'resume',
+      '--json',
+      '--sandbox',
+      'read-only',
+      'codex-thread-9',
+      '-',
+    ]);
+  });
+});

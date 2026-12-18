@@ -1,0 +1,228 @@
+#!/usr/bin/env node
+import { loadConfig } from './config.js';
+import { ReviewRunner } from './core/review-runner.js';
+import { WorktreeManager } from './core/worktree.js';
+import { GitHubForgeProvider } from './forge/github.js';
+import { createDefaultHarnessRegistry } from './harness/registry.js';
+import { ReviewHubStore } from './store/db.js';
+
+function printUsage(): void {
+  console.log(
+    [
+      'Review Hub CLI (local-first AI PR review cockpit)',
+      '',
+      'Usage:',
+      '  review-hub doctor',
+      '  review-hub inbox [--limit <n>]',
+      '  review-hub pr <url|owner/repo#num> [--harness <id>] [--model <id>]',
+    ].join('\n'),
+  );
+}
+
+function getFlagValue(args: string[], flag: string): string | undefined {
+  const idx = args.indexOf(flag);
+  if (idx !== -1 && idx + 1 < args.length) {
+    return args[idx + 1];
+  }
+  return undefined;
+}
+
+function extractPositionalArgs(
+  args: string[],
+  valueFlags: ReadonlySet<string>,
+): string[] {
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg) continue;
+    if (arg.startsWith('-')) {
+      if (valueFlags.has(arg) && i + 1 < args.length) {
+        i += 1;
+      }
+      continue;
+    }
+    positional.push(arg);
+  }
+  return positional;
+}
+
+async function runDoctor(): Promise<number> {
+  const config = await loadConfig();
+  const forge = new GitHubForgeProvider();
+  const registry = createDefaultHarnessRegistry(config);
+
+  const [auth, harnesses] = await Promise.all([
+    forge.checkAuth(),
+    registry.detectAll(),
+  ]);
+
+  console.log('GitHub Auth:');
+  if (auth.authenticated) {
+    console.log(`  ✓ authenticated as @${auth.username} (${auth.host})`);
+  } else {
+    console.log(`  ✗ not authenticated (${auth.reason ?? 'unknown error'})`);
+  }
+
+  console.log('\nDetected Coding Agent Harnesses:');
+  for (const h of harnesses) {
+    if (h.available) {
+      console.log(`  ✓ ${h.id} (${h.label}) — ${h.version ?? 'available'}`);
+    } else {
+      console.log(`  - ${h.id} (${h.label}) — unavailable (${h.reason ?? 'not installed'})`);
+    }
+  }
+
+  return auth.authenticated ? 0 : 1;
+}
+
+async function runInbox(args: string[]): Promise<number> {
+  const limitRaw = getFlagValue(args, '--limit');
+  const limit = limitRaw ? Number(limitRaw) : 20;
+  const forge = new GitHubForgeProvider();
+  const store = new ReviewHubStore();
+
+  try {
+    const prs = await forge.listReviewRequests({
+      limit: Number.isFinite(limit) && limit > 0 ? limit : 20,
+    });
+    const states = store.listPrStates(prs.map((p) => p.id));
+    const stateMap = new Map(states.map((s) => [s.prId, s]));
+
+    if (prs.length === 0) {
+      console.log('No open PRs currently requesting your review.');
+      return 0;
+    }
+
+    for (const pr of prs) {
+      const local = stateMap.get(pr.id);
+      const star = local?.starred ? '★ ' : '';
+      const aiVerdict = local?.latestVerdict ?? 'Unreviewed';
+      console.log(
+        `${star}${pr.owner}/${pr.repo}#${pr.number} [${aiVerdict}] (${pr.ciStatus}, +${pr.additions} -${pr.deletions}) — ${pr.title}`,
+      );
+    }
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+async function runPrReview(args: string[]): Promise<number> {
+  const target = extractPositionalArgs(
+    args,
+    new Set(['--harness', '--model']),
+  )[0];
+  if (!target) {
+    console.error('Error: missing PR URL or owner/repo#number');
+    printUsage();
+    return 1;
+  }
+
+  const harnessId = getFlagValue(args, '--harness');
+  const model = getFlagValue(args, '--model');
+
+  const config = await loadConfig();
+  const forge = new GitHubForgeProvider();
+  const parsed = forge.parsePrUrl(target);
+  if (!parsed) {
+    console.error(`Error: invalid PR reference '${target}'`);
+    return 1;
+  }
+
+  const store = new ReviewHubStore();
+  const worktrees = new WorktreeManager({
+    getAuthToken: () => forge.getToken().catch(() => null),
+  });
+  const harnesses = createDefaultHarnessRegistry(config);
+  const runner = new ReviewRunner({
+    forge,
+    store,
+    worktrees,
+    harnesses,
+    config,
+  });
+
+  try {
+    const res = await runner.reviewPullRequest({
+      owner: parsed.owner,
+      repo: parsed.repo,
+      number: parsed.number,
+      harnessId,
+      model,
+      onEvent: (ev) => {
+        if (ev.type === 'session_started') {
+          process.stderr.write(
+            `[review-hub] Started ${ev.harnessId} review session ${ev.sessionId} for ${ev.prId}\n`,
+          );
+        } else if (ev.type === 'tool_call') {
+          process.stderr.write(
+            `[tool] ${ev.toolName}${ev.inputSummary ? ` (${ev.inputSummary})` : ''}\n`,
+          );
+        } else if (ev.type === 'permission_request') {
+          process.stderr.write(
+            `[perm] ${ev.granted ? 'ALLOWED' : 'DENIED'} ${ev.toolName}${ev.reason ? ` — ${ev.reason}` : ''}\n`,
+          );
+        }
+      },
+    });
+
+    console.log(`\nPR: ${res.pr.owner}/${res.pr.repo}#${res.pr.number} — ${res.pr.title}`);
+    console.log(`Worktree: ${res.worktreePath}`);
+    console.log(`Rules Discovered: ${res.rules.files.map((f) => f.relativePath).join(', ') || 'none'}`);
+    console.log(`Session ID: ${res.session.id} (harness=${res.session.harnessId})`);
+
+    if (res.actionPlan) {
+      console.log(`Verdict: ${res.actionPlan.verdict} | Risk: ${res.actionPlan.risk}`);
+      console.log(`Summary: ${res.actionPlan.summary}`);
+      console.log(`\nLocal Draft Comments (${res.drafts.length}):`);
+      for (const d of res.drafts) {
+        console.log(`  - [${d.severity}] ${d.file}:${d.line} (${d.side}): ${d.body}`);
+      }
+    } else {
+      console.log('Verdict: (no structured action plan parsed)');
+    }
+
+    if (res.warnings.length > 0) {
+      console.log(`\nWarnings: ${res.warnings.join('; ')}`);
+    }
+
+    console.log('\n--- Walkthrough ---\n');
+    console.log(res.session.walkthroughMarkdown);
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+  const cmd = argv[0];
+  const rest = argv.slice(1);
+
+  if (!cmd || cmd === '--help' || cmd === '-h') {
+    printUsage();
+    process.exitCode = 0;
+    return;
+  }
+
+  switch (cmd) {
+    case 'doctor':
+      process.exitCode = await runDoctor();
+      return;
+    case 'inbox':
+      process.exitCode = await runInbox(rest);
+      return;
+    case 'pr':
+      process.exitCode = await runPrReview(rest);
+      return;
+    default:
+      console.error(`Unknown command: ${cmd}`);
+      printUsage();
+      process.exitCode = 1;
+  }
+}
+
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exitCode = 1;
+});

@@ -1,0 +1,184 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildFollowUpPrompt,
+  buildInitialReviewPrompt,
+  parseReviewActionPlan,
+} from './action-plan.js';
+
+describe('action-plan parser & prompt builder', () => {
+  it('parses json:review_action_plan even when message strings contain triple backticks', () => {
+    const agentOutput = [
+      '1. Summary: Adds a token parser.',
+      '',
+      '## Architecture Walkthrough',
+      'Checked `src/parser.ts` and all callers.',
+      '',
+      '```json:review_action_plan',
+      '{',
+      '  "verdict": "Needs Work",',
+      '  "risk": "High",',
+      '  "summary": "Handles tokens safely except for missing null guard.",',
+      '  "draft_comments": [',
+      '    {',
+      '      "file": "src/parser.ts",',
+      '      "line": 42,',
+      '      "side": "RIGHT",',
+      '      "severity": "blocking",',
+      '      "message": "Guard null input before parsing. Example:\\n```ts\\nif (!input) return null;\\n```\\nThat avoids TypeError."',
+      '    }',
+      '  ],',
+      '  "resolve_thread_ids": ["TH_123"]',
+      '}',
+      '```',
+    ].join('\n');
+
+    const parsed = parseReviewActionPlan(agentOutput);
+    expect(parsed.warnings).toEqual([]);
+    expect(parsed.actionPlan).toEqual({
+      verdict: 'Needs Work',
+      risk: 'High',
+      summary: 'Handles tokens safely except for missing null guard.',
+      draft_comments: [
+        {
+          file: 'src/parser.ts',
+          line: 42,
+          side: 'RIGHT',
+          severity: 'blocking',
+          message:
+            'Guard null input before parsing. Example:\n```ts\nif (!input) return null;\n```\nThat avoids TypeError.',
+        },
+      ],
+      resolve_thread_ids: ['TH_123'],
+    });
+    expect(parsed.walkthroughMarkdown).toContain('## Architecture Walkthrough');
+    expect(parsed.walkthroughMarkdown).not.toContain('json:review_action_plan');
+  });
+
+  it('falls back to generic ```json fence and normalizes casing variants', () => {
+    const output = [
+      'Looks good overall.',
+      '',
+      '```json',
+      '{',
+      '  "verdict": "lgtm with nits",',
+      '  "risk": "low",',
+      '  "summary": "Clean refactor.",',
+      '  "draft_comments": [',
+      '    { "file": "a.ts", "line": "7", "side": "right", "severity": "NIT", "message": "nit: rename x" }',
+      '  ]',
+      '}',
+      '```',
+    ].join('\n');
+
+    const parsed = parseReviewActionPlan(output);
+    expect(parsed.actionPlan).toMatchObject({
+      verdict: 'LGTM with Nits',
+      risk: 'Low',
+      draft_comments: [
+        { file: 'a.ts', line: 7, side: 'RIGHT', severity: 'nit', message: 'nit: rename x' },
+      ],
+    });
+    expect(parsed.warnings.length).toBeGreaterThan(0);
+  });
+
+  it('returns null actionPlan with warning when JSON is malformed or missing', () => {
+    const missing = parseReviewActionPlan('Just prose without JSON.');
+    expect(missing.actionPlan).toBeNull();
+    expect(missing.walkthroughMarkdown).toBe('Just prose without JSON.');
+    expect(missing.warnings).toHaveLength(1);
+
+    const broken = parseReviewActionPlan(
+      'Walkthrough\n```json:review_action_plan\n{ "verdict": "LGTM", \n```',
+    );
+    expect(broken.actionPlan).toBeNull();
+    expect(broken.walkthroughMarkdown).toBe('Walkthrough');
+  });
+
+  it('builds initial and follow-up prompts cleanly', () => {
+    const initial = buildInitialReviewPrompt({
+      pr: {
+        id: 'github:acme/app#5',
+        forge: 'github',
+        owner: 'acme',
+        repo: 'app',
+        number: 5,
+        title: 'Add cache',
+        url: 'https://github.com/acme/app/pull/5',
+        state: 'OPEN',
+        isDraft: false,
+        author: { login: 'alice' },
+        baseRef: 'main',
+        headRef: 'feat/cache',
+        baseSha: '1111111',
+        headSha: '2222222',
+        additions: 10,
+        deletions: 2,
+        changedFiles: 1,
+        ciStatus: 'SUCCESS',
+        reviewState: 'NONE',
+        createdAt: '2026-12-17T00:00:00Z',
+        updatedAt: '2026-12-17T00:00:00Z',
+        labels: [],
+        body: 'Implements TTL cache.',
+        nodeId: 'PR_5',
+        commitsCount: 1,
+      },
+      diff: {
+        prId: 'github:acme/app#5',
+        baseSha: '1111111',
+        headSha: '2222222',
+        rawDiff: 'diff --git a/a.ts b/a.ts\n+export const x = 1;',
+        files: [
+          {
+            path: 'a.ts',
+            status: 'modified',
+            additions: 1,
+            deletions: 0,
+            patch: '',
+            isBinary: false,
+          },
+        ],
+      },
+      threads: [],
+      rules: { files: [], combinedPromptSection: '' },
+    });
+    expect(initial).toContain('acme/app#5');
+    expect(initial).toContain('json:review_action_plan');
+
+    const followUp = buildFollowUpPrompt({
+      question: 'Is line 42 reachable with null?',
+      currentDrafts: [],
+    });
+    expect(followUp).toContain('Is line 42 reachable with null?');
+    expect(followUp).toContain('\n```json:review_action_plan\n');
+  });
+
+  it('parses case-insensitive fence and keeps valid comments when one draft_comment is malformed', () => {
+    const output = [
+      'Walkthrough text.',
+      '',
+      '```JSON:review_action_plan',
+      '{',
+      '  "verdict": "LGTM with Nits",',
+      '  "risk": "Low",',
+      '  "summary": "Mostly clean.",',
+      '  "draft_comments": [',
+      '    { "file": "src/bad.ts", "line": 0, "message": "Invalid line 0" },',
+      '    { "file": "src/good.ts", "line": 12, "side": "RIGHT", "severity": "nit", "message": "Valid nit" }',
+      '  ]',
+      '}',
+      '```',
+    ].join('\n');
+
+    const parsed = parseReviewActionPlan(output);
+    expect(parsed.actionPlan).toMatchObject({
+      verdict: 'LGTM with Nits',
+      risk: 'Low',
+      draft_comments: [
+        { file: 'src/good.ts', line: 12, severity: 'nit', message: 'Valid nit' },
+      ],
+    });
+    expect(parsed.warnings).toHaveLength(1);
+    expect(parsed.warnings[0]).toContain('Dropped invalid draft_comments[0]');
+  });
+});

@@ -1,0 +1,247 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { AcpHarnessDriver, isReadOnlyToolCall } from './acp.js';
+import { HarnessEvent } from './driver.js';
+
+describe('AcpHarnessDriver', () => {
+  let tmpDir: string;
+  let mockServerPath: string;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'review-hub-acp-'));
+    mockServerPath = path.join(tmpDir, 'mock-acp-server.mjs');
+    await fs.writeFile(
+      mockServerPath,
+      `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
+let permResults = [];
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { sessionCapabilities: { resume: {} } },
+      },
+    });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'acp-sess-1' } });
+  } else if (msg.method === 'session/resume') {
+    // Emit a history replay update that client must suppress during resume
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: msg.params.sessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'STALE_HISTORY' } },
+      },
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  } else if (msg.method === 'session/set_model') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  } else if (msg.method === 'session/prompt') {
+    const sid = msg.params.sessionId;
+    const text = msg.params.prompt?.[0]?.text ?? '';
+    if (text.includes('WAIT_ABORT')) {
+      return;
+    }
+    if (text.includes('FOLLOW_UP')) {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: sid,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Follow-up verified.' } },
+        },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      return;
+    }
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'read_file', kind: 'read', rawInput: { path: 'a.ts' } },
+      },
+    });
+    // Ask permission for read_file (should be granted) and write_file (should be denied)
+    send({
+      jsonrpc: '2.0',
+      id: 'perm-1',
+      method: 'session/request_permission',
+      params: {
+        sessionId: sid,
+        toolCall: { title: 'read_file', kind: 'read' },
+        options: [{ optionId: 'allow_1', kind: 'allow_once' }, { optionId: 'reject_1', kind: 'reject_once' }],
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      id: 'perm-2',
+      method: 'session/request_permission',
+      params: {
+        sessionId: sid,
+        toolCall: { title: 'write_file', kind: 'edit' },
+        options: [{ optionId: 'allow_2', kind: 'allow_once' }, { optionId: 'reject_2', kind: 'reject_once' }],
+      },
+    });
+    setTimeout(() => {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: sid,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Review OK: ' + permResults.join(',') } },
+        },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    }, 30);
+  } else if (msg.id === 'perm-1' || msg.id === 'perm-2') {
+    permResults.push(msg.id + '=' + msg.result?.outcome?.optionId);
+  }
+});
+`,
+      'utf8',
+    );
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('classifies read-only vs mutating ACP tool calls strictly', () => {
+    expect(isReadOnlyToolCall({ kind: 'read', title: 'read_file' }).allowed).toBe(true);
+    expect(isReadOnlyToolCall({ kind: 'read', name: 'read_file', title: 'File src/create_user.ts' }).allowed).toBe(true);
+    expect(isReadOnlyToolCall({ kind: 'search', title: 'grep_search' }).allowed).toBe(true);
+    expect(isReadOnlyToolCall({ kind: 'edit', title: 'replace_file_content' }).allowed).toBe(false);
+    expect(isReadOnlyToolCall({ kind: 'execute', title: 'run_command' }).allowed).toBe(false);
+    expect(isReadOnlyToolCall({ kind: 'read', title: 'write_file' }).allowed).toBe(false);
+    expect(isReadOnlyToolCall({ kind: 'read', name: 'write_file', title: 'File src/app.ts' }).allowed).toBe(false);
+  });
+
+  it('runs initialize -> session/new -> permissions -> stream -> session/resume cleanly', async () => {
+    const driver = new AcpHarnessDriver({
+      id: 'mock-acp',
+      label: 'Mock ACP',
+      command: process.execPath,
+      args: [mockServerPath],
+      detectArgs: ['-e', 'console.log("1.0.0")'],
+      spawnFn: (cmd, args, opts) => spawn(cmd, args, opts),
+    });
+
+    const detected = await driver.detect();
+    expect(detected).toEqual({ available: true, version: '1.0.0' });
+
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review PR',
+      readOnly: true,
+      model: 'gemini-4-neon',
+    })) {
+      events.push(ev);
+    }
+
+    expect(events.find((e) => e.type === 'session_id')).toEqual({
+      type: 'session_id',
+      sessionId: 'acp-sess-1',
+    });
+    expect(events.find((e) => e.type === 'tool_call')).toMatchObject({
+      type: 'tool_call',
+      toolName: 'read_file',
+    });
+    const perms = events.filter((e) => e.type === 'permission_request');
+    expect(perms).toHaveLength(2);
+    expect(perms[0]).toMatchObject({ toolName: 'read_file', granted: true });
+    expect(perms[1]).toMatchObject({ toolName: 'write_file', granted: false });
+
+    const done = events.find((e) => e.type === 'done');
+    expect(done).toEqual({
+      type: 'done',
+      fullText: 'Review OK: perm-1=allow_1,perm-2=reject_2',
+      stopReason: 'end_turn',
+    });
+
+    // Follow-up resumes session and suppresses stale history replay
+    const followUpEvents: HarnessEvent[] = [];
+    for await (const ev of driver.sendFollowUp({
+      sessionId: 'acp-sess-1',
+      cwd: tmpDir,
+      prompt: 'FOLLOW_UP question',
+    })) {
+      followUpEvents.push(ev);
+    }
+    const followDone = followUpEvents.find((e) => e.type === 'done');
+    expect(followDone).toEqual({
+      type: 'done',
+      fullText: 'Follow-up verified.',
+      stopReason: 'end_turn',
+    });
+  });
+
+  it('aborts an in-flight ACP session via AbortSignal', async () => {
+    const driver = new AcpHarnessDriver({
+      id: 'mock-acp',
+      label: 'Mock ACP',
+      command: process.execPath,
+      args: [mockServerPath],
+      spawnFn: (cmd, args, opts) => spawn(cmd, args, opts),
+    });
+
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 80);
+
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'WAIT_ABORT',
+      readOnly: true,
+      signal: ac.signal,
+    })) {
+      events.push(ev);
+    }
+
+    const errEv = events.find((e) => e.type === 'error');
+    expect(errEv).toBeDefined();
+  });
+
+  it('does not spawn process when AbortSignal is already aborted', async () => {
+    let spawned = false;
+    const driver = new AcpHarnessDriver({
+      id: 'mock-acp',
+      label: 'Mock ACP',
+      command: process.execPath,
+      args: [mockServerPath],
+      spawnFn: (cmd, args, opts) => {
+        spawned = true;
+        return spawn(cmd, args, opts);
+      },
+    });
+
+    const ac = new AbortController();
+    ac.abort();
+
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review',
+      readOnly: true,
+      signal: ac.signal,
+    })) {
+      events.push(ev);
+    }
+
+    expect(spawned).toBe(false);
+    expect(events[0]?.type).toBe('error');
+  });
+});
