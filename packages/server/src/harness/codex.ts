@@ -16,8 +16,13 @@ import {
 
 const execFileAsync = promisify(nodeExecFile);
 
+const DEFAULT_MACOS_CODEX_PATHS = [
+  '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
+];
+
 export interface CodexHarnessDriverOptions {
   command?: string;
+  fallbackCommands?: string[];
   env?: NodeJS.ProcessEnv;
   spawnFn?: SpawnFn;
   execFileFn?: ExecFileFn;
@@ -28,12 +33,20 @@ export class CodexHarnessDriver implements HarnessDriver {
   readonly label = 'OpenAI Codex CLI';
   readonly kind = 'codex' as const;
   private readonly command: string;
+  private resolvedCommand: string;
+  private readonly fallbackCommands: string[];
   private readonly env?: NodeJS.ProcessEnv;
   private readonly spawnFn: SpawnFn;
   private readonly execFileFn: ExecFileFn;
 
   constructor(opts: CodexHarnessDriverOptions = {}) {
     this.command = opts.command ?? 'codex';
+    this.resolvedCommand = this.command;
+    this.fallbackCommands =
+      opts.fallbackCommands ??
+      (!opts.command && process.platform === 'darwin'
+        ? DEFAULT_MACOS_CODEX_PATHS
+        : []);
     this.env = opts.env;
     this.spawnFn =
       opts.spawnFn ??
@@ -55,27 +68,35 @@ export class CodexHarnessDriver implements HarnessDriver {
   }
 
   async detect(): Promise<HarnessDetectResult> {
-    try {
-      const { stdout, stderr } = await this.execFileFn(
-        this.command,
-        ['--version'],
-        { env: { ...process.env, ...(this.env ?? {}) } },
-      );
-      const line = (stdout || stderr).trim().split(/\r?\n/)[0]?.trim();
-      return {
-        available: true,
-        version: line || 'available',
-      };
-    } catch (err) {
-      const e = err as NodeJS.ErrnoException;
-      return {
-        available: false,
-        reason:
-          e.code === 'ENOENT'
-            ? `Command '${this.command}' not found in PATH`
-            : e.message,
-      };
+    const candidates = [this.command, ...this.fallbackCommands];
+    for (const candidate of candidates) {
+      try {
+        const { stdout, stderr } = await this.execFileFn(
+          candidate,
+          ['--version'],
+          { env: { ...process.env, ...(this.env ?? {}) } },
+        );
+        this.resolvedCommand = candidate;
+        const line = (stdout || stderr).trim().split(/\r?\n/)[0]?.trim();
+        return {
+          available: true,
+          version: line || 'available',
+        };
+      } catch (err) {
+        const e = err as NodeJS.ErrnoException;
+        if (e.code === 'ENOENT') {
+          continue;
+        }
+        return {
+          available: false,
+          reason: e.message,
+        };
+      }
     }
+    return {
+      available: false,
+      reason: `Command '${this.command}' not found in PATH`,
+    };
   }
 
   startSession(opts: HarnessStartSessionOptions): AsyncIterable<HarnessEvent> {
@@ -88,7 +109,14 @@ export class CodexHarnessDriver implements HarnessDriver {
   }
 
   sendFollowUp(opts: HarnessFollowUpOptions): AsyncIterable<HarnessEvent> {
-    const args = ['exec', 'resume', '--json', '--sandbox', 'read-only'];
+    const args = [
+      'exec',
+      '--sandbox',
+      'read-only',
+      'resume',
+      '--json',
+      '--skip-git-repo-check',
+    ];
     if (opts.model) {
       args.push('-m', opts.model);
     }
@@ -120,7 +148,7 @@ export class CodexHarnessDriver implements HarnessDriver {
       return;
     }
 
-    const proc = this.spawnFn(this.command, args, {
+    const proc = this.spawnFn(this.resolvedCommand, args, {
       cwd,
       env: { ...process.env, ...(this.env ?? {}) },
       stdio: ['pipe', 'pipe', 'pipe'],

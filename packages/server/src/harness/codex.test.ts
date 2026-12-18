@@ -91,12 +91,50 @@ process.stdin.on('end', () => {
     }
     expect(recordedArgs[1]).toEqual([
       'exec',
-      'resume',
-      '--json',
       '--sandbox',
       'read-only',
+      'resume',
+      '--json',
+      '--skip-git-repo-check',
       'codex-thread-9',
       '-',
     ]);
+  });
+
+  it('falls back to configured fallbackCommands when codex is not in PATH', async () => {
+    const spawnedCommands: string[] = [];
+    const driver = new CodexHarnessDriver({
+      fallbackCommands: ['/mock/chatgpt/codex'],
+      spawnFn: (cmd, args, opts) => {
+        spawnedCommands.push(cmd);
+        return spawn(process.execPath, [mockScript, ...args], opts);
+      },
+      execFileFn: async (file) => {
+        if (file === 'codex') {
+          const err = new Error('spawn codex ENOENT') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }
+        if (file === '/mock/chatgpt/codex') {
+          return { stdout: 'codex-cli 0.169.0\n', stderr: '' };
+        }
+        throw new Error(`Unexpected command: ${file}`);
+      },
+    });
+
+    expect(await driver.detect()).toEqual({
+      available: true,
+      version: 'codex-cli 0.169.0',
+    });
+
+    for await (const _ of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review PR',
+      readOnly: true,
+    })) {
+      // consume
+    }
+
+    expect(spawnedCommands).toEqual(['/mock/chatgpt/codex']);
   });
 });
