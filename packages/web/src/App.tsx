@@ -122,6 +122,10 @@ export function App() {
   const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
   const [runningJobId, setRunningJobId] = useState<string | null>(null);
   const [isReviewRunning, setIsReviewRunning] = useState(false);
+  const [isFollowUpRunning, setIsFollowUpRunning] = useState(false);
+  const [pendingFollowUpQuestion, setPendingFollowUpQuestion] = useState<string | null>(
+    null,
+  );
   const [crossCheckRunning, setCrossCheckRunning] = useState(false);
   const [crossCheckProgress, setCrossCheckProgress] = useState<
     Record<string, 'started' | 'completed' | 'failed'>
@@ -141,6 +145,8 @@ export function App() {
   crossCheckRunningRef.current = crossCheckRunning;
   const inboxRequestIdRef = useRef(0);
   const bundleRequestIdRef = useRef(0);
+  const followUpSectionRef = useRef<HTMLDivElement | null>(null);
+  const followUpInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [publishMode, setPublishMode] = useState<'pending' | 'publish' | null>(
     null,
@@ -178,6 +184,8 @@ export function App() {
     setActiveTab(nextTab);
     if (nextTab === 'files') {
       setFilesTabVisitSeq((s) => s + 1);
+    } else {
+      setChatDrawerOpen(false);
     }
   }, []);
 
@@ -264,6 +272,9 @@ export function App() {
 
   useEffect(() => {
     setIsReviewRunning(false);
+    setIsFollowUpRunning(false);
+    setPendingFollowUpQuestion(null);
+    setChatDrawerOpen(false);
     setCrossCheckRunning(false);
     setCrossCheckProgress({});
     setCrossCheckResult(null);
@@ -326,6 +337,8 @@ export function App() {
             (ev.session.id === curSid || (curPr && ev.session.prId === curPr.prId))
           ) {
             setIsReviewRunning(false);
+            setIsFollowUpRunning(false);
+            setPendingFollowUpQuestion(null);
             setRunningSessionId(null);
             setRunningJobId(null);
             setStreamingText('');
@@ -361,6 +374,8 @@ export function App() {
         } else if (ev.type === 'session_error') {
           if (!crossCheckRunningRef.current && (!curSid || ev.sessionId === curSid)) {
             setIsReviewRunning(false);
+            setIsFollowUpRunning(false);
+            setPendingFollowUpQuestion(null);
             setRunningSessionId(null);
             setRunningJobId(null);
             showToast(ev.error);
@@ -371,6 +386,8 @@ export function App() {
             (curPr && ev.prId === curPr.prId)
           ) {
             setIsReviewRunning(false);
+            setIsFollowUpRunning(false);
+            setPendingFollowUpQuestion(null);
             setCrossCheckRunning(false);
             setRunningSessionId(null);
             setRunningJobId(null);
@@ -401,7 +418,56 @@ export function App() {
     [bundle, showToast],
   );
 
-  // Keyboard shortcuts: j/k PR nav, 1/2 tabs, c Ask AI drawer, s star, d focus diff, Esc
+  const activeSession = bundle?.sessions[0] ?? null;
+  const activeMessages = activeSession
+    ? (bundle?.messagesBySession[activeSession.id] ?? [])
+    : [];
+  const followUpCount = Math.max(0, activeMessages.length - 2);
+  const canFollowUp = Boolean(activeSession?.externalSessionId);
+
+  const handleToggleFollowUp = useCallback(() => {
+    if (!canFollowUp && followUpCount === 0) {
+      showToast('Run a review first to ask follow-up questions');
+      return;
+    }
+    if (activeTab === 'report') {
+      followUpSectionRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+      followUpInputRef.current?.focus();
+    } else {
+      setChatDrawerOpen((o) => !o);
+    }
+  }, [canFollowUp, followUpCount, activeTab, showToast]);
+
+  const handleSendFollowUp = useCallback(
+    async (q: string) => {
+      if (!activeSession) return;
+      setIsFollowUpRunning(true);
+      setPendingFollowUpQuestion(q);
+      setRunningSessionId(activeSession.id);
+      runningSessionIdRef.current = activeSession.id;
+      setStreamingText('');
+      setLiveActivity([]);
+      try {
+        const started = await sendSessionFollowUp(activeSession.id, {
+          question: q,
+          model: modelInput.trim() || undefined,
+        });
+        setRunningJobId(started.jobId);
+      } catch (err) {
+        setIsFollowUpRunning(false);
+        setPendingFollowUpQuestion(null);
+        setRunningJobId(null);
+        setRunningSessionId(null);
+        showToast(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [activeSession, modelInput, showToast],
+  );
+
+  // Keyboard shortcuts: j/k PR nav, 1/2 tabs, c follow-up, s star, d focus diff, Esc
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -449,7 +515,7 @@ export function App() {
         });
       } else if (e.key === 'c') {
         e.preventDefault();
-        setChatDrawerOpen((o) => !o);
+        handleToggleFollowUp();
       } else if (e.key === '1') {
         e.preventDefault();
         switchTab('report');
@@ -463,12 +529,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [inbox, selectedRef, handleToggleStar, switchTab]);
-
-  const activeSession = bundle?.sessions[0] ?? null;
-  const activeMessages = activeSession
-    ? (bundle?.messagesBySession[activeSession.id] ?? [])
-    : [];
+  }, [inbox, selectedRef, handleToggleStar, switchTab, handleToggleFollowUp]);
 
   const harnesses: HarnessInfo[] = useMemo(
     () => health?.harnesses ?? [],
@@ -487,7 +548,7 @@ export function App() {
       }),
     );
 
-    if (isReviewRunning && liveActivity.length > 0) {
+    if ((isReviewRunning || isFollowUpRunning) && liveActivity.length > 0) {
       if (runningSessionId && activeSession?.id === runningSessionId) {
         return [...persisted, ...liveActivity];
       }
@@ -498,7 +559,7 @@ export function App() {
       return persisted;
     }
     return liveActivity;
-  }, [activeSession, isReviewRunning, runningSessionId, liveActivity]);
+  }, [activeSession, isReviewRunning, isFollowUpRunning, runningSessionId, liveActivity]);
 
   const handleRunReview = useCallback(async () => {
     if (!selectedRef) return;
@@ -670,7 +731,6 @@ export function App() {
 
   const drafts = bundle?.drafts ?? [];
   const enabledDraftCount = drafts.filter((d) => d.enabled).length;
-  const followUpCount = Math.max(0, activeMessages.length - 2);
   const showEngineBadges =
     Boolean(crossCheckResult) ||
     drafts.some((d) => d.source === 'consensus' || d.harnessIds.length > 1);
@@ -822,7 +882,7 @@ export function App() {
 
         {bundle ? (
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-            {/* 2-Tab + Split Review Menu + Ask AI Toolbar */}
+            {/* 2-Tab + Split Review Menu + Follow-up Toolbar */}
             <HarnessToolbar
               activeTab={activeTab}
               onSelectTab={switchTab}
@@ -836,13 +896,15 @@ export function App() {
               modelInput={modelInput}
               onChangeModelInput={setModelInput}
               isRunning={isReviewRunning}
+              isFollowUpRunning={isFollowUpRunning}
+              canFollowUp={canFollowUp}
               crossCheckRunning={crossCheckRunning}
               crossCheckProgress={crossCheckProgress}
               deltaAvailable={bundle.deltaInfo?.available ?? false}
               lastReviewedSha={bundle.deltaInfo?.lastReviewedSha ?? null}
               onVerifyFixes={handleVerifyFixes}
               chatDrawerOpen={chatDrawerOpen}
-              onToggleChatDrawer={() => setChatDrawerOpen((o) => !o)}
+              onToggleChatDrawer={handleToggleFollowUp}
               onRunReview={handleRunReview}
               onCancelReview={async () => {
                 try {
@@ -853,6 +915,8 @@ export function App() {
                   }
                 } finally {
                   setIsReviewRunning(false);
+                  setIsFollowUpRunning(false);
+                  setPendingFollowUpQuestion(null);
                   setCrossCheckRunning(false);
                   setCrossCheckProgress({});
                   setRunningJobId(null);
@@ -887,7 +951,7 @@ export function App() {
               }}
             />
 
-            {/* Stage Content + Optional Slide-Over Ask AI Drawer */}
+            {/* Stage Content + Contextual Slide-Over Follow-up Drawer (Files tab only) */}
             <div className="relative flex min-h-0 flex-1 overflow-hidden">
               {activeTab === 'report' && (
                 <ReviewReportView
@@ -908,6 +972,13 @@ export function App() {
                   onJumpToFiles={() => switchTab('files')}
                   onUpdateDraft={handleUpdateDraft}
                   onDeleteDraft={handleDeleteDraft}
+                  messages={activeMessages}
+                  isFollowUpRunning={isFollowUpRunning}
+                  followUpStreamingText={streamingText}
+                  pendingFollowUpQuestion={pendingFollowUpQuestion}
+                  onSendFollowUp={handleSendFollowUp}
+                  followUpSectionRef={followUpSectionRef}
+                  followUpInputRef={followUpInputRef}
                 />
               )}
 
@@ -926,39 +997,23 @@ export function App() {
                 />
               )}
 
-              {chatDrawerOpen && (
-                <ChatPane
-                  variant="drawer"
-                  theme={resolvedTheme}
-                  session={activeSession}
-                  messages={activeMessages}
-                  isRunning={isReviewRunning || crossCheckRunning}
-                  showEngineBadge={showEngineBadges}
-                  streamingText={streamingText}
-                  traceItems={combinedTraceItems}
-                  onClose={() => setChatDrawerOpen(false)}
-                  onSendFollowUp={async (q) => {
-                    if (!activeSession) return;
-                    setIsReviewRunning(true);
-                    setRunningSessionId(activeSession.id);
-                    runningSessionIdRef.current = activeSession.id;
-                    setStreamingText('');
-                    setLiveActivity([]);
-                    try {
-                      const started = await sendSessionFollowUp(activeSession.id, {
-                        question: q,
-                        model: modelInput.trim() || undefined,
-                      });
-                      setRunningJobId(started.jobId);
-                    } catch (err) {
-                      setIsReviewRunning(false);
-                      setRunningJobId(null);
-                      setRunningSessionId(null);
-                      showToast(err instanceof Error ? err.message : String(err));
-                    }
-                  }}
-                />
-              )}
+              {chatDrawerOpen &&
+                activeTab === 'files' &&
+                (canFollowUp || followUpCount > 0) && (
+                  <ChatPane
+                    variant="drawer"
+                    theme={resolvedTheme}
+                    session={activeSession}
+                    messages={activeMessages}
+                    isFollowUpRunning={isFollowUpRunning}
+                    disabled={isReviewRunning || crossCheckRunning}
+                    pendingQuestion={pendingFollowUpQuestion}
+                    showEngineBadge={showEngineBadges}
+                    streamingText={streamingText}
+                    onClose={() => setChatDrawerOpen(false)}
+                    onSendFollowUp={handleSendFollowUp}
+                  />
+                )}
             </div>
 
             {/* Bottom Private Sticky Bar */}
@@ -1078,7 +1133,7 @@ export function App() {
                 </span>
               </li>
               <li className="flex items-center justify-between">
-                <span>Toggle Ask AI Drawer</span>
+                <span>Follow up on Review</span>
                 <kbd className="rh-kbd">c</kbd>
               </li>
               <li className="flex items-center justify-between">

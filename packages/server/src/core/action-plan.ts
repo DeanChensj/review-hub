@@ -119,11 +119,12 @@ export function buildFollowUpPrompt(input: BuildFollowUpPromptInput): string {
     `Reviewer follow-up question:\n${input.question.trim()}`,
     `## Current Active Draft Comments\n${draftsList}`,
     [
-      'Please investigate in the checked-out read-only worktree (using read-only file/search tools only — do NOT modify files or run shell commands/tests), answer the reviewer question clearly, and emit an updated trailing fenced block:',
+      'Please investigate in the checked-out read-only worktree (using read-only file/search tools only — do NOT modify files or run shell commands/tests) and answer the reviewer question clearly and concisely.',
+      'ONLY if your investigation changes the verdict/risk or adds, updates, or removes draft comments, append an updated trailing fenced block reflecting the complete updated review state (keeping valid prior comments):',
       '```json:review_action_plan',
       '{ "verdict": "...", "risk": "...", "summary": "...", "draft_comments": [...], "resolve_thread_ids": [...] }',
       '```',
-      'reflecting the complete updated review state (keeping any valid prior comments unless your investigation changed them).',
+      'If the existing review state and draft comments do not need changes, omit the JSON block and answer in plain prose.',
     ].join('\n'),
   ].join('\n\n');
 }

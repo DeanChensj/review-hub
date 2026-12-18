@@ -219,6 +219,174 @@ describe('ReviewRunner', () => {
     expect(store.getPrState('github:acme/demo#1')?.latestVerdict).toBe('LGTM');
   });
 
+  it('preserves actionPlan, drafts, and pr_state when follow-up returns plain prose', async () => {
+    const mockDriver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.5.17' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: 'ext-prose' };
+        yield {
+          type: 'text_delta',
+          delta: [
+            'Turn 1 walkthrough.',
+            '',
+            '```json:review_action_plan',
+            JSON.stringify({
+              verdict: 'LGTM with Nits',
+              risk: 'Low',
+              summary: 'Adds index export.',
+              draft_comments: [
+                {
+                  file: 'index.ts',
+                  line: 1,
+                  side: 'RIGHT',
+                  severity: 'nit',
+                  message: 'nit: add explicit type',
+                },
+              ],
+              resolve_thread_ids: [],
+            }),
+            '```',
+          ].join('\n'),
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(opts): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: opts.sessionId };
+        yield {
+          type: 'text_delta',
+          delta: 'No callers pass null here; the existing review still holds.',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+    };
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(mockDriver);
+
+    const mockForge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'dev', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Prose follow-up PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/prose',
+          baseSha: headSha,
+          headSha,
+          additions: 1,
+          deletions: 0,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'NONE',
+          createdAt: '2026-12-17T00:00:00Z',
+          updatedAt: '2026-12-17T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_PROSE',
+          commitsCount: 1,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: headSha,
+          headSha,
+          rawDiff: 'diff --git a/index.ts b/index.ts\n+export const x = 1;',
+          files: [
+            {
+              path: 'index.ts',
+              status: 'modified',
+              additions: 1,
+              deletions: 0,
+              patch: '',
+              isBinary: false,
+            },
+          ],
+        };
+      },
+      async getCommitRangeDiff() {
+        throw new Error('not needed');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('not needed');
+      },
+      async publishReview() {
+        throw new Error('not needed');
+      },
+      async resolveReviewThread() {
+        throw new Error('not needed');
+      },
+      parsePrUrl() {
+        return { owner: 'acme', repo: 'demo', number: 4, host: 'github.com' };
+      },
+    };
+
+    const runner = new ReviewRunner({
+      forge: mockForge,
+      store,
+      worktrees: new WorktreeManager({
+        homeDir: path.join(tmpRoot, 'rh-home-prose'),
+      }),
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/demo': localRepo },
+        watchedRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: ['AGENTS.md'],
+      },
+    });
+
+    const turn1 = await runner.reviewPullRequest({
+      owner: 'acme',
+      repo: 'demo',
+      number: 4,
+    });
+    expect(turn1.actionPlan?.verdict).toBe('LGTM with Nits');
+    expect(turn1.drafts).toHaveLength(1);
+
+    const turn2 = await runner.sendFollowUp({
+      sessionId: turn1.session.id,
+      question: 'Can callers pass null?',
+    });
+
+    expect(turn2.answerMarkdown).toBe(
+      'No callers pass null here; the existing review still holds.',
+    );
+    expect(turn2.session.actionPlan).toEqual(turn1.actionPlan);
+    expect(turn2.drafts).toHaveLength(1);
+    expect(turn2.drafts[0]?.body).toBe('nit: add explicit type');
+    expect(store.getPrState('github:acme/demo#4')?.latestVerdict).toBe(
+      'LGTM with Nits',
+    );
+    const messages = store.listSessionMessages(turn1.session.id);
+    expect(messages.at(-1)).toMatchObject({
+      role: 'assistant',
+      content: 'No callers pass null here; the existing review still holds.',
+    });
+  });
+
   it('marks Turn 1 session failed on stream exception and preserves Turn 1 status if follow-up fails', async () => {
     let failFollowUp = false;
     let failStart = true;

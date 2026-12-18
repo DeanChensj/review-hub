@@ -12,7 +12,7 @@
 2. **Bring Your Own Harness (BYO-Agent)**
    - Zero extra API key markups or SaaS accounts. Review Hub auto-detects installed agent CLIs (`agy`, `claude`, `codex`, plus user-defined ACP commands) and dispatches reviews concurrently or interactively.
 3. **High-Density Cockpit**
-   - Built to replace slow multi-page GitHub PR tabs with a 2-column, 2-tab workspace (`AI Review Report` and `Files & Diff`) with inline editable draft strips, collapsible `Ask AI` drawer chat, dual-harness Cross-Check, Delta Verify Fixes, and keyboard shortcuts (`j`/`k`, `1`/`2`, `c`, `s`, `d`, `?`, `Esc`).
+   - Built to replace slow multi-page GitHub PR tabs with a 2-column, 2-tab workspace (`AI Review Report` and `Files & Diff`) with inline editable draft strips, contextual review `Follow-up` (inline on `Report`, drawer on `Files` once a review exists), dual-harness Cross-Check, Delta Verify Fixes, and keyboard shortcuts (`j`/`k`, `1`/`2`, `c`, `s`, `d`, `?`, `Esc`).
 
 ---
 
@@ -55,12 +55,12 @@ packages/
     │   └── tool-trace.ts       # Collapsible 1-line tool/permission trace formatter
     └── components/
         ├── ReviewInbox.tsx     # Triaged PR queue (Needs Work / Nits / LGTM / Unreviewed / Delta pills / Star)
-        ├── HarnessToolbar.tsx  # Report/Files tabs, Run Review / Verify Fixes / Compare popover, Ask AI toggle
-        ├── ReviewReportView.tsx# Verdict/risk/Delta cards, Cross-Check consensus, tool trace, Action Plan
+        ├── HarnessToolbar.tsx  # Report/Files tabs, Run Review / Verify Fixes / Compare popover, contextual Follow-up toggle
+        ├── ReviewReportView.tsx# Verdict/risk/Delta cards, Cross-Check consensus, single tool trace, Action Plan, inline Follow-up
         ├── SplitView.tsx       # File tree + DiffViewer + inline PrivateDraftStrips
         ├── DiffViewer.tsx      # Unified & Split diff viewer with inline draft creation & editing
         ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, `nit:` toggle, delete
-        ├── ChatPane.tsx        # Session follow-up Q&A + live plan refresh
+        ├── ChatPane.tsx        # Review Follow-up Q&A (inline in Report or contextual drawer in Files)
         ├── PrivateStickyBar.tsx# Explicit local-to-GitHub action bar
         ├── PublishModal.tsx    # Confirm Pending or Publish/Approve + AI-suggested thread resolution
         ├── PrecisionStatsPanel.tsx # 100% local per-harness acceptance telemetry modal
@@ -98,7 +98,8 @@ flowchart LR
    - Streams `text_delta`, `tool_call`, `permission_request`, `session_id`, `done`, and `error` events over SSE (`/api/events`).
    - Persists compact `toolTrace` entries alongside the session for collapsible post-review inspection.
 5. **Structured Output Parsing (`action-plan.ts`)**:
-   - Every review, delta verification, and follow-up prompt ends with a fenced ```` ```json:review_action_plan ```` block containing `verdict`, `risk`, `summary`, `draft_comments`, and optional `resolve_thread_ids`.
+   - Every initial review and delta verification prompt ends with a fenced ```` ```json:review_action_plan ```` block containing `verdict`, `risk`, `summary`, `draft_comments`, and optional `resolve_thread_ids`.
+   - Follow-up prompts ask the agent to emit `json:review_action_plan` **only** when findings, verdict, or risk actually change; plain-prose answers preserve the existing action plan, drafts, and PR state.
    - Uses a string/escape-aware character state machine rather than a naive regex so embedded triple-backtick code fences inside a comment's JSON string never terminate extraction early.
    - Reconciles `draft_comments` against existing active drafts without overwriting manual edits or toggled-off items.
 

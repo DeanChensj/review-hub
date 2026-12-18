@@ -150,6 +150,8 @@ describe('action-plan parser & prompt builder', () => {
       currentDrafts: [],
     });
     expect(followUp).toContain('Is line 42 reachable with null?');
+    expect(followUp).toContain('ONLY if');
+    expect(followUp).toContain('omit the JSON block');
     expect(followUp).toContain('\n```json:review_action_plan\n');
   });
 
