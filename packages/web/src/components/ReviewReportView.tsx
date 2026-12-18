@@ -30,6 +30,7 @@ interface ReviewReportViewProps {
   drafts: DraftComment[];
   isRunning: boolean;
   crossCheckRunning?: boolean;
+  showEngineBadges?: boolean;
   streamingText: string;
   traceItems: RawTraceInput[];
   crossCheckResult: CrossCheckResult | null;
@@ -81,6 +82,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   drafts,
   isRunning,
   crossCheckRunning = false,
+  showEngineBadges = false,
   streamingText,
   traceItems,
   crossCheckResult,
@@ -136,148 +138,18 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     );
   };
 
+  const hasReportBody = Boolean(verdict || summary || cleanedWalkthrough || formattedTrace.length > 0);
+
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--rh-bg)]">
       <div className="mx-auto max-w-4xl space-y-4 p-5">
-        {/* 1. Collapsed 1-line Read-Only Tool Trace Summary */}
-        {formattedTrace.length > 0 && (
-          <div className="rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface)] text-xs">
-            <button
-              type="button"
-              onClick={() => setTraceOpen((o) => !o)}
-              className="flex w-full items-center justify-between px-3 py-1.5 text-left text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)]/50"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                <span>{traceSummary.summaryText}</span>
-                {traceOpen ? (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5" />
-                )}
-              </span>
-              <span className="font-mono text-[11px]">
-                {traceSummary.actionCount} steps
-              </span>
-            </button>
-
-            {traceOpen && (
-              <div className="max-h-48 overflow-y-auto border-t border-[var(--rh-border)] px-3 py-2 font-mono text-[11px] space-y-1">
-                {formattedTrace.map((entry) => {
-                  const isToolSelfOnly =
-                    entry.kind === 'tool' &&
-                    (!entry.target || entry.target === entry.action);
-                  const leftLabel = isToolSelfOnly ? 'inspect' : entry.action;
-                  const rightLabel = isToolSelfOnly
-                    ? entry.action
-                    : entry.target || entry.action;
-                  return (
-                    <div key={entry.id} className="flex items-center gap-2">
-                      {entry.kind === 'perm' ? (
-                        <ShieldAlert
-                          className={`h-3 w-3 shrink-0 ${
-                            entry.granted ? 'text-emerald-500' : 'text-rose-500'
-                          }`}
-                        />
-                      ) : (
-                        <span className="w-16 shrink-0 truncate text-[var(--rh-muted)]">
-                          {leftLabel}
-                        </span>
-                      )}
-                      <span className="min-w-0 truncate text-[var(--rh-text)]">
-                        {rightLabel}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* 2. Single Verdict / Risk / Summary Card (shown once) */}
-        {(verdict || summary) ? (
-          <section className="rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface)] p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                {verdict && (
-                  <span
-                    className={`rounded border px-2 py-0.5 text-xs font-semibold ${verdictBadgeClass(verdict)}`}
-                  >
-                    {verdict}
-                  </span>
-                )}
-                {risk && (
-                  <span
-                    className={`rounded border px-2 py-0.5 text-xs font-medium ${riskBadgeClass(risk)}`}
-                  >
-                    Risk: {risk}
-                  </span>
-                )}
-                {session && (
-                  <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--rh-muted)]">
-                    {crossCheckResult
-                      ? crossCheckResult.harnessIds.join(' + ')
-                      : session.harnessId}
-                  </span>
-                )}
-              </div>
-
-              {drafts.length > 0 && (
-                <button
-                  type="button"
-                  onClick={onJumpToFiles}
-                  className="text-xs font-medium text-[var(--rh-accent)] hover:underline"
-                >
-                  Inspect {drafts.length} finding{drafts.length === 1 ? '' : 's'} in Diff →
-                </button>
-              )}
-            </div>
-
-            {summary && (
-              <p className="mt-2.5 text-sm leading-relaxed text-[var(--rh-text)]">
-                {summary}
-              </p>
-            )}
-          </section>
-        ) : (
-          !anyRunning && (
-            <section className="rounded-lg border border-dashed border-[var(--rh-border)] bg-[var(--rh-surface)] p-6 text-center text-xs text-[var(--rh-muted)]">
-              Click <strong>Run AI Review</strong> or{' '}
-              <strong>+ Compare</strong> in the toolbar above to analyze this PR locally in a read-only worktree.
-            </section>
-          )
-        )}
-
-        {/* 3. Cross-Check Consensus Card */}
-        {crossCheckResult && (
-          <section className="rounded-lg border border-[var(--rh-accent)]/35 bg-[var(--rh-accent)]/5 p-3.5 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-semibold text-[var(--rh-accent)]">
-                <GitCompareArrows className="h-4 w-4" />
-                <span>
-                  Cross-Check Consensus ({crossCheckResult.harnessIds.join(' + ')})
-                </span>
-              </div>
-              <div className="flex items-center gap-2 font-mono text-[11px]">
-                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-600 dark:text-emerald-400">
-                  {crossCheckResult.consensusFindings.length} consensus
-                </span>
-                <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 text-[var(--rh-muted)]">
-                  {crossCheckResult.singleHarnessFindings.length} single-agent
-                </span>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* 4. Streaming output while review or cross-check runs */}
+        {/* Live streaming state */}
         {anyRunning && (
           <section className="rounded-lg border border-[var(--rh-accent)]/40 bg-[var(--rh-surface)] p-4">
             <div className="mb-2 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--rh-accent)]">
               <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--rh-accent)]" />
               {crossCheckRunning
-                ? 'Running multi-agent cross-check in read-only worktree...'
+                ? 'Running multi-agent compare in read-only worktree...'
                 : 'Running read-only analysis...'}
             </div>
             {streamingText && (
@@ -286,17 +158,146 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
           </section>
         )}
 
-        {/* 5. Architecture Walkthrough (deduplicated) */}
-        {cleanedWalkthrough && (
-          <section className="rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface)] p-4">
-            <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
-              Architecture Walkthrough
-            </div>
-            <RichMarkdown content={cleanedWalkthrough} theme={theme} />
+        {/* Unified Report Card (Verdict/Summary + Collapsed Trace + Walkthrough) */}
+        {hasReportBody ? (
+          <section className="rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface)] p-4 space-y-3">
+            {(verdict || summary) && (
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    {verdict && (
+                      <span
+                        className={`rounded border px-2 py-0.5 text-xs font-semibold ${verdictBadgeClass(verdict)}`}
+                      >
+                        {verdict}
+                      </span>
+                    )}
+                    {risk && (
+                      <span
+                        className={`rounded border px-2 py-0.5 text-xs font-medium ${riskBadgeClass(risk)}`}
+                      >
+                        Risk: {risk}
+                      </span>
+                    )}
+                    {showEngineBadges && (crossCheckResult || session) && (
+                      <span className="inline-flex items-center gap-1 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--rh-muted)]">
+                        <GitCompareArrows className="h-3 w-3 text-[var(--rh-accent)]" />
+                        {crossCheckResult
+                          ? crossCheckResult.harnessIds.join(' + ')
+                          : session?.harnessId}
+                      </span>
+                    )}
+                  </div>
+
+                  {drafts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={onJumpToFiles}
+                      className="text-xs font-medium text-[var(--rh-accent)] hover:underline"
+                    >
+                      Inspect {drafts.length} finding{drafts.length === 1 ? '' : 's'} in Diff →
+                    </button>
+                  )}
+                </div>
+
+                {summary && (
+                  <p className="mt-2.5 text-sm leading-relaxed text-[var(--rh-text)]">
+                    {summary}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Cross-Check consensus breakdown when active */}
+            {crossCheckResult && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--rh-accent)]/30 bg-[var(--rh-accent)]/5 px-3 py-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--rh-accent)]">
+                  <GitCompareArrows className="h-3.5 w-3.5" />
+                  Compare ({crossCheckResult.harnessIds.join(' + ')})
+                </span>
+                <div className="flex items-center gap-2 font-mono text-[11px]">
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-600 dark:text-emerald-400">
+                    {crossCheckResult.consensusFindings.length} consensus
+                  </span>
+                  <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 text-[var(--rh-muted)]">
+                    {crossCheckResult.singleHarnessFindings.length} single-agent
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* Lightweight collapsible 1-line Read-Only Tool Trace */}
+            {formattedTrace.length > 0 && (
+              <div className="rounded border border-[var(--rh-border)] bg-[var(--rh-bg)]/60 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setTraceOpen((o) => !o)}
+                  className="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)]/50"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                    <span>{traceSummary.summaryText}</span>
+                    {traceOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                  </span>
+                  <span className="font-mono text-[11px]">
+                    {traceSummary.actionCount} steps
+                  </span>
+                </button>
+
+                {traceOpen && (
+                  <div className="max-h-48 overflow-y-auto border-t border-[var(--rh-border)] px-2.5 py-2 font-mono text-[11px] space-y-1">
+                    {formattedTrace.map((entry) => {
+                      const isToolSelfOnly =
+                        entry.kind === 'tool' &&
+                        (!entry.target || entry.target === entry.action);
+                      const leftLabel = isToolSelfOnly ? 'inspect' : entry.action;
+                      const rightLabel = isToolSelfOnly
+                        ? entry.action
+                        : entry.target || entry.action;
+                      return (
+                        <div key={entry.id} className="flex items-center gap-2">
+                          {entry.kind === 'perm' ? (
+                            <ShieldAlert
+                              className={`h-3 w-3 shrink-0 ${
+                                entry.granted ? 'text-emerald-500' : 'text-rose-500'
+                              }`}
+                            />
+                          ) : (
+                            <span className="w-16 shrink-0 truncate text-[var(--rh-muted)]">
+                              {leftLabel}
+                            </span>
+                          )}
+                          <span className="min-w-0 truncate text-[var(--rh-text)]">
+                            {rightLabel}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Walkthrough rendered directly without duplicate outer heading */}
+            {cleanedWalkthrough && (
+              <div className={verdict || summary || formattedTrace.length > 0 ? 'border-t border-[var(--rh-border)] pt-3' : ''}>
+                <RichMarkdown content={cleanedWalkthrough} theme={theme} />
+              </div>
+            )}
           </section>
+        ) : (
+          !anyRunning && (
+            <section className="rounded-lg border border-dashed border-[var(--rh-border)] bg-[var(--rh-surface)] p-6 text-center text-xs text-[var(--rh-muted)]">
+              Click <strong>Run Review</strong> in the toolbar above to analyze this PR locally in a read-only worktree.
+            </section>
+          )
         )}
 
-        {/* 6. Action Plan Checklist (moved from bottom of Diff to bottom of Report) */}
+        {/* Action Plan Checklist */}
         <section className="rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface)]">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rh-border)] px-4 py-2.5">
             <div className="flex items-center gap-2 text-xs font-semibold">
@@ -308,26 +309,26 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
             </div>
 
             {drafts.length > 0 && (
-              <div className="flex items-center gap-2 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => void handleToggleAll(!allEnabled)}
-                  className="text-[var(--rh-accent)] hover:underline"
-                >
-                  {allEnabled ? 'Unselect all' : 'Select all'}
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => void handleToggleAll(!allEnabled)}
+                className="text-[11px] text-[var(--rh-accent)] hover:underline"
+              >
+                {allEnabled ? 'Unselect all' : 'Select all'}
+              </button>
             )}
           </div>
 
           {drafts.length === 0 ? (
             <div className="px-4 py-3 text-xs text-[var(--rh-muted)]">
-              No private draft comments yet. Run AI review or click <code>+</code> on any diff line in Changed Files.
+              No local draft comments yet. Run AI review or click <code>+</code> on any diff line in Files.
             </div>
           ) : (
             <div className="divide-y divide-[var(--rh-border)]">
               {drafts.map((d) => {
                 const hasNit = /^\s*nit:\s*/i.test(d.body);
+                const isConsensus =
+                  d.source === 'consensus' || d.harnessIds.length > 1;
                 return (
                   <div
                     key={d.id}
@@ -357,21 +358,23 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                         >
                           {d.file}:{d.line}
                         </button>
-                        <span className="inline-flex items-center gap-1 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
-                          {d.source === 'consensus' ? (
-                            <>
-                              <GitCompareArrows className="h-2.5 w-2.5 text-[var(--rh-accent)]" />
-                              Consensus · {d.harnessIds.join('+')}
-                            </>
-                          ) : d.source === 'human' ? (
-                            'human'
-                          ) : (
-                            <>
-                              <Sparkles className="h-2.5 w-2.5" />
-                              {d.harnessIds.join('+') || 'ai'}
-                            </>
-                          )}
-                        </span>
+                        {(d.source === 'human' || isConsensus || showEngineBadges) && (
+                          <span className="inline-flex items-center gap-1 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
+                            {d.source === 'consensus' ? (
+                              <>
+                                <GitCompareArrows className="h-2.5 w-2.5 text-[var(--rh-accent)]" />
+                                Consensus · {d.harnessIds.join('+')}
+                              </>
+                            ) : d.source === 'human' ? (
+                              'human'
+                            ) : (
+                              <>
+                                <Sparkles className="h-2.5 w-2.5" />
+                                {d.harnessIds.join('+') || 'ai'}
+                              </>
+                            )}
+                          </span>
+                        )}
                       </div>
                       <p className="leading-relaxed text-[var(--rh-text)]">
                         {d.body}

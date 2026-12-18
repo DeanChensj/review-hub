@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronRight,
   Columns2,
+  FileCode2,
   MessageSquare,
   Plus,
   Rows3,
@@ -36,6 +37,7 @@ interface DiffViewerProps {
   files: DiffFile[];
   drafts: DraftComment[];
   threads: ReviewThread[];
+  showEngineBadges?: boolean;
   jumpTarget?: DiffJumpTarget | null;
   autoScrollKey?: string;
   onActiveFileChange?: (filePath: string) => void;
@@ -197,6 +199,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   files,
   drafts,
   threads,
+  showEngineBadges = false,
   jumpTarget,
   autoScrollKey,
   onActiveFileChange,
@@ -209,6 +212,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   const [collapsedFiles, setCollapsedFiles] = useState<Record<string, boolean>>({});
   const [composer, setComposer] = useState<ComposerTarget | null>(null);
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
+  const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lastJumpSeqRef = useRef<number>(-1);
@@ -327,16 +331,43 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     [],
   );
 
+  const draftCountByFile = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const d of drafts) {
+      counts.set(d.file, (counts.get(d.file) ?? 0) + 1);
+    }
+    return counts;
+  }, [drafts]);
+
   const jumpToDraft = useCallback(
     (draft: DraftComment) => {
       setCollapsedFiles((prev) =>
         prev[draft.file] ? { ...prev, [draft.file]: false } : prev,
       );
       setActiveDraftId(draft.id);
+      setActiveFilePath(draft.file);
       onActiveFileChange?.(draft.file);
       scrollToElementById(`diff-draft-${draft.id}`, 'center');
     },
     [onActiveFileChange, scrollToElementById],
+  );
+
+  const jumpToFile = useCallback(
+    (filePath: string) => {
+      setCollapsedFiles((prev) =>
+        prev[filePath] ? { ...prev, [filePath]: false } : prev,
+      );
+      setActiveFilePath(filePath);
+      onActiveFileChange?.(filePath);
+      const firstFileDraft = orderedDrafts.find((d) => d.file === filePath);
+      if (firstFileDraft) {
+        setActiveDraftId(firstFileDraft.id);
+        scrollToElementById(`diff-draft-${firstFileDraft.id}`, 'center');
+      } else {
+        scrollToElementById(`diff-file-${filePath}`, 'start');
+      }
+    },
+    [orderedDrafts, onActiveFileChange, scrollToElementById],
   );
 
   // Explicit jump target from Action Plan Checklist or File Strip
@@ -360,6 +391,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
       setCollapsedFiles((prev) =>
         prev[jumpTarget.file!] ? { ...prev, [jumpTarget.file!]: false } : prev,
       );
+      setActiveFilePath(jumpTarget.file);
       onActiveFileChange?.(jumpTarget.file);
       scrollToElementById(
         `diff-line-${jumpTarget.file}:${jumpTarget.side}:${jumpTarget.line}`,
@@ -369,25 +401,14 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     }
 
     if (jumpTarget.file) {
-      setCollapsedFiles((prev) =>
-        prev[jumpTarget.file!] ? { ...prev, [jumpTarget.file!]: false } : prev,
-      );
-      onActiveFileChange?.(jumpTarget.file);
-      const firstFileDraft = orderedDrafts.find(
-        (d) => d.file === jumpTarget.file,
-      );
-      if (firstFileDraft) {
-        setActiveDraftId(firstFileDraft.id);
-        scrollToElementById(`diff-draft-${firstFileDraft.id}`, 'center');
-      } else {
-        scrollToElementById(`diff-file-${jumpTarget.file}`, 'start');
-      }
+      jumpToFile(jumpTarget.file);
     }
   }, [
     jumpTarget,
     autoScrollKey,
     orderedDrafts,
     jumpToDraft,
+    jumpToFile,
     onActiveFileChange,
     scrollToElementById,
   ]);
@@ -452,6 +473,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
             key={`d-${d.id}`}
             draft={d}
             highlighted={d.id === activeDraftId}
+            showEngineBadge={showEngineBadges}
             onUpdate={onUpdateDraft}
             onDelete={onDeleteDraft}
           />,
@@ -487,6 +509,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
             key={`d-${d.id}`}
             draft={d}
             highlighted={d.id === activeDraftId}
+            showEngineBadge={showEngineBadges}
             onUpdate={onUpdateDraft}
             onDelete={onDeleteDraft}
           />,
@@ -544,20 +567,51 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
 
   return (
     <div ref={rootRef} className="flex flex-col">
-      {/* Sticky Diff Header with Draft 1/N Stepper & Split/Unified Toggle */}
-      <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3 py-1.5">
-        <div className="flex items-center gap-2.5">
-          <span className="text-xs font-medium text-[var(--rh-muted)]">
-            {files.length} changed {files.length === 1 ? 'file' : 'files'}
-          </span>
+      {/* Single-Row Sticky Diff Bar: File Tabs + ↑ 1/5 ↓ + Split/Unified */}
+      <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3 py-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+          {files.map((file) => {
+            const count = draftCountByFile.get(file.path) ?? 0;
+            const active = activeFilePath === file.path;
+            const fileName = file.path.split('/').pop() ?? file.path;
+            return (
+              <button
+                key={file.path}
+                type="button"
+                onClick={() => jumpToFile(file.path)}
+                title={file.path}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded border px-2 py-0.5 text-[11px] transition ${
+                  active
+                    ? 'border-[var(--rh-accent)] bg-[var(--rh-accent)]/12 font-medium text-[var(--rh-accent)]'
+                    : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text)] hover:border-[var(--rh-accent)]/50'
+                }`}
+              >
+                <FileCode2 className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
+                <span className="max-w-44 truncate font-mono">{fileName}</span>
+                {count > 0 && (
+                  <span className="rounded bg-[var(--rh-accent)]/15 px-1 font-mono text-[10px] font-semibold text-[var(--rh-accent)]">
+                    {count}
+                  </span>
+                )}
+                <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                  +{file.additions}
+                </span>
+                <span className="font-mono text-[10px] text-rose-600 dark:text-rose-400">
+                  -{file.deletions}
+                </span>
+              </button>
+            );
+          })}
+        </div>
 
+        <div className="flex shrink-0 items-center gap-2">
           {orderedDrafts.length > 0 && (
             <div className="inline-flex items-center rounded border border-[var(--rh-accent)]/40 bg-[var(--rh-accent)]/10 text-[11px] font-medium text-[var(--rh-accent)]">
               {orderedDrafts.length > 1 && (
                 <button
                   type="button"
                   onClick={() => stepDraft(-1)}
-                  title="Previous draft finding"
+                  title="Previous finding"
                   className="border-r border-[var(--rh-accent)]/25 px-1.5 py-0.5 hover:bg-[var(--rh-accent)]/15"
                 >
                   <ArrowUp className="h-3 w-3" />
@@ -566,19 +620,17 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
               <button
                 type="button"
                 onClick={() => stepDraft(1)}
-                title="Jump to next draft finding"
+                title="Jump to next finding"
                 className="inline-flex items-center gap-1 px-2 py-0.5 font-mono hover:bg-[var(--rh-accent)]/15"
               >
                 <span>
-                  Draft {activeDraftIndex + 1}/{orderedDrafts.length}
+                  {activeDraftIndex + 1}/{orderedDrafts.length}
                 </span>
                 <ArrowDown className="h-3 w-3" />
               </button>
             </div>
           )}
-        </div>
 
-        <div className="flex items-center gap-2">
           {isNarrow && (
             <span
               className="rounded border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--rh-muted)]"
@@ -677,6 +729,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                       key={`ooh-${d.id}`}
                       draft={d}
                       highlighted={d.id === activeDraftId}
+                      showEngineBadge={showEngineBadges}
                       onUpdate={onUpdateDraft}
                       onDelete={onDeleteDraft}
                     />
@@ -918,6 +971,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                 key={`unmatched-${d.id}`}
                 draft={d}
                 highlighted={d.id === activeDraftId}
+                showEngineBadge={showEngineBadges}
                 onUpdate={onUpdateDraft}
                 onDelete={onDeleteDraft}
               />

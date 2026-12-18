@@ -15,20 +15,13 @@ export const PrivateStickyBar: React.FC<PrivateStickyBarProps> = ({
   onPublish,
 }) => {
   return (
-    <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-2">
-      <div className="flex min-w-0 items-center gap-2 text-xs text-[var(--rh-muted)]">
+    <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-1.5">
+      <div className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--rh-muted)]">
         <Lock className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-        <span className="truncate">
-          {totalCount > 0 ? (
-            <>
-              <strong className="font-mono text-[var(--rh-text)]">
-                {enabledCount}/{totalCount}
-              </strong>{' '}
-              private drafts selected · local only - nothing posted to GitHub until you confirm
-            </>
-          ) : (
-            '0 private drafts · local only - nothing posted to GitHub until you confirm'
-          )}
+        <span className="truncate font-mono">
+          {totalCount > 0
+            ? `${enabledCount}/${totalCount} local drafts`
+            : '0 local drafts'}
         </span>
       </div>
 
@@ -36,9 +29,8 @@ export const PrivateStickyBar: React.FC<PrivateStickyBarProps> = ({
         <button
           type="button"
           onClick={onSavePending}
-          className="inline-flex items-center gap-1.5 rounded border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-3 py-1 text-xs font-medium text-[var(--rh-text)] hover:border-[var(--rh-accent)]"
+          className="rounded border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-3 py-1 text-xs font-medium text-[var(--rh-text)] hover:border-[var(--rh-accent)]"
         >
-          <Lock className="h-3 w-3 text-amber-500" />
           Save Pending
         </button>
         <button

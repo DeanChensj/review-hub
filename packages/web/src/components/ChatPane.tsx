@@ -33,6 +33,7 @@ interface ChatPaneProps {
   session: ReviewSession | null;
   messages: SessionMessage[];
   isRunning: boolean;
+  showEngineBadge?: boolean;
   streamingText: string;
   traceItems: RawTraceInput[];
   onSendFollowUp: (question: string) => Promise<void>;
@@ -45,6 +46,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   session,
   messages,
   isRunning,
+  showEngineBadge = false,
   streamingText,
   traceItems,
   onSendFollowUp,
@@ -108,7 +110,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           <span className="text-xs font-semibold">
             {variant === 'drawer' ? 'Ask AI (Read-Only Worktree)' : 'Chat & Read-Only Tool Trace'}
           </span>
-          {session && (
+          {showEngineBadge && session && (
             <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
               {session.harnessId}
             </span>

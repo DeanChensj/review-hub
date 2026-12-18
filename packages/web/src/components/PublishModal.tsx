@@ -117,23 +117,33 @@ export const PublishModal: React.FC<PublishModalProps> = ({
               </span>
             </div>
           ) : (
-            <div className="space-y-1.5">
-              <label className="block font-medium">Review Verdict</label>
-              <div className="grid grid-cols-3 gap-2">
-                {(['COMMENT', 'APPROVE', 'REQUEST_CHANGES'] as const).map((opt) => (
-                  <button
-                    key={opt}
-                    type="button"
-                    onClick={() => setAction(opt)}
-                    className={`rounded border px-2 py-1.5 text-xs font-medium ${
-                      action === opt
-                        ? 'border-[var(--rh-accent)] bg-[var(--rh-accent)] text-white'
-                        : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text)]'
-                    }`}
-                  >
-                    {opt === 'REQUEST_CHANGES' ? 'Request Changes' : opt}
-                  </button>
-                ))}
+            <div className="space-y-2">
+              <div className="flex items-start gap-2 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-2 text-[var(--rh-muted)]">
+                <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+                <span>
+                  Local only until now — confirming below posts this review and{' '}
+                  <strong className="text-[var(--rh-text)]">{enabledDrafts.length}</strong>{' '}
+                  selected comment(s) to GitHub.
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                <label className="block font-medium">Review Verdict</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['COMMENT', 'APPROVE', 'REQUEST_CHANGES'] as const).map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => setAction(opt)}
+                      className={`rounded border px-2 py-1.5 text-xs font-medium ${
+                        action === opt
+                          ? 'border-[var(--rh-accent)] bg-[var(--rh-accent)] text-white'
+                          : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text)]'
+                      }`}
+                    >
+                      {opt === 'REQUEST_CHANGES' ? 'Request Changes' : opt}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           )}

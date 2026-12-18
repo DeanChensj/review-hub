@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Search,
   Star,
+  X,
   XCircle,
 } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
@@ -34,16 +35,8 @@ interface ReviewInboxProps {
   onCollapse?: () => void;
 }
 
-function formatRelativeTime(iso: string): string {
-  const diffMs = Date.now() - new Date(iso).getTime();
-  if (!Number.isFinite(diffMs) || diffMs < 0) return 'now';
-  const mins = Math.floor(diffMs / 60_000);
-  if (mins < 60) return `${Math.max(1, mins)}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  return `${days}d`;
-}
+const PR_REF_PATTERN =
+  /^(?:https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+(?:[/?#].*)?|[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+#\d+)$/i;
 
 function verdictBadgeClass(verdict: string | null | undefined): string {
   switch (verdict) {
@@ -94,10 +87,34 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<InboxFilter>('All');
+  const [openBoxVisible, setOpenBoxVisible] = useState(false);
   const [prRefInput, setPrRefInput] = useState('');
   const [resolvingRef, setResolvingRef] = useState(false);
   const [refError, setRefError] = useState<string | null>(null);
   const [topN, setTopN] = useState(3);
+
+  const filterCounts = useMemo(() => {
+    const counts: Record<InboxFilter, number> = {
+      All: prs.length,
+      'Needs Work': 0,
+      'LGTM with Nits': 0,
+      LGTM: 0,
+      Unreviewed: 0,
+      Starred: 0,
+    };
+    for (const pr of prs) {
+      const verdict = pr.localState?.latestVerdict ?? null;
+      if (verdict === null) counts.Unreviewed += 1;
+      else if (verdict in counts) counts[verdict] += 1;
+      if (pr.localState?.starred) counts.Starred += 1;
+    }
+    return counts;
+  }, [prs]);
+
+  const availableFilters = useMemo(
+    () => FILTERS.filter((f) => f === 'All' || f === filter || filterCounts[f] > 0),
+    [filter, filterCounts],
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -125,23 +142,30 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
     });
   }, [prs, search, filter]);
 
+  const unreviewedFiltered = useMemo(
+    () => filtered.filter((p) => !p.localState?.latestVerdict),
+    [filtered],
+  );
   const unreviewedTop = useMemo(
-    () =>
-      filtered
-        .filter((p) => !p.localState?.latestVerdict)
-        .slice(0, Math.max(1, topN)),
-    [filtered, topN],
+    () => unreviewedFiltered.slice(0, Math.max(1, topN)),
+    [unreviewedFiltered, topN],
   );
 
-  const handleOpenRef = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const val = prRefInput.trim();
+  const searchLooksLikePrRef = PR_REF_PATTERN.test(search.trim());
+
+  const submitPrRef = async (rawRef: string, fromSearch = false) => {
+    const val = rawRef.trim();
     if (!val) return;
     setResolvingRef(true);
     setRefError(null);
     try {
       await onOpenPrRef(val);
-      setPrRefInput('');
+      if (fromSearch) {
+        setSearch('');
+      } else {
+        setPrRefInput('');
+        setOpenBoxVisible(false);
+      }
     } catch (err) {
       setRefError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -151,6 +175,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
 
   return (
     <aside className="flex h-full w-72 shrink-0 flex-col border-r border-[var(--rh-border)] bg-[var(--rh-surface)]">
+      {/* Header with + Open PR toggle, Refresh, Collapse */}
       <div className="flex items-center justify-between border-b border-[var(--rh-border)] px-3 py-2">
         <div className="flex items-center gap-2">
           <span className="text-xs font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
@@ -161,6 +186,21 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
           </span>
         </div>
         <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              setRefError(null);
+              setOpenBoxVisible((v) => !v);
+            }}
+            title="Open PR by URL or owner/repo#number"
+            className={`rounded p-1 transition ${
+              openBoxVisible
+                ? 'bg-[var(--rh-accent)]/15 text-[var(--rh-accent)]'
+                : 'text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)] hover:text-[var(--rh-text)]'
+            }`}
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onClick={onRefresh}
@@ -183,90 +223,140 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
         </div>
       </div>
 
-      {/* Quick open any PR URL or owner/repo#num */}
-      <form
-        onSubmit={(e) => void handleOpenRef(e)}
-        className="border-b border-[var(--rh-border)] p-2"
-      >
-        <div className="flex gap-1">
-          <input
-            type="text"
-            value={prRefInput}
-            onChange={(e) => setPrRefInput(e.target.value)}
-            placeholder="Open owner/repo#123 or URL..."
-            className="min-w-0 flex-1 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-xs outline-none focus:border-[var(--rh-accent)]"
-          />
-          <button
-            type="submit"
-            disabled={resolvingRef || !prRefInput.trim()}
-            className="inline-flex items-center gap-1 rounded bg-[var(--rh-surface-2)] px-2 py-1 text-xs font-medium hover:bg-[var(--rh-accent)] hover:text-white disabled:opacity-40"
-          >
-            <Plus className="h-3 w-3" />
-            Open
-          </button>
-        </div>
-        {refError && (
-          <p className="mt-1 truncate text-[11px] text-rose-500">{refError}</p>
-        )}
-      </form>
-
-      {/* Search + Batch Trigger */}
-      <div className="space-y-2 border-b border-[var(--rh-border)] p-2">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-2 top-1.5 h-3.5 w-3.5 text-[var(--rh-muted)]" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter PRs, repo, author..."
-            className="w-full rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] py-1 pl-7 pr-2 text-xs outline-none focus:border-[var(--rh-accent)]"
-          />
-        </div>
-
-        <div className="flex flex-wrap gap-1">
-          {FILTERS.map((f) => (
-            <button
-              key={f}
-              type="button"
-              onClick={() => setFilter(f)}
-              className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition ${
-                filter === f
-                  ? 'bg-[var(--rh-accent)] text-white'
-                  : 'bg-[var(--rh-surface-2)] text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
-              }`}
-            >
-              {f === 'Starred' ? '★ Deep Dive' : f}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center justify-between gap-2 pt-0.5">
-          <div className="flex items-center gap-1 text-[11px] text-[var(--rh-muted)]">
-            <span>Top</span>
+      {/* On-demand Open PR Ref input */}
+      {openBoxVisible && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitPrRef(prRefInput);
+          }}
+          className="border-b border-[var(--rh-border)] bg-[var(--rh-surface-2)]/40 p-2"
+        >
+          <div className="flex gap-1">
             <input
-              type="number"
-              min={1}
-              max={10}
-              value={topN}
-              onChange={(e) => setTopN(Number(e.target.value) || 3)}
-              className="w-10 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-1 py-0.5 text-center font-mono text-[11px]"
+              type="text"
+              value={prRefInput}
+              autoFocus
+              onChange={(e) => setPrRefInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setOpenBoxVisible(false);
+                  setRefError(null);
+                }
+              }}
+              placeholder="owner/repo#123 or GitHub PR URL..."
+              className="min-w-0 flex-1 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-xs outline-none focus:border-[var(--rh-accent)]"
+            />
+            <button
+              type="submit"
+              disabled={resolvingRef || !prRefInput.trim()}
+              className="rounded bg-[var(--rh-accent)] px-2 py-1 text-xs font-medium text-white disabled:opacity-40"
+            >
+              Open
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOpenBoxVisible(false);
+                setRefError(null);
+              }}
+              className="rounded p-1 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)]"
+              title="Close"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {refError && (
+            <p className="mt-1 truncate text-[11px] text-rose-500">{refError}</p>
+          )}
+        </form>
+      )}
+
+      {/* Unified Search + Compact Filter Dropdown + Conditional Batch */}
+      <div className="space-y-1.5 border-b border-[var(--rh-border)] p-2">
+        <div className="flex items-center gap-1">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-2 top-1.5 h-3.5 w-3.5 text-[var(--rh-muted)]" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                if (refError) setRefError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && searchLooksLikePrRef) {
+                  e.preventDefault();
+                  void submitPrRef(search, true);
+                }
+              }}
+              placeholder="Filter or paste PR URL..."
+              className="w-full rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] py-1 pl-7 pr-2 text-xs outline-none focus:border-[var(--rh-accent)]"
             />
           </div>
-          <button
-            type="button"
-            disabled={batchRunning || unreviewedTop.length === 0}
-            onClick={() => void onBatchReviewTopN(unreviewedTop)}
-            className="inline-flex flex-1 items-center justify-center gap-1 rounded bg-[var(--rh-accent)] px-2 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40"
-          >
-            <Play className="h-3 w-3" />
-            {batchRunning
-              ? 'Batch Running...'
-              : `AI Review Top ${unreviewedTop.length}`}
-          </button>
+          {searchLooksLikePrRef && (
+            <button
+              type="button"
+              disabled={resolvingRef}
+              onClick={() => void submitPrRef(search, true)}
+              className="shrink-0 rounded bg-[var(--rh-accent)] px-2 py-1 text-xs font-medium text-white disabled:opacity-40"
+            >
+              Open
+            </button>
+          )}
         </div>
+        {!openBoxVisible && refError && (
+          <p className="truncate text-[11px] text-rose-500">{refError}</p>
+        )}
+
+        <div className="flex items-center justify-between gap-2">
+          <select
+            value={filter}
+            onChange={(e) => setFilter(e.target.value as InboxFilter)}
+            aria-label="Filter PRs by review status"
+            className="w-full rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-[11px] text-[var(--rh-text)] outline-none focus:border-[var(--rh-accent)]"
+          >
+            {availableFilters.map((f) => (
+              <option key={f} value={f}>
+                {f === 'All'
+                  ? `Filter: All (${filterCounts.All})`
+                  : `${f === 'Starred' ? '★ Deep Dive' : f} (${filterCounts[f]})`}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Batch Review shown only when > 1 unreviewed PR exists */}
+        {unreviewedFiltered.length > 1 && (
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <div className="flex items-center gap-1 text-[11px] text-[var(--rh-muted)]">
+              <span>Top</span>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                value={topN}
+                onChange={(e) => setTopN(Number(e.target.value) || 3)}
+                className="w-10 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-1 py-0.5 text-center font-mono text-[11px]"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={batchRunning}
+              onClick={() => void onBatchReviewTopN(unreviewedTop)}
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded bg-[var(--rh-accent)] px-2 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40"
+            >
+              <Play className="h-3 w-3" />
+              {batchRunning
+                ? 'Batch Running...'
+                : `AI Review Top ${unreviewedTop.length}`}
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* PR List */}
+      {/* Denoised PR List */}
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--rh-border)]">
         {filtered.length === 0 ? (
           <div className="p-4 text-center text-xs text-[var(--rh-muted)]">
@@ -295,13 +385,17 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                     : 'hover:bg-[var(--rh-surface-2)]/70'
                 }`}
               >
-                <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--rh-muted)]">
-                  <span className="truncate font-mono">
-                    {pr.owner}/{pr.repo}#{pr.number}
-                  </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1 line-clamp-2 text-xs font-medium leading-snug text-[var(--rh-text)]">
+                    {pr.isDraft && (
+                      <span className="mr-1 rounded bg-slate-500/20 px-1 py-0.5 text-[10px] font-semibold">
+                        DRAFT
+                      </span>
+                    )}
+                    {pr.title}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1 pt-0.5">
                     <CiDot status={pr.ciStatus} />
-                    <span>{formatRelativeTime(pr.updatedAt)}</span>
                     <button
                       type="button"
                       onClick={(e) => {
@@ -322,18 +416,12 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                   </div>
                 </div>
 
-                <div className="mt-1 line-clamp-2 text-xs font-medium leading-snug text-[var(--rh-text)]">
-                  {pr.isDraft && (
-                    <span className="mr-1 rounded bg-slate-500/20 px-1 py-0.5 text-[10px] font-semibold">
-                      DRAFT
-                    </span>
-                  )}
-                  {pr.title}
-                </div>
-
                 <div className="mt-1.5 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--rh-muted)]">
-                    <span>@{pr.author.login}</span>
+                  <div className="flex min-w-0 items-center gap-1.5 truncate text-[11px] text-[var(--rh-muted)]">
+                    <span className="font-mono">#{pr.number}</span>
+                    <span>·</span>
+                    <span className="truncate">@{pr.author.login}</span>
+                    <span>·</span>
                     <span className="font-mono text-emerald-600 dark:text-emerald-400">
                       +{pr.additions}
                     </span>
@@ -342,18 +430,11 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-1">
-                    {pr.activeDraftCount > 0 && (
-                      <span className="rounded bg-[var(--rh-accent)]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--rh-accent)]">
-                        {pr.activeDraftCount}d
-                      </span>
-                    )}
-                    <span
-                      className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${verdictBadgeClass(verdict)}`}
-                    >
-                      {verdict ?? 'Unreviewed'}
-                    </span>
-                  </div>
+                  <span
+                    className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium ${verdictBadgeClass(verdict)}`}
+                  >
+                    {verdict ?? 'Unreviewed'}
+                  </span>
                 </div>
               </div>
             );

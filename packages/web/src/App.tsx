@@ -7,13 +7,11 @@ import type {
 } from '@review-hub/shared';
 import {
   ExternalLink,
-  Keyboard,
   Maximize2,
   Minimize2,
   Moon,
   PanelLeftOpen,
   Sun,
-  Wifi,
   WifiOff,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -61,7 +59,7 @@ export function App() {
     return saved === 'dark' ? 'dark' : 'light';
   });
   const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [sseConnected, setSseConnected] = useState(false);
+  const [sseState, setSseState] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
 
   const [inbox, setInbox] = useState<InboxPullRequest[]>([]);
   const [inboxLoading, setInboxLoading] = useState(false);
@@ -133,9 +131,6 @@ export function App() {
     setActiveTab(nextTab);
     if (nextTab === 'files') {
       setFilesTabVisitSeq((s) => s + 1);
-    }
-    if (nextTab === 'chat') {
-      setChatDrawerOpen(false);
     }
   }, []);
 
@@ -316,7 +311,7 @@ export function App() {
           }
         }
       },
-      (connected) => setSseConnected(connected),
+      (connected) => setSseState(connected ? 'connected' : 'disconnected'),
     );
   }, [loadBundle, loadInbox, showToast]);
 
@@ -339,7 +334,7 @@ export function App() {
     [bundle, showToast],
   );
 
-  // Keyboard shortcuts: j/k PR nav, 1/2/3 tabs, c Ask AI drawer, s star, d focus diff, Esc
+  // Keyboard shortcuts: j/k PR nav, 1/2 tabs, c Ask AI drawer, s star, d focus diff, Esc
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -386,18 +381,13 @@ export function App() {
         });
       } else if (e.key === 'c') {
         e.preventDefault();
-        if (activeTab !== 'chat') {
-          setChatDrawerOpen((o) => !o);
-        }
+        setChatDrawerOpen((o) => !o);
       } else if (e.key === '1') {
         e.preventDefault();
         switchTab('report');
       } else if (e.key === '2') {
         e.preventDefault();
         switchTab('files');
-      } else if (e.key === '3') {
-        e.preventDefault();
-        switchTab('chat');
       } else if (e.key === '?') {
         e.preventDefault();
         setShowShortcuts((prev) => !prev);
@@ -405,7 +395,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [inbox, selectedRef, activeTab, handleToggleStar, switchTab]);
+  }, [inbox, selectedRef, handleToggleStar, switchTab]);
 
   const activeSession = bundle?.sessions[0] ?? null;
   const activeMessages = activeSession
@@ -536,6 +526,9 @@ export function App() {
   const drafts = bundle?.drafts ?? [];
   const enabledDraftCount = drafts.filter((d) => d.enabled).length;
   const followUpCount = Math.max(0, activeMessages.length - 2);
+  const showEngineBadges =
+    Boolean(crossCheckResult) ||
+    drafts.some((d) => d.source === 'consensus' || d.harnessIds.length > 1);
   const verdict =
     crossCheckResult?.combinedVerdict ??
     activeSession?.verdict ??
@@ -544,9 +537,9 @@ export function App() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--rh-bg)] text-[var(--rh-text)]">
-      {/* Minimal Top Bar */}
+      {/* Slim Global Bar: Logo + PR Title + Focus/Theme (+ alert only on disconnect) */}
       <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
           {!sidebarOpen && !focusDiff && (
             <button
               type="button"
@@ -558,14 +551,6 @@ export function App() {
             </button>
           )}
           <span className="text-sm font-bold tracking-tight">Review Hub</span>
-          <span className="hidden rounded border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--rh-muted)] sm:inline">
-            Private by Default
-          </span>
-          {health?.auth.authenticated && (
-            <span className="text-xs text-[var(--rh-muted)]">
-              @{health.auth.username}
-            </span>
-          )}
         </div>
 
         {bundle && (
@@ -588,7 +573,17 @@ export function App() {
           </div>
         )}
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
+          {sseState === 'disconnected' && (
+            <span
+              title="Live event stream reconnecting"
+              className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+            >
+              <WifiOff className="h-3 w-3" />
+              Reconnecting
+            </span>
+          )}
+
           <button
             type="button"
             onClick={() =>
@@ -615,15 +610,6 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setShowShortcuts((s) => !s)}
-            title="Keyboard shortcuts (?)"
-            className="rounded p-1.5 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)]"
-          >
-            <Keyboard className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
             onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
             title="Toggle Day/Night theme"
             className="rounded p-1.5 text-[var(--rh-muted)] hover:bg-[var(--rh-surface-2)]"
@@ -634,21 +620,10 @@ export function App() {
               <Moon className="h-4 w-4" />
             )}
           </button>
-
-          <span
-            title={sseConnected ? 'SSE live stream connected' : 'SSE reconnecting'}
-            className="px-1"
-          >
-            {sseConnected ? (
-              <Wifi className="h-3.5 w-3.5 text-emerald-500" />
-            ) : (
-              <WifiOff className="h-3.5 w-3.5 text-amber-500" />
-            )}
-          </span>
         </div>
       </header>
 
-      {/* Main 2-Column Layout: Collapsible Inbox + 3-Tab Right Stage */}
+      {/* Main 2-Column Layout: Collapsible Inbox + 2-Tab Right Stage */}
       <main className="flex min-h-0 flex-1 overflow-hidden">
         {sidebarOpen && !focusDiff && (
           <ReviewInbox
@@ -674,13 +649,12 @@ export function App() {
 
         {bundle ? (
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-            {/* 3-Tab + Harness & Cross-Check Toolbar */}
+            {/* 2-Tab + Split Review Menu + Ask AI Toolbar */}
             <HarnessToolbar
               activeTab={activeTab}
               onSelectTab={switchTab}
               changedFilesCount={bundle.diff.files.length}
               draftCount={drafts.length}
-              enabledDraftCount={enabledDraftCount}
               followUpCount={followUpCount}
               verdict={verdict}
               harnesses={harnesses}
@@ -769,6 +743,7 @@ export function App() {
                   drafts={drafts}
                   isRunning={isReviewRunning}
                   crossCheckRunning={crossCheckRunning}
+                  showEngineBadges={showEngineBadges}
                   streamingText={streamingText}
                   traceItems={combinedTraceItems}
                   crossCheckResult={crossCheckResult}
@@ -785,6 +760,7 @@ export function App() {
                   files={bundle.diff.files}
                   drafts={drafts}
                   threads={bundle.threads}
+                  showEngineBadges={showEngineBadges}
                   jumpTarget={diffJumpTarget}
                   autoScrollKey={`${bundle.pr.id}:${filesTabVisitSeq}`}
                   onCreateDraft={handleCreateDraft}
@@ -793,45 +769,14 @@ export function App() {
                 />
               )}
 
-              {activeTab === 'chat' && (
-                <ChatPane
-                  variant="tab"
-                  theme={theme}
-                  session={activeSession}
-                  messages={activeMessages}
-                  isRunning={isReviewRunning || crossCheckRunning}
-                  streamingText={streamingText}
-                  traceItems={combinedTraceItems}
-                  onSendFollowUp={async (q) => {
-                    if (!activeSession) return;
-                    setIsReviewRunning(true);
-                    setRunningSessionId(activeSession.id);
-                    runningSessionIdRef.current = activeSession.id;
-                    setStreamingText('');
-                    setLiveActivity([]);
-                    try {
-                      const started = await sendSessionFollowUp(activeSession.id, {
-                        question: q,
-                        model: modelInput.trim() || undefined,
-                      });
-                      setRunningJobId(started.jobId);
-                    } catch (err) {
-                      setIsReviewRunning(false);
-                      setRunningJobId(null);
-                      setRunningSessionId(null);
-                      showToast(err instanceof Error ? err.message : String(err));
-                    }
-                  }}
-                />
-              )}
-
-              {chatDrawerOpen && activeTab !== 'chat' && !focusDiff && (
+              {chatDrawerOpen && (
                 <ChatPane
                   variant="drawer"
                   theme={theme}
                   session={activeSession}
                   messages={activeMessages}
                   isRunning={isReviewRunning || crossCheckRunning}
+                  showEngineBadge={showEngineBadges}
                   streamingText={streamingText}
                   traceItems={combinedTraceItems}
                   onClose={() => setChatDrawerOpen(false)}
@@ -927,8 +872,8 @@ export function App() {
                 <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">j / k</kbd>
               </li>
               <li className="flex justify-between">
-                <span>Switch Tabs (Report / Files / Chat)</span>
-                <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">1 / 2 / 3</kbd>
+                <span>Switch Tabs (Report / Files)</span>
+                <kbd className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono">1 / 2</kbd>
               </li>
               <li className="flex justify-between">
                 <span>Toggle Ask AI Drawer</span>

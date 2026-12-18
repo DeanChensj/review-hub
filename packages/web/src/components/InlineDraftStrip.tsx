@@ -12,6 +12,7 @@ import React, { useEffect, useState } from 'react';
 interface InlineDraftStripProps {
   draft: DraftComment;
   highlighted?: boolean;
+  showEngineBadge?: boolean;
   onUpdate: (
     draftId: string,
     patch: Partial<Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity'>>,
@@ -44,6 +45,7 @@ function leftAccentClass(severity: DraftComment['severity']): string {
 export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
   draft,
   highlighted = false,
+  showEngineBadge = false,
   onUpdate,
   onDelete,
 }) => {
@@ -113,23 +115,25 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
           >
             {draft.severity}
           </span>
-          <span className="inline-flex items-center gap-1 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
-            {draft.source === 'human' ? (
-              'human draft'
-            ) : isConsensus ? (
-              <>
-                <GitCompareArrows className="h-2.5 w-2.5 text-[var(--rh-accent)]" />
-                Consensus · {draft.harnessIds.join('+')}
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-2.5 w-2.5" />
-                {draft.harnessIds.join('+') || 'ai'}
-              </>
-            )}
-          </span>
+          {(draft.source === 'human' || isConsensus || showEngineBadge) && (
+            <span className="inline-flex items-center gap-1 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
+              {draft.source === 'human' ? (
+                'human'
+              ) : isConsensus ? (
+                <>
+                  <GitCompareArrows className="h-2.5 w-2.5 text-[var(--rh-accent)]" />
+                  Consensus · {draft.harnessIds.join('+')}
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-2.5 w-2.5" />
+                  {draft.harnessIds.join('+') || 'ai'}
+                </>
+              )}
+            </span>
+          )}
           <span className="font-mono text-[10px] text-[var(--rh-muted)]">
-            L{draft.line} ({draft.side})
+            L{draft.line}
           </span>
         </div>
 
