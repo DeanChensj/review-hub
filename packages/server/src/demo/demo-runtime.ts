@@ -1,0 +1,488 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  createDemoDataset,
+  DemoDataset,
+  generateDemoChatReply,
+  HarnessInfo,
+  makePrId,
+  parsePrId,
+  PullRequestDetail,
+  PullRequestDiff,
+  PullRequestSummary,
+  PublishReviewResult,
+  ReviewHubConfig,
+  ReviewThread,
+} from '@review-hub/shared';
+import {
+  EnsurePrWorktreeInput,
+  EnsurePrWorktreeResult,
+  WorktreeManager,
+} from '../core/worktree.js';
+import {
+  ForgeAuthStatus,
+  ForgeProvider,
+  ListReviewRequestsOptions,
+  ParsedPrReference,
+  PublishReviewInput,
+  SavePendingReviewInput,
+} from '../forge/provider.js';
+import {
+  HarnessDetectResult,
+  HarnessDriver,
+  HarnessEvent,
+  HarnessFollowUpOptions,
+  HarnessRegistry,
+  HarnessStartSessionOptions,
+} from '../harness/driver.js';
+import { ReviewHubStore } from '../store/db.js';
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export class DemoForgeProvider implements ForgeProvider {
+  readonly name = 'github';
+  private readonly dataset: DemoDataset;
+  private readonly threadResolved = new Set<string>();
+
+  constructor(dataset: DemoDataset) {
+    this.dataset = dataset;
+  }
+
+  private findFixture(owner: string, repo: string, number: number) {
+    const id = makePrId(owner, repo, number);
+    return this.dataset.prs.find((item) => item.pr.id === id) ?? null;
+  }
+
+  async checkAuth(): Promise<ForgeAuthStatus> {
+    return {
+      authenticated: true,
+      username: this.dataset.username,
+      host: 'github.com (demo)',
+    };
+  }
+
+  async listReviewRequests(
+    opts?: ListReviewRequestsOptions,
+  ): Promise<PullRequestSummary[]> {
+    const limit = opts?.limit ?? 30;
+    const scope = opts?.scope ?? 'all';
+    const watched = new Set(
+      (opts?.watchedRepos ?? []).map((r) => r.toLowerCase()),
+    );
+    const items = this.dataset.prs
+      .filter((item) => {
+        if (scope === 'my_repos' && watched.size > 0) {
+          return watched.has(`${item.pr.owner}/${item.pr.repo}`.toLowerCase());
+        }
+        if (scope === 'authored') {
+          return item.pr.author.login === this.dataset.username;
+        }
+        return true;
+      })
+      .slice(0, limit)
+      .map((item) => {
+        const { body: _b, nodeId: _n, mergeable: _m, commitsCount: _c, ...summary } =
+          item.pr;
+        return summary;
+      });
+    return items;
+  }
+
+  async getPullRequest(
+    owner: string,
+    repo: string,
+    number: number,
+  ): Promise<PullRequestDetail> {
+    const found = this.findFixture(owner, repo, number);
+    if (!found) {
+      throw new Error(`Demo PR not found: ${owner}/${repo}#${number}`);
+    }
+    return found.pr;
+  }
+
+  async getPullRequestDiff(
+    owner: string,
+    repo: string,
+    number: number,
+  ): Promise<PullRequestDiff> {
+    const found = this.findFixture(owner, repo, number);
+    if (!found) {
+      throw new Error(`Demo diff not found: ${owner}/${repo}#${number}`);
+    }
+    return found.diff;
+  }
+
+  async getCommitRangeDiff(
+    owner: string,
+    repo: string,
+    _baseSha: string,
+    headSha: string,
+  ): Promise<PullRequestDiff> {
+    const found = this.dataset.prs.find(
+      (item) =>
+        item.pr.owner === owner &&
+        item.pr.repo === repo &&
+        item.pr.headSha === headSha,
+    );
+    if (found) {
+      return found.diff;
+    }
+    throw new Error('Demo commit range unavailable');
+  }
+
+  async listReviewThreads(
+    owner: string,
+    repo: string,
+    number: number,
+  ): Promise<ReviewThread[]> {
+    const found = this.findFixture(owner, repo, number);
+    if (!found) {
+      return [];
+    }
+    return found.threads.map((t) => ({
+      ...t,
+      isResolved: t.isResolved || this.threadResolved.has(t.id),
+    }));
+  }
+
+  async savePendingReview(
+    input: SavePendingReviewInput,
+  ): Promise<PublishReviewResult> {
+    return {
+      reviewId: `demo-pending-${crypto.randomUUID().slice(0, 8)}`,
+      state: 'PENDING',
+      url: `https://github.com/${input.owner}/${input.repo}/pull/${input.number}`,
+      publishedCommentCount: input.threads.length,
+      resolvedThreadCount: 0,
+    };
+  }
+
+  async publishReview(input: PublishReviewInput): Promise<PublishReviewResult> {
+    const resolveIds = input.resolveThreadIds ?? [];
+    for (const tid of resolveIds) {
+      this.threadResolved.add(tid);
+    }
+    return {
+      reviewId: `demo-review-${crypto.randomUUID().slice(0, 8)}`,
+      state: input.action,
+      url: `https://github.com/${input.owner}/${input.repo}/pull/${input.number}`,
+      publishedCommentCount: input.threads.length,
+      resolvedThreadCount: resolveIds.length,
+    };
+  }
+
+  async resolveReviewThread(threadId: string): Promise<void> {
+    this.threadResolved.add(threadId);
+  }
+
+  parsePrUrl(urlOrRef: string): ParsedPrReference | null {
+    const trimmed = urlOrRef.trim();
+    const prIdParsed = parsePrId(trimmed);
+    if (prIdParsed) {
+      return {
+        owner: prIdParsed.owner,
+        repo: prIdParsed.repo,
+        number: prIdParsed.number,
+      };
+    }
+    const slugMatch = /^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)#(\d+)$/.exec(
+      trimmed,
+    );
+    if (slugMatch?.[1] && slugMatch[2] && slugMatch[3]) {
+      return {
+        owner: slugMatch[1],
+        repo: slugMatch[2],
+        number: Number(slugMatch[3]),
+      };
+    }
+    const urlMatch =
+      /github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/pull\/(\d+)/.exec(
+        urlOrRef.trim(),
+      );
+    if (urlMatch?.[1] && urlMatch[2] && urlMatch[3]) {
+      return {
+        owner: urlMatch[1],
+        repo: urlMatch[2],
+        number: Number(urlMatch[3]),
+      };
+    }
+    return null;
+  }
+}
+
+export class DemoWorktreeManager extends WorktreeManager {
+  override async ensurePrWorktree(
+    input: EnsurePrWorktreeInput,
+  ): Promise<EnsurePrWorktreeResult> {
+    const wtPath = path.join(
+      this.homeDir,
+      'worktrees',
+      `${input.owner}--${input.repo}`,
+      `pr-${input.prNumber}`,
+    );
+    await fs.mkdir(wtPath, { recursive: true });
+    return {
+      worktreePath: wtPath,
+      bareRepoPath: path.join(this.homeDir, 'repos', `${input.owner}--${input.repo}.git`),
+      headSha: input.headSha,
+      reused: true,
+      source: 'existing',
+    };
+  }
+}
+
+class DemoHarnessDriver implements HarnessDriver {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: 'acp' | 'claude' | 'codex';
+  private readonly info: HarnessInfo;
+
+  constructor(info: HarnessInfo) {
+    this.id = info.id;
+    this.label = info.label;
+    this.kind = info.kind;
+    this.info = info;
+  }
+
+  async detect(): Promise<HarnessDetectResult> {
+    return {
+      available: this.info.available,
+      authenticated: this.info.authenticated,
+      version: this.info.version,
+      reason: this.info.reason,
+    };
+  }
+
+  private isChatPrompt(prompt: string): boolean {
+    return (
+      prompt.includes('User question:') ||
+      prompt.includes('### #') ||
+      prompt.includes('direct question')
+    );
+  }
+
+  private buildFullReviewOutput(): string {
+    const draftComments =
+      this.id === 'agy'
+        ? [
+            {
+              file: 'src/webhooks/stripe.ts',
+              line: 39,
+              side: 'RIGHT',
+              severity: 'blocking',
+              message:
+                'redis.set without nx: true unconditionally overwrites the lock and lets both concurrent webhook retries proceed.',
+            },
+            {
+              file: 'src/payments/ledger.ts',
+              line: 47,
+              side: 'RIGHT',
+              severity: 'nit',
+              message:
+                'nit: Handle Postgres unique violation (23505) on ledger_entries.event_id for defense-in-depth if Redis fails over.',
+            },
+          ]
+        : [
+            {
+              file: 'src/webhooks/stripe.ts',
+              line: 39,
+              side: 'RIGHT',
+              severity: 'blocking',
+              message:
+                'Pass nx: true to deps.redis.set(lockKey, "1", { ex: 60, nx: true }) so only one concurrent retry acquires the lock.',
+            },
+            {
+              file: 'src/webhooks/stripe.ts',
+              line: 44,
+              side: 'RIGHT',
+              severity: 'blocking',
+              message:
+                'Wrap applyPaymentEvent, markProcessed, and redis.del(lockKey) in try/finally so a DB error never pins the event returning 409 for 60s.',
+            },
+          ];
+
+    const plan = {
+      verdict: 'Needs Work',
+      risk: 'High',
+      summary:
+        'Good transactional ledger update, but the Redis lock omits nx: true (race condition) and lacks try/finally cleanup on failure.',
+      draft_comments: draftComments,
+      resolve_thread_ids: ['PRRT_demo_sig_secret'],
+    };
+
+    return [
+      '## Walkthrough',
+      '',
+      `Inspected the PR diff in a read-only detached worktree using **${this.label}**.`,
+      '',
+      '- **Verified fixed:** `verifySignature` now receives `deps.webhookSecret` explicitly.',
+      '- **Blocking:** `deps.redis.set` omits `nx: true`, allowing racing webhook deliveries to both execute.',
+      '',
+      '```json:review_action_plan',
+      JSON.stringify(plan, null, 2),
+      '```',
+    ].join('\n');
+  }
+
+  private async *simulateStream(
+    prompt: string,
+    sessionId: string,
+  ): AsyncIterable<HarnessEvent> {
+    yield { type: 'session_id', sessionId };
+    yield {
+      type: 'tool_call',
+      toolName: 'read_file',
+      inputSummary: 'src/webhooks/stripe.ts:1-60',
+    };
+    yield {
+      type: 'permission_request',
+      toolName: 'read_file',
+      granted: true,
+      reason: "Allowed read-only 'read' tool",
+    };
+    await delay(25);
+
+    const isChat = this.isChatPrompt(prompt);
+    const fullText = isChat
+      ? generateDemoChatReply(prompt)
+      : this.buildFullReviewOutput();
+
+    const chunks = fullText.match(/[\s\S]{1,48}/g) ?? [fullText];
+    for (const chunk of chunks) {
+      yield { type: 'text_delta', delta: chunk };
+      await delay(10);
+    }
+
+    yield { type: 'done', fullText, stopReason: 'end_turn' };
+  }
+
+  startSession(opts: HarnessStartSessionOptions): AsyncIterable<HarnessEvent> {
+    return this.simulateStream(
+      opts.prompt,
+      `demo-${this.id}-${crypto.randomUUID().slice(0, 8)}`,
+    );
+  }
+
+  sendFollowUp(opts: HarnessFollowUpOptions): AsyncIterable<HarnessEvent> {
+    return this.simulateStream(opts.prompt, opts.sessionId);
+  }
+}
+
+export function createDemoHarnessRegistry(dataset: DemoDataset): HarnessRegistry {
+  const registry = new HarnessRegistry();
+  for (const h of dataset.harnesses) {
+    registry.register(new DemoHarnessDriver(h));
+  }
+  return registry;
+}
+
+export async function createDemoRuntime(): Promise<{
+  forge: DemoForgeProvider;
+  store: ReviewHubStore;
+  worktrees: DemoWorktreeManager;
+  harnesses: HarnessRegistry;
+  config: ReviewHubConfig;
+  dataset: DemoDataset;
+  cleanup: () => Promise<void>;
+}> {
+  const dataset = createDemoDataset();
+  const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), 'review-hub-demo-'));
+  const store = new ReviewHubStore(path.join(tempHome, 'demo.db'));
+  const forge = new DemoForgeProvider(dataset);
+  const worktrees = new DemoWorktreeManager({ homeDir: tempHome });
+  const harnesses = createDemoHarnessRegistry(dataset);
+
+  // Seed SQLite with realistic demo data
+  for (const item of dataset.prs) {
+    if (item.localState) {
+      store.upsertPrState(item.pr.id, {
+        starred: item.localState.starred,
+        lastReviewedSha: item.localState.lastReviewedSha,
+        lastReviewedAt: item.localState.lastReviewedAt,
+        latestVerdict: item.localState.latestVerdict,
+        latestRisk: item.localState.latestRisk,
+        latestSummary: item.localState.latestSummary,
+      });
+    }
+
+    for (const s of item.sessions) {
+      store.createSession({
+        id: s.id,
+        prId: s.prId,
+        headSha: s.headSha,
+        harnessId: s.harnessId,
+        externalSessionId: s.externalSessionId,
+        mode: s.mode,
+        status: s.status,
+      });
+      store.updateSession(s.id, {
+        status: s.status,
+        verdict: s.verdict,
+        risk: s.risk,
+        summary: s.summary,
+        walkthroughMarkdown: s.walkthroughMarkdown,
+        actionPlan: s.actionPlan,
+        toolTrace: s.toolTrace ?? [],
+      });
+      const msgs = item.messagesBySession[s.id] ?? [];
+      for (const m of msgs) {
+        store.appendSessionMessage(s.id, m.role, m.content);
+      }
+    }
+
+    for (const d of item.drafts) {
+      store.createDraft({
+        id: d.id,
+        prId: d.prId,
+        sessionId: d.sessionId,
+        file: d.file,
+        line: d.line,
+        side: d.side,
+        severity: d.severity,
+        body: d.body,
+        originalBody: d.originalBody,
+        isNit: d.isNit,
+        enabled: d.enabled,
+        source: d.source,
+        harnessIds: d.harnessIds,
+        status: d.status,
+      });
+    }
+  }
+
+  // Seed local precision events
+  for (const stat of dataset.precisionStats) {
+    const outcomes: Array<['kept_verbatim' | 'edited' | 'dropped', number]> = [
+      ['kept_verbatim', stat.keptVerbatim],
+      ['edited', stat.edited],
+      ['dropped', stat.dropped],
+    ];
+    for (const [outcome, count] of outcomes) {
+      for (let i = 0; i < count; i++) {
+        store.recordPrecisionEvent({
+          prId: 'github:acme/payments-api#142',
+          draftId: null,
+          harnessId: stat.harnessId,
+          outcome,
+        });
+      }
+    }
+  }
+
+  return {
+    forge,
+    store,
+    worktrees,
+    harnesses,
+    config: dataset.config,
+    dataset,
+    cleanup: async () => {
+      store.close();
+      await fs.rm(tempHome, { recursive: true, force: true });
+    },
+  };
+}
