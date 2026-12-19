@@ -2,7 +2,6 @@ import {
   appendFollowUpToWalkthrough,
   CommentSeverity,
   CommentSide,
-  CrossCheckFinding,
   CrossCheckResult,
   DraftComment,
   LocalWorkspaceTarget,
@@ -25,6 +24,7 @@ import { ForgeProvider } from '../forge/provider.js';
 import { HarnessDriver, HarnessEvent, HarnessRegistry } from '../harness/driver.js';
 import { classifyHarnessError } from '../harness/errors.js';
 import { ReviewHubStore } from '../store/db.js';
+import { clusterCrossCheckFindings } from './crosscheck.js';
 import {
   buildAdHocChatPrompt,
   buildFollowUpPrompt,
@@ -866,28 +866,6 @@ export class ReviewRunner {
       sessionIds[s.harnessId] = s.result.session.id;
     }
 
-    interface ClusterItem {
-      harnessId: string;
-      file: string;
-      line: number;
-      side: CommentSide;
-      severity: CommentSeverity;
-      message: string;
-    }
-
-    interface FindingCluster {
-      file: string;
-      line: number;
-      side: CommentSide;
-      severity: CommentSeverity;
-      items: ClusterItem[];
-    }
-
-    const severityRank: Record<CommentSeverity, number> = {
-      style: 1,
-      nit: 2,
-      blocking: 3,
-    };
     const verdictRank: Record<ReviewVerdict, number> = {
       LGTM: 1,
       'LGTM with Nits': 2,
@@ -899,80 +877,13 @@ export class ReviewRunner {
       High: 3,
     };
 
-    const clusters: FindingCluster[] = [];
-    for (const s of successes) {
-      const comments = s.result.actionPlan?.draft_comments ?? [];
-      for (const c of comments) {
-        const side = c.side ?? 'RIGHT';
-        const severity = c.severity ?? 'nit';
-        const existingCluster = clusters.find(
-          (cl) =>
-            cl.file === c.file &&
-            cl.side === side &&
-            Math.abs(cl.line - c.line) <= 3 &&
-            !cl.items.some((it) => it.harnessId === s.harnessId),
-        );
-        if (existingCluster) {
-          existingCluster.items.push({
-            harnessId: s.harnessId,
-            file: c.file,
-            line: c.line,
-            side,
-            severity,
-            message: c.message,
-          });
-          if (severityRank[severity] > severityRank[existingCluster.severity]) {
-            existingCluster.severity = severity;
-          }
-        } else {
-          clusters.push({
-            file: c.file,
-            line: c.line,
-            side,
-            severity,
-            items: [
-              {
-                harnessId: s.harnessId,
-                file: c.file,
-                line: c.line,
-                side,
-                severity,
-                message: c.message,
-              },
-            ],
-          });
-        }
-      }
-    }
-
-    const consensusFindings: CrossCheckFinding[] = [];
-    const singleHarnessFindings: CrossCheckFinding[] = [];
-
-    for (const cl of clusters) {
-      const harnessIds = cl.items.map((it) => it.harnessId);
-      const perHarnessMessages: Record<string, string> = {};
-      for (const it of cl.items) {
-        perHarnessMessages[it.harnessId] = it.message;
-      }
-      const primaryMsg = cl.items[0]?.message ?? '';
-      const isConsensus = harnessIds.length >= 2;
-      const finding: CrossCheckFinding = {
-        id: crypto.randomUUID(),
-        file: cl.file,
-        line: cl.line,
-        side: cl.side,
-        severity: cl.severity,
-        message: primaryMsg,
-        consensus: isConsensus,
-        harnessIds,
-        perHarnessMessages,
-      };
-      if (isConsensus) {
-        consensusFindings.push(finding);
-      } else {
-        singleHarnessFindings.push(finding);
-      }
-    }
+    const { consensusFindings, singleHarnessFindings } =
+      clusterCrossCheckFindings(
+        successes.map((s) => ({
+          harnessId: s.harnessId,
+          comments: s.result.actionPlan?.draft_comments ?? [],
+        })),
+      );
 
     let combinedVerdict: ReviewVerdict = 'LGTM';
     let combinedRisk: RiskLevel = 'Low';
@@ -1006,6 +917,7 @@ export class ReviewRunner {
         message: f.message,
         source: f.consensus ? 'consensus' : 'ai',
         harnessIds: f.harnessIds,
+        harnessMessages: f.perHarnessMessages,
       })),
     );
 

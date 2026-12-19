@@ -12,7 +12,7 @@
 2. **Bring Your Own Harness (BYO-Agent)**
    - Zero extra API key markups or SaaS accounts. Review Hub auto-detects installed agent CLIs (`agy`, `claude`, `codex`, plus user-defined ACP commands) and dispatches reviews concurrently or interactively.
 3. **High-Density Cockpit**
-   - Built to replace slow multi-page GitHub PR tabs with a 2-column, 3-tab workspace (`Report`, `Files`, and a contextual `Conversation` tab shown only when a PR has conversation messages or an active chat) with inline editable draft strips, a single persistent bottom AI composer bar (opens the `Conversation` tab on send, works anytime with or without a prior full review), dual-harness Cross-Check, Delta Verify Fixes, and keyboard shortcuts (`j`/`k`, `1`/`2`/`3`, `c`, `s`, `d`, `?`, `Esc`).
+   - Built to replace slow multi-page GitHub PR tabs with a 2-column, 3-tab workspace (`Report`, `Files`, and a contextual `Conversation` tab shown only when a PR has conversation messages or an active chat) with inline editable draft strips, a single persistent bottom AI composer bar (opens the `Conversation` tab on send, works anytime with or without a prior full review), dual-harness Cross-Check, Delta Verify Fixes, and keyboard shortcuts (`j`/`k` aligned with visible filtered/expanded groups, `r` to run review, `1`/`2`/`3`, `c`, `s`, `d`, `?`, `Esc`, with modal guard and post-publish auto-advance to the next `Needs Review` PR).
 
 ---
 
@@ -61,6 +61,8 @@ packages/
 │   │   ├── worktree.ts         # Detached read-only git worktree pool (`~/.review-hub/worktrees`) & bare repo cache
 │   │   ├── rules.ts            # Smart repo + user-local review skill, scoped rule, & agent MD discovery
 │   │   ├── action-plan.ts      # State-machine `json:review_action_plan` extractor, Before/After Mermaid prompt guidance, & draft reconciler
+│   │   ├── prompt-security.ts  # `<untrusted_input>` boundary wrapping & Markdown fence escaping for external PR text
+│   │   ├── crosscheck.ts       # Token-similarity clustering (`±3` lines + Jaccard/overlap) for multi-harness Cross-Check
 │   │   ├── review-runner.ts    # PR review orchestration, follow-up Q&A (updates report walkthrough), & multi-harness Cross-Check
 │   │   └── delta.ts            # `lastReviewedSha..headSha` incremental Verify Fixes & thread verification
 │   └── store/
@@ -96,7 +98,7 @@ packages/
         ├── SplitView.tsx       # Diff viewport container
         ├── DiffViewer.tsx      # Unified & Split diff orchestrator with `#1/#2` line quoting & out-of-hunk snap
         ├── diff/               # `DiffToolbar`, `DiffHunkTable` (hover `+`), `DiffThreadBox`, `InlineDraftComposer`
-        ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, `Quote`, `nit:` toggle, delete
+        ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, collapsible multi-agent original compare/switch (`harnessMessages`), `Quote`, `nit:` toggle, delete
         ├── ConversationView.tsx# Full-height contextual PR conversation tab grouped by Turn, `ConversationTurnRail`, Compact Split resume copy, & harness lock
         ├── ChatPane.tsx        # Single persistent bottom AI composer bar with thread-locked harness badge & `#1/#2` Quote Tray
         ├── PrivateStickyBar.tsx# Capability-driven bar (`Copy Fix Prompt` for local/self, Pending/Publish for PRs)
@@ -168,7 +170,8 @@ All agent integrations implement `HarnessDriver` (`startSession` + optional `sen
 
 ### Multi-Harness Cross-Check
 `ReviewRunner.crossCheckPullRequest` launches 2+ harnesses concurrently on the same isolated worktree:
-- Matches findings across harnesses by file, overlapping line window (`±3` lines), and token overlap to surface high-confidence **Consensus Findings** alongside attributed **Single-Harness Findings**.
+- Matches findings across harnesses by file, side, overlapping line window (`±3` lines), and token similarity (`core/crosscheck.ts`: Jaccard/overlap with stopword filtering, choosing the highest-scoring cluster) to surface high-confidence **Consensus Findings** alongside attributed **Single-Harness Findings**.
+- Persists each engine's original wording in `draft_comments.harness_messages_json` so `InlineDraftStrip` lets reviewers expand and switch between agent originals even after reload.
 - Aggregates overall severity (`Needs Work` > `LGTM with Nits` > `LGTM`; `High` > `Medium` > `Low`) while preserving per-harness draft tags and independent sessions.
 
 ### Delta Verify Fixes (`core/delta.ts`)
@@ -188,6 +191,7 @@ All agent integrations implement `HarnessDriver` (`startSession` + optional `sen
 - **Authentication**: Every `/api/*` call (and SSE `/api/events` via header or `?token=` fallback) requires a cryptographically random per-session Bearer token generated at server startup.
 - **Browser Origin Checks**: Rejects cross-origin API requests using strict `Origin` matching (against the server's own localhost origin) and `Sec-Fetch-Site` validation (`same-origin` / `same-site` / `none`).
 - **No Shell Interpolation**: External tools (`git`, `gh`, harness CLIs) are invoked via `execFile` / `spawn` with argument arrays (`shell: false`), preventing command injection from untrusted PR titles, branch names, or file paths.
+- **Prompt Injection Isolation (`core/prompt-security.ts`)**: External PR metadata (title, body, linked issues, review threads, and diffs) in initial review, ad-hoc chat, and Delta Verify prompts are sanitized (escaping 3+ backtick fences and closing `</untrusted_input>` tags) and wrapped in labeled `<untrusted_input source="...">` boundaries with an explicit data-only security policy.
 - **Input & Link Validation**: Owner/repo/PR parameters reject path traversal or invalid characters (`400`), and frontend Markdown/link rendering sanitizes dangerous protocols.
 
 ### 100% Local Precision Telemetry

@@ -47,6 +47,8 @@ export function App() {
     onAddWatchedRepo: hub.handleAddWatchedRepo,
     onAddLocalRepo: hub.handleAddLocalRepo,
   });
+  hub.visibleNavTargetsRef.current = triage.visibleNavTargets;
+  hub.orderedPrsRef.current = triage.filteredSorted;
   const isDemo = isStaticDemoMode() || Boolean(hub.health?.demoMode);
   const localBundle = hub.bundle && isLocalBundle(hub.bundle) ? hub.bundle : null;
   const prBundle = hub.bundle && !isLocalBundle(hub.bundle) ? hub.bundle : null;
@@ -349,6 +351,8 @@ export function App() {
             showRepoEyebrow={triage.showRepoEyebrow}
             selectedPrId={hub.selectedRef?.prId ?? null}
             jobStatusByPrId={hub.jobStatusByPrId}
+            collapsedGroups={triage.collapsedGroups}
+            onToggleGroupCollapsed={triage.toggleGroupCollapsed}
             loading={hub.inboxLoading || hub.localTargetsLoading}
             hasAnyFilter={triage.hasAnyFilter}
             onResetAllFilters={triage.resetAllFilters}

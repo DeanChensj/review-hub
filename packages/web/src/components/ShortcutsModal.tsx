@@ -6,6 +6,7 @@ interface ShortcutsModalProps {
 
 const SHORTCUTS: Array<{ label: string; keys: string[] }> = [
   { label: 'Next / Prev PR', keys: ['j', 'k'] },
+  { label: 'Run AI Review', keys: ['r'] },
   { label: 'Switch Tabs (Report / Files / Conversation)', keys: ['1', '2', '3'] },
   { label: 'Focus AI Chat Bar', keys: ['c'] },
   { label: 'Star Deep Dive', keys: ['s'] },

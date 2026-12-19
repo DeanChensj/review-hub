@@ -60,6 +60,7 @@ import {
   DiffQuoteInput,
 } from '../lib/diff-quotes.js';
 import { buildFixPrompt } from '../lib/fix-prompt.js';
+import { findNextNeedsReviewPr } from '../lib/inbox-view.js';
 import {
   applyBatchProgressEvent,
   BatchProgressState,
@@ -290,6 +291,10 @@ export function useReviewHub() {
 
   const selectedRefCurrent = useRef(selectedRef);
   selectedRefCurrent.current = selectedRef;
+  const visibleNavTargetsRef = useRef<SelectedTargetRef[] | null>(null);
+  const orderedPrsRef = useRef<InboxPullRequest[] | null>(null);
+  const handleRunReviewRef = useRef<() => Promise<void>>(async () => {});
+  const isReviewBusyRef = useRef(false);
   const inboxRequestIdRef = useRef(0);
   const bundleRequestIdRef = useRef(0);
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1186,11 +1191,19 @@ export function useReviewHub() {
         setShowPrecisionStats(false);
         return;
       }
+      const hasOpenModal =
+        publishMode !== null ||
+        showShortcuts ||
+        showPrecisionStats ||
+        Boolean(document.querySelector('[role="dialog"]'));
+      if (hasOpenModal) {
+        return;
+      }
       if (isEditableElement(e.target) || e.metaKey || e.ctrlKey || e.altKey) {
         return;
       }
       if (e.key === 'j' || e.key === 'k') {
-        const navItems: SelectedTargetRef[] = [
+        const fallbackNavItems: SelectedTargetRef[] = [
           ...localTargets.map((t) => ({
             kind: 'local' as const,
             workspaceId: t.workspaceId,
@@ -1204,6 +1217,7 @@ export function useReviewHub() {
             prId: p.id,
           })),
         ];
+        const navItems = visibleNavTargetsRef.current ?? fallbackNavItems;
         if (navItems.length === 0) return;
         e.preventDefault();
         const idx = navItems.findIndex((item) => item.prId === selectedRef?.prId);
@@ -1215,6 +1229,9 @@ export function useReviewHub() {
         if (nextItem) {
           setSelectedRef(nextItem);
         }
+      } else if (e.key === 'r' && selectedRef && !isReviewBusyRef.current) {
+        e.preventDefault();
+        void handleRunReviewRef.current();
       } else if (e.key === 's' && selectedRef) {
         if (selectedRef.kind === 'local') {
           const cur = localTargets.find((t) => t.id === selectedRef.prId);
@@ -1264,6 +1281,9 @@ export function useReviewHub() {
     localTargets,
     selectedRef,
     hasConversation,
+    publishMode,
+    showShortcuts,
+    showPrecisionStats,
     handleToggleStar,
     handleToggleLocalStar,
     switchTab,
@@ -1393,6 +1413,8 @@ export function useReviewHub() {
   const handleRunReview = useCallback(async () => {
     await runReviewForHarness(selectedHarnessId, 'review');
   }, [runReviewForHarness, selectedHarnessId]);
+  handleRunReviewRef.current = handleRunReview;
+  isReviewBusyRef.current = isReviewRunning || crossCheckRunning;
 
   const handleVerifyFixes = useCallback(async () => {
     await runReviewForHarness(selectedHarnessId, 'verify');
@@ -1745,6 +1767,8 @@ export function useReviewHub() {
       resolveThreadIds: string[];
     }) => {
       if (!bundle || isLocalBundle(bundle)) return;
+      const orderedPrs = orderedPrsRef.current ?? inbox;
+      const nextPr = findNextNeedsReviewPr(orderedPrs, bundle.pr.id);
       const { result, drafts: nextDrafts } = await publishReview(
         bundle.pr.owner,
         bundle.pr.repo,
@@ -1756,19 +1780,32 @@ export function useReviewHub() {
         result.degradedCommentCount && result.degradedCommentCount > 0
           ? `${result.publishedCommentCount} inline + ${result.degradedCommentCount} merged into review body`
           : `${result.publishedCommentCount} comment(s)`;
-      showToast(`Published GitHub review (${result.state}, ${commentSummary})`);
-      if (input.resolveThreadIds.length > 0) {
-        void loadBundleForRef({
+      if (nextPr) {
+        showToast(
+          `Published GitHub review (${result.state}, ${commentSummary}) · Next: #${nextPr.number}`,
+        );
+        setSelectedRef({
           kind: 'pr',
-          owner: bundle.pr.owner,
-          repo: bundle.pr.repo,
-          number: bundle.pr.number,
-          prId: bundle.pr.id,
+          owner: nextPr.owner,
+          repo: nextPr.repo,
+          number: nextPr.number,
+          prId: nextPr.id,
         });
+      } else {
+        showToast(`Published GitHub review (${result.state}, ${commentSummary})`);
+        if (input.resolveThreadIds.length > 0) {
+          void loadBundleForRef({
+            kind: 'pr',
+            owner: bundle.pr.owner,
+            repo: bundle.pr.repo,
+            number: bundle.pr.number,
+            prId: bundle.pr.id,
+          });
+        }
       }
       void loadInbox();
     },
-    [bundle, loadBundleForRef, loadInbox, showToast],
+    [bundle, inbox, loadBundleForRef, loadInbox, showToast],
   );
 
   const handleCopyFixPrompt = useCallback(async () => {
@@ -1949,6 +1986,8 @@ export function useReviewHub() {
     setShowPrecisionStats,
     toast,
     chatInputRef,
+    visibleNavTargetsRef,
+    orderedPrsRef,
     loadInbox,
     loadLocalTargets,
     handleToggleStar,

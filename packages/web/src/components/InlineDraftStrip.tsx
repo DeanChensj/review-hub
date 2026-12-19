@@ -1,6 +1,8 @@
 import type { DraftComment } from '@review-hub/shared';
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   GitCompareArrows,
   Pencil,
   Quote,
@@ -55,6 +57,7 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(draft.body);
   const [saving, setSaving] = useState(false);
+  const [originalsOpen, setOriginalsOpen] = useState(false);
 
   useEffect(() => {
     if (!editing) {
@@ -65,6 +68,9 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
   const hasNitPrefix = /^\s*nit:\s*/i.test(draft.body);
   const isConsensus =
     draft.source === 'consensus' || draft.harnessIds.length > 1;
+  const harnessMessageEntries = Object.entries(
+    draft.harnessMessages ?? {},
+  ).filter(([, msg]) => msg.trim().length > 0);
 
   const handleSave = async () => {
     const trimmed = text.trim();
@@ -235,15 +241,80 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
           </div>
         </div>
       ) : (
-        <div
-          onClick={() => {
-            setText(draft.body);
-            setEditing(true);
-          }}
-          className="mt-1.5 cursor-text whitespace-pre-wrap font-sans text-[12.5px] leading-relaxed text-[var(--rh-text)]"
-        >
-          {draft.body}
-        </div>
+        <>
+          <div
+            onClick={() => {
+              setText(draft.body);
+              setEditing(true);
+            }}
+            className="mt-1.5 cursor-text whitespace-pre-wrap font-sans text-[12.5px] leading-relaxed text-[var(--rh-text)]"
+          >
+            {draft.body}
+          </div>
+          {harnessMessageEntries.length > 1 && (
+            <div className="mt-2 border-t border-[var(--rh-border)] pt-2">
+              <button
+                type="button"
+                onClick={() => setOriginalsOpen((open) => !open)}
+                aria-expanded={originalsOpen}
+                className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[10.5px] font-medium text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+              >
+                {originalsOpen ? (
+                  <ChevronDown className="h-3 w-3" />
+                ) : (
+                  <ChevronRight className="h-3 w-3" />
+                )}
+                <span>
+                  Compare {harnessMessageEntries.length} agent originals
+                </span>
+              </button>
+              {originalsOpen && (
+                <div className="mt-1.5 space-y-1.5">
+                  {harnessMessageEntries.map(([harnessId, message]) => {
+                    const isActive = draft.body.trim() === message.trim();
+                    return (
+                      <div
+                        key={harnessId}
+                        className={`rounded-md border px-2.5 py-1.5 ${
+                          isActive
+                            ? 'border-emerald-500/30 bg-emerald-500/6'
+                            : 'border-[var(--rh-border)] bg-[var(--rh-bg)]'
+                        }`}
+                      >
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.25 font-mono text-[10px] font-medium text-[var(--rh-text-secondary)]">
+                            {harnessId}
+                          </span>
+                          {isActive ? (
+                            <span className="rounded bg-emerald-500/15 px-1.5 py-0.25 text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+                              Active
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onUpdate(draft.id, {
+                                  body: message,
+                                  isNit: /^\s*nit:\s*/i.test(message),
+                                })
+                              }
+                              className="rounded border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-1.5 py-0.25 text-[10px] font-medium text-[var(--rh-text-secondary)] transition hover:border-[var(--rh-accent-border)] hover:bg-[var(--rh-accent-soft)] hover:text-[var(--rh-accent)]"
+                            >
+                              Use this
+                            </button>
+                          )}
+                        </div>
+                        <p className="whitespace-pre-wrap text-[11.5px] leading-relaxed text-[var(--rh-text-secondary)]">
+                          {message}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </>
       )}
     </div>
   );
