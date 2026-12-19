@@ -6,7 +6,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ReviewHubConfig, StreamEvent } from '@review-hub/shared';
 import { z } from 'zod';
-import { AutoReviewer } from './core/auto-reviewer.js';
 import { DeltaVerifier } from './core/delta.js';
 import { ReviewRunner } from './core/review-runner.js';
 import { WorktreeManager } from './core/worktree.js';
@@ -88,7 +87,6 @@ export class ReviewHubServer {
   private readonly configHomeDir?: string;
   private readonly runner: ReviewRunner;
   private readonly deltaVerifier: DeltaVerifier;
-  private readonly autoReviewer: AutoReviewer;
   private readonly localGit: LocalGitSource;
   private readonly initialLocalPaths: string[];
   private readonly localWorkspacePaths = new Map<string, string>();
@@ -139,16 +137,6 @@ export class ReviewHubServer {
       userHomeDir: opts.userHomeDir,
       reviewHubHomeDir: this.configHomeDir,
     });
-    this.autoReviewer = new AutoReviewer({
-      forge: this.forge,
-      store: this.store,
-      runner: this.runner,
-      deltaVerifier: this.deltaVerifier,
-      config: this.config,
-      activeJobs: this.activeJobs,
-      broadcast: (event) => this.broadcast(event),
-      demoMode: this.demoMode,
-    });
   }
 
   get port(): number {
@@ -196,15 +184,10 @@ export class ReviewHubServer {
     }, 25_000);
     this.heartbeatTimer.unref();
 
-    if (this.config.autoReview?.enabled && !this.demoMode) {
-      this.autoReviewer.start();
-    }
-
     return { port: this.boundPort, url: this.url, token: this.token };
   }
 
   async close(): Promise<void> {
-    this.autoReviewer.stop();
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
@@ -257,8 +240,6 @@ export class ReviewHubServer {
       initialLocalPaths: this.initialLocalPaths,
       localWorkspacePaths: this.localWorkspacePaths,
       broadcast: (event) => this.broadcast(event),
-      getAutoReviewStatus: () => this.autoReviewer.getStatus(),
-      onAutoReviewConfigChanged: (opts) => this.autoReviewer.reconfigure(opts),
     };
   }
 

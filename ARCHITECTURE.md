@@ -35,10 +35,10 @@ packages/
 │   ├── server.ts               # Localhost HTTP + SSE API + auth/origin middleware + static web bundle server
 │   ├── routes/
 │   │   ├── context.ts          # Shared RouteContext, HttpError, JSON helpers, tracked job runner
-│   │   ├── health.ts           # `/api/health` (incl. `autoReviewStatus`), `/api/config/auto-review`, `/api/stats/precision`
+│   │   ├── health.ts           # `/api/health`, `/api/stats/precision`, `/api/harnesses/:id/models`
 │   │   ├── inbox.ts            # `/api/inbox`, watched-repos, resolve-pr, batch-review
 │   │   ├── local.ts            # `/api/local/targets`, `/api/local/repos`, local review/chat/crosscheck/verify-fixes
-│   │   ├── prs.ts              # `/api/prs/:owner/:repo/:number` (incl. `worktreePath`) + capabilities/star/dismiss/review/chat/crosscheck/verify-fixes/publish
+│   │   ├── prs.ts              # `/api/prs/:owner/:repo/:number` (incl. `worktreePath`) + capabilities/star/review/chat/crosscheck/verify-fixes/publish
 │   │   ├── sessions.ts         # `/api/sessions/:id/followup` (`409` if harness mismatched), `/cancel`, `/api/jobs/:id/cancel`
 │   │   └── drafts.ts           # Draft comment CRUD (`/api/prs/.../drafts`, `/api/drafts/:id`)
 │   ├── local/
@@ -60,7 +60,6 @@ packages/
 │   │   ├── worktree.ts         # Detached read-only git worktree pool (`~/.review-hub/worktrees`) & bare repo cache
 │   │   ├── rules.ts            # Smart repo + user-local review skill, scoped rule, & agent MD discovery
 │   │   ├── action-plan.ts      # State-machine `json:review_action_plan` extractor, Before/After Mermaid prompt guidance, & draft reconciler
-│   │   ├── auto-reviewer.ts    # Private-by-default background reviewer (polls requested PRs, read-only review/delta verify)
 │   │   ├── review-runner.ts    # PR review orchestration, follow-up Q&A, & multi-harness Cross-Check
 │   │   └── delta.ts            # `lastReviewedSha..headSha` incremental Verify Fixes & thread verification
 │   └── store/
@@ -84,8 +83,8 @@ packages/
     │   └── tool-trace.ts       # Collapsible 1-line tool/permission trace formatter
     └── components/
         ├── ReviewInbox.tsx     # Pure collapsible PR & Local workspace queue sidebar
-        ├── inbox/              # `InboxTriageBar` (full-width status pills, structured search, size, view/watched-repos popover, open/refresh), `InboxLocalCard`, `InboxPrCard` (size, age, stack badge, Not Me)
-        ├── TargetDetailHeader.tsx # Calm 2-row PR/Local triage header (size, metadata strip, session copy, ghost Star/Not Me/LGTM/Auto)
+        ├── inbox/              # `InboxTriageBar` (human turn-taking pills `Needs Review`/`Waiting`/`Approved`/`All`, structured search, `Verdict`/`Size` filters, view/watched-repos popover, open/refresh), `InboxLocalCard`, `InboxPrCard` (size, age, stack badge, `Approved` & `AI:` badges)
+        ├── TargetDetailHeader.tsx # Calm 2-row PR/Local triage header (size, metadata strip, session copy, Star)
         ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, Copy report, Local context pill, single Engine/Model picker, Run Review / Verify Fixes / Compare popover
         ├── ModelSelector.tsx   # Lazy-loaded native model select with L2 Custom model fallback
         ├── ReviewReportView.tsx# Verdict/risk/Delta cards, Cross-Check consensus, single tool trace, Action Plan

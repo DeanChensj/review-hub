@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { InboxPullRequest } from './api.js';
 import {
+  classifyPrTurnStatus,
   computePrStackMap,
   filterInboxPrs,
   groupInboxPrs,
@@ -106,11 +107,22 @@ describe('inbox-view helpers', () => {
     expect(
       filterInboxPrs(prs, {
         search: 'bob',
-        statusFilter: 'Unreviewed',
+        statusFilter: 'Needs Review',
+        aiVerdictFilter: 'Unreviewed',
         repoFilter: 'ACME/ui',
         hideDrafts: true,
       }).map((p) => p.number),
     ).toEqual([12]);
+
+    expect(
+      filterInboxPrs(prs, {
+        search: '',
+        statusFilter: 'All',
+        aiVerdictFilter: 'Needs Work',
+        repoFilter: null,
+        hideDrafts: true,
+      }).map((p) => p.number),
+    ).toEqual([11]);
 
     expect(
       filterInboxPrs(prs, {
@@ -214,13 +226,33 @@ describe('inbox-view helpers', () => {
       1, // LGTM
       2, // Draft last
     ]);
+    expect(sortInboxPrs(input, 'ai_verdict').map((p) => p.number)).toEqual([
+      5, // Needs Work (0)
+      4, // LGTM with Nits (1)
+      2, // Unreviewed newer (2)
+      3, // Unreviewed older (2)
+      1, // LGTM (3)
+    ]);
   });
 
-  it('groups PRs by repo (auto-flattening single repo), status, or none', () => {
+  it('classifies human review turn status accurately including Delta re-review', () => {
+    expect(classifyPrTurnStatus({ reviewState: 'NONE', hasNewCommits: false })).toBe('Needs Review');
+    expect(classifyPrTurnStatus({ reviewState: 'PENDING', hasNewCommits: false })).toBe('Needs Review');
+    expect(classifyPrTurnStatus({ reviewState: 'DISMISSED', hasNewCommits: false })).toBe('Needs Review');
+    expect(classifyPrTurnStatus({ reviewState: 'CHANGES_REQUESTED', hasNewCommits: false })).toBe('Waiting');
+    expect(classifyPrTurnStatus({ reviewState: 'COMMENTED', hasNewCommits: false })).toBe('Waiting');
+    expect(classifyPrTurnStatus({ reviewState: 'APPROVED', hasNewCommits: false })).toBe('Approved');
+    // New commits flip Waiting/Approved back to Needs Review
+    expect(classifyPrTurnStatus({ reviewState: 'CHANGES_REQUESTED', hasNewCommits: true })).toBe('Needs Review');
+    expect(classifyPrTurnStatus({ reviewState: 'APPROVED', hasNewCommits: true })).toBe('Needs Review');
+  });
+
+  it('groups PRs by repo (auto-flattening single repo), human turn status, or none', () => {
     const p1 = makePr({
       owner: 'acme',
       repo: 'alpha',
       number: 1,
+      reviewState: 'APPROVED',
       updatedAt: '2026-12-18T10:00:00Z',
       localState: {
         prId: 'github:acme/alpha#1',
@@ -237,6 +269,7 @@ describe('inbox-view helpers', () => {
       owner: 'other',
       repo: 'alpha',
       number: 2,
+      reviewState: 'COMMENTED',
       updatedAt: '2026-12-18T08:00:00Z',
       localState: {
         prId: 'github:other/alpha#2',
@@ -253,6 +286,7 @@ describe('inbox-view helpers', () => {
       owner: 'acme',
       repo: 'alpha',
       number: 3,
+      reviewState: 'NONE',
       updatedAt: '2026-12-17T08:00:00Z',
     });
 
@@ -268,12 +302,12 @@ describe('inbox-view helpers', () => {
     expect(singleRepo).toHaveLength(1);
     expect(singleRepo[0]?.key).toBe('__flat__');
 
-    // Status grouping follows canonical order and omits empty buckets
+    // Status grouping follows human review turn-taking order
     const statusGroups = groupInboxPrs([p1, p2, p3], 'status');
     expect(statusGroups.map((g) => ({ key: g.key, nums: g.prs.map((p) => p.number) }))).toEqual([
-      { key: 'Needs Work', nums: [2] },
-      { key: 'Unreviewed', nums: [3] },
-      { key: 'LGTM', nums: [1] },
+      { key: 'Needs Review', nums: [3] },
+      { key: 'Waiting', nums: [2] },
+      { key: 'Approved', nums: [1] },
     ]);
 
     // None grouping is flat
@@ -282,7 +316,7 @@ describe('inbox-view helpers', () => {
     expect(flatGroups[0]?.key).toBe('__flat__');
   });
 
-  it('parses structured search tokens and filters dismissed PRs and size tiers', () => {
+  it('parses structured search tokens and filters size tiers and turn status', () => {
     const parsed = parseInboxSearchQuery(
       'author:@alice size:L,XL ai:nits is:starred -is:draft retry',
     );
@@ -299,12 +333,12 @@ describe('inbox-view helpers', () => {
       number: 1,
       title: 'Fix retry loop',
       author: { login: 'alice' },
+      reviewState: 'NONE',
       additions: 220,
       deletions: 40,
       localState: {
         prId: 'github:acme/pay#1',
         starred: true,
-        dismissed: false,
         lastReviewedSha: null,
         lastReviewedAt: null,
         latestVerdict: 'LGTM with Nits',
@@ -313,25 +347,25 @@ describe('inbox-view helpers', () => {
         updatedAt: '2026-12-18T10:00:00Z',
       },
     });
-    const pDismissed = makePr({
+    const p2 = makePr({
       owner: 'acme',
       repo: 'pay',
       number: 2,
-      title: 'Noisy team ping',
+      title: 'Follow up cleanup',
       author: { login: 'bob' },
+      reviewState: 'CHANGES_REQUESTED',
       additions: 5,
       deletions: 2,
-      localState: {
-        prId: 'github:acme/pay#2',
-        starred: false,
-        dismissed: true,
-        lastReviewedSha: null,
-        lastReviewedAt: null,
-        latestVerdict: null,
-        latestRisk: null,
-        latestSummary: null,
-        updatedAt: '2026-12-18T11:00:00Z',
-      },
+    });
+    const p3 = makePr({
+      owner: 'acme',
+      repo: 'pay',
+      number: 3,
+      title: 'Ready to ship',
+      author: { login: 'carol' },
+      reviewState: 'APPROVED',
+      additions: 6,
+      deletions: 2,
     });
 
     const baseOpts = {
@@ -340,29 +374,35 @@ describe('inbox-view helpers', () => {
       hideDrafts: false,
     };
 
-    // Dismissed PR hidden by default
-    expect(filterInboxPrs([p1, pDismissed], { ...baseOpts, search: '' }).map((p) => p.number)).toEqual([1]);
-    // Shown when viewing Dismissed filter or is:dismissed
-    expect(
-      filterInboxPrs([p1, pDismissed], { ...baseOpts, statusFilter: 'Dismissed', search: '' }).map((p) => p.number),
-    ).toEqual([2]);
-    expect(
-      filterInboxPrs([p1, pDismissed], { ...baseOpts, search: 'is:dismissed' }).map((p) => p.number),
-    ).toEqual([2]);
     // Structured query + sizeFilter
     expect(
-      filterInboxPrs([p1, pDismissed], {
+      filterInboxPrs([p1, p2, p3], {
         ...baseOpts,
         search: 'author:alice size:L ai:nits is:starred retry',
       }).map((p) => p.number),
     ).toEqual([1]);
     expect(
-      filterInboxPrs([p1, pDismissed], {
+      filterInboxPrs([p1, p2, p3], {
         ...baseOpts,
         search: '',
         sizeFilter: 'XS',
-      }),
-    ).toEqual([]);
+      }).map((p) => p.number),
+    ).toEqual([2, 3]);
+    expect(
+      filterInboxPrs([p1, p2, p3], { ...baseOpts, search: 'is:needs-review' }).map(
+        (p) => p.number,
+      ),
+    ).toEqual([1]);
+    expect(
+      filterInboxPrs([p1, p2, p3], { ...baseOpts, search: 'is:waiting' }).map(
+        (p) => p.number,
+      ),
+    ).toEqual([2]);
+    expect(
+      filterInboxPrs([p1, p2, p3], { ...baseOpts, search: 'is:approved' }).map(
+        (p) => p.number,
+      ),
+    ).toEqual([3]);
   });
 
   it('computes stacked PR chain positions safely including cyclic branches', () => {

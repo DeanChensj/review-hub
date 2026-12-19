@@ -305,6 +305,8 @@ export function App() {
           onChangeHideDrafts={triage.setHideDrafts}
           sizeFilter={triage.sizeFilter}
           onChangeSizeFilter={triage.setSizeFilter}
+          aiVerdictFilter={triage.aiVerdictFilter}
+          onChangeAiVerdictFilter={triage.setAiVerdictFilter}
           draftCount={triage.draftCount}
           hasCustomView={triage.hasCustomView}
           onResetView={triage.resetView}
@@ -360,7 +362,6 @@ export function App() {
             onToggleLocalStar={hub.handleToggleLocalStar}
             onRemoveLocalRepo={hub.handleRemoveLocalRepo}
             onToggleStar={hub.handleToggleStar}
-            onToggleDismiss={hub.handleToggleDismiss}
           />
         )}
 
@@ -373,16 +374,11 @@ export function App() {
                 localState={hub.bundle.localState}
                 activeSession={hub.reportSession ?? hub.activeSession}
                 capabilities={hub.capabilities}
-                verdict={hub.verdict}
-                enabledDraftCount={hub.enabledDraftCount}
                 isBusy={
                   hub.isReviewRunning ||
                   hub.isChatRunning ||
                   hub.crossCheckRunning
                 }
-                autoReviewEnabled={hub.autoReviewEnabled}
-                autoReviewRunningPrIds={hub.autoReviewRunningPrIds}
-                onToggleAutoReview={() => void hub.handleToggleAutoReview()}
                 onToggleStar={(starred) => {
                   if (prBundle) {
                     void hub.handleToggleStar(
@@ -406,13 +402,6 @@ export function App() {
                     );
                   }
                 }}
-                onToggleDismiss={
-                  prBundle
-                    ? (dismissed) =>
-                        void hub.handleToggleDismiss(prBundle.pr, dismissed)
-                    : undefined
-                }
-                onQuickApprove={prBundle ? hub.handleQuickApprove : undefined}
               />
             )}
             <HarnessToolbar
@@ -620,8 +609,8 @@ export function App() {
           suggestedResolveThreadIds={prBundle.suggestedResolveThreadIds}
           defaultBody={hub.reportSession?.summary ?? hub.activeSession?.summary ?? ''}
           canApprove={hub.capabilities.canApprove}
-          defaultAction={hub.preferredPublishAction ?? defaultPublishAction}
-          onClose={hub.closePublishModal}
+          defaultAction={defaultPublishAction}
+          onClose={() => hub.setPublishMode(null)}
           onConfirmPending={hub.handleConfirmPending}
           onConfirmPublish={hub.handleConfirmPublish}
         />

@@ -96,6 +96,25 @@ describe('demo runtime', () => {
       expect(followUpRes.status).toBe(202);
       const followUpData = (await followUpRes.json()) as { started: boolean };
       expect(followUpData.started).toBe(true);
+
+      const publishRes = await fetch(
+        `${info.url}/api/prs/acme/infra-cli/54/publish-review`,
+        {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'APPROVE', body: 'LGTM' }),
+        },
+      );
+      expect(publishRes.status).toBe(200);
+
+      const updatedInboxRes = await fetch(`${info.url}/api/inbox`, { headers });
+      expect(updatedInboxRes.status).toBe(200);
+      const updatedInbox = (await updatedInboxRes.json()) as {
+        prs: Array<{ number: number; reviewState: string; hasNewCommits?: boolean }>;
+      };
+      const pr54 = updatedInbox.prs.find((p) => p.number === 54);
+      expect(pr54?.reviewState).toBe('APPROVED');
+      expect(pr54?.hasNewCommits).toBe(false);
     } finally {
       await server.close();
       await demo.cleanup();
