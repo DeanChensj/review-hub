@@ -9,6 +9,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { ChatPane } from './components/ChatPane.js';
+import { ConversationView } from './components/ConversationView.js';
 import { HarnessToolbar } from './components/HarnessToolbar.js';
 import { PrecisionStatsPanel } from './components/PrecisionStatsPanel.js';
 import { PrivateStickyBar } from './components/PrivateStickyBar.js';
@@ -113,7 +114,6 @@ export function App() {
                 const next = !f;
                 if (next) {
                   hub.switchTab('files');
-                  hub.setChatExpanded(false);
                 }
                 return next;
               })
@@ -170,7 +170,7 @@ export function App() {
         </div>
       )}
 
-      {/* Main 2-Column Layout: Collapsible Inbox + 2-Tab Right Stage */}
+      {/* Main 2-Column Layout: Collapsible Inbox + 3-Tab Right Stage */}
       <main className="flex min-h-0 flex-1 overflow-hidden">
         {hub.sidebarOpen && !hub.focusDiff && (
           <ReviewInbox
@@ -206,6 +206,8 @@ export function App() {
               onSelectTab={hub.switchTab}
               changedFilesCount={hub.bundle.diff.files.length}
               draftCount={hub.drafts.length}
+              showConversationTab={hub.hasConversation}
+              conversationCount={hub.conversationMessageCount}
               verdict={hub.verdict}
               harnesses={hub.harnesses}
               selectedHarnessId={hub.selectedHarnessId}
@@ -270,22 +272,25 @@ export function App() {
                   onDeleteDraft={hub.handleDeleteDraft}
                 />
               )}
+
+              {hub.activeTab === 'conversation' && hub.hasConversation && (
+                <ConversationView
+                  theme={hub.resolvedTheme}
+                  session={hub.activeSession}
+                  messages={hub.activeMessages}
+                  isChatRunning={hub.isChatRunning}
+                  pendingQuestion={hub.pendingChatQuestion}
+                  pendingAnswer={hub.pendingChatAnswer}
+                  streamingText={hub.streamingText}
+                  liveActivity={hub.liveActivity}
+                />
+              )}
             </div>
 
             <ChatPane
-              theme={hub.resolvedTheme}
-              session={hub.activeSession}
-              messages={hub.activeMessages}
               isChatRunning={hub.isChatRunning}
               disabled={hub.isReviewRunning || hub.crossCheckRunning}
-              pendingQuestion={hub.pendingChatQuestion}
-              pendingAnswer={hub.pendingChatAnswer}
-              expanded={hub.chatExpanded}
-              onToggleExpanded={() => hub.setChatExpanded((e) => !e)}
-              onCollapse={() => hub.setChatExpanded(false)}
               inputRef={hub.chatInputRef}
-              showEngineBadge={hub.showEngineBadges}
-              streamingText={hub.streamingText}
               quotes={hub.diffQuotes}
               onUpdateQuoteQuestion={hub.handleUpdateQuoteQuestion}
               onRemoveQuote={hub.handleRemoveQuote}

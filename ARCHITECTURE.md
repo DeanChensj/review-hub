@@ -12,7 +12,7 @@
 2. **Bring Your Own Harness (BYO-Agent)**
    - Zero extra API key markups or SaaS accounts. Review Hub auto-detects installed agent CLIs (`agy`, `claude`, `codex`, plus user-defined ACP commands) and dispatches reviews concurrently or interactively.
 3. **High-Density Cockpit**
-   - Built to replace slow multi-page GitHub PR tabs with a 2-column, 2-tab workspace (`AI Review Report` and `Files & Diff`) with inline editable draft strips, a single persistent bottom AI chat bar (expands upward on send/click, works anytime with or without a prior full review), dual-harness Cross-Check, Delta Verify Fixes, and keyboard shortcuts (`j`/`k`, `1`/`2`, `c`, `s`, `d`, `?`, `Esc`).
+   - Built to replace slow multi-page GitHub PR tabs with a 2-column, 3-tab workspace (`Report`, `Files`, and a contextual `Conversation` tab shown only when a PR has conversation messages or an active chat) with inline editable draft strips, a single persistent bottom AI composer bar (opens the `Conversation` tab on send, works anytime with or without a prior full review), dual-harness Cross-Check, Delta Verify Fixes, and keyboard shortcuts (`j`/`k`, `1`/`2`/`3`, `c`, `s`, `d`, `?`, `Esc`).
 
 ---
 
@@ -68,6 +68,7 @@ packages/
     ├── lib/
     │   ├── api.ts              # Authenticated HTTP + SSE client (auto-delegates to `demo-api.ts` in demo mode)
     │   ├── demo-api.ts         # Stateful in-memory API + SSE bus for GitHub Pages interactive demo
+    │   ├── conversation.ts     # Conversation message derivation, pending deduplication, & count helper
     │   ├── diff.ts             # Intraline diff helpers & file tree builder
     │   ├── diff-quotes.ts      # `#1/#2` numbered diff quote helpers & prompt composer
     │   ├── markdown.ts         # Safe Markdown renderer helpers (XSS-guarded URLs)
@@ -76,14 +77,15 @@ packages/
     └── components/
         ├── ReviewInbox.tsx     # Triaged PR queue shell
         ├── inbox/              # `InboxControls`, `InboxPrCard`, `WatchedReposPanel`
-        ├── HarnessToolbar.tsx  # Report/Files tabs, Run Review / Verify Fixes / Compare popover
+        ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, Run Review / Verify Fixes / Compare popover
         ├── ModelSelector.tsx   # Lazy-loaded native model select with L2 Custom model fallback
         ├── ReviewReportView.tsx# Verdict/risk/Delta cards, Cross-Check consensus, single tool trace, Action Plan
         ├── SplitView.tsx       # Diff viewport container
         ├── DiffViewer.tsx      # Unified & Split diff orchestrator with `#1/#2` line quoting
         ├── diff/               # `DiffToolbar`, `DiffHunkTable`, `DiffThreadBox`
         ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, `Quote`, `nit:` toggle, delete
-        ├── ChatPane.tsx        # Single persistent bottom AI bar + `#1/#2` Quote Tray + upward conversation panel
+        ├── ConversationView.tsx# Full-height contextual PR conversation tab with streaming output
+        ├── ChatPane.tsx        # Single persistent bottom AI composer bar + `#1/#2` Quote Tray
         ├── PrivateStickyBar.tsx# Explicit local-to-GitHub action bar
         ├── PublishModal.tsx    # Confirm Pending or Publish/Approve + AI-suggested thread resolution
         ├── PrecisionStatsPanel.tsx # 100% local per-harness acceptance telemetry modal
