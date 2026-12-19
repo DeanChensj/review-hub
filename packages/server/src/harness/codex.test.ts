@@ -276,4 +276,25 @@ process.stdin.on('end', () => {
     });
     expect(await missingDriver.listModels()).toEqual([]);
   });
+
+  it('aborts hung process with idle timeout error', async () => {
+    const driver = new CodexHarnessDriver({
+      command: process.execPath,
+      idleTimeoutMs: 60,
+      spawnFn: (_cmd, _args, opts) =>
+        spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], opts),
+    });
+
+    const events = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Hang',
+      readOnly: true,
+    })) {
+      events.push(ev);
+    }
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'error' });
+    expect((events[0] as { error: string }).error).toMatch(/idle timeout/i);
+  });
 });

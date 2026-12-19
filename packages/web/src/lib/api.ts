@@ -1,4 +1,5 @@
 import type {
+  ActiveJobInfo,
   DraftComment,
   HarnessInfo,
   HarnessModelOption,
@@ -51,6 +52,7 @@ export interface HealthResponse {
   auth: { authenticated: boolean; username?: string; host: string; reason?: string };
   harnesses: HarnessInfo[];
   config: ReviewHubConfig;
+  activeJobs?: ActiveJobInfo[];
 }
 
 export interface InboxLocalTarget extends LocalWorkspaceTarget {
@@ -154,6 +156,11 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
 export function fetchHealth(): Promise<HealthResponse> {
   if (isStaticDemoMode()) return demoApi.demoFetchHealth();
   return apiRequest<HealthResponse>('/api/health');
+}
+
+export function fetchActiveJobs(): Promise<{ jobs: ActiveJobInfo[] }> {
+  if (isStaticDemoMode()) return demoApi.demoFetchActiveJobs();
+  return apiRequest<{ jobs: ActiveJobInfo[] }>('/api/jobs');
 }
 
 export function fetchHarnessModels(

@@ -8,7 +8,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ForgeProvider } from '../forge/provider.js';
 import { HarnessDriver, HarnessEvent, HarnessRegistry } from '../harness/driver.js';
 import { ReviewHubStore } from '../store/db.js';
-import { buildDeltaVerifyPrompt, computeDeltaStatus, DeltaVerifier } from './delta.js';
+import {
+  buildDeltaVerifyPrompt,
+  computeDeltaStatus,
+  DeltaVerifier,
+  hasExternalReviewDelta,
+} from './delta.js';
 import { WorktreeManager } from './worktree.js';
 
 const execFile = promisify(nodeExecFile);
@@ -88,6 +93,46 @@ describe('Delta Verify Fixes', () => {
       lastReviewedSha: sha1,
       headSha: sha2,
     });
+  });
+
+  it('detects external review deltas via reviewed SHA or timestamps', () => {
+    expect(
+      hasExternalReviewDelta({
+        reviewState: 'NONE',
+        headSha: sha2,
+        viewerReviewedSha: sha1,
+      }),
+    ).toBe(false);
+    expect(
+      hasExternalReviewDelta({
+        reviewState: 'CHANGES_REQUESTED',
+        headSha: sha2,
+        viewerReviewedSha: sha1,
+      }),
+    ).toBe(true);
+    expect(
+      hasExternalReviewDelta({
+        reviewState: 'APPROVED',
+        headSha: sha2,
+        viewerReviewedSha: sha2.toUpperCase(),
+      }),
+    ).toBe(false);
+    expect(
+      hasExternalReviewDelta({
+        reviewState: 'COMMENTED',
+        headSha: sha2,
+        viewerReviewedAt: '2026-12-18T10:00:00Z',
+        headCommitPushedAt: '2026-12-18T11:00:00Z',
+      }),
+    ).toBe(true);
+    expect(
+      hasExternalReviewDelta({
+        reviewState: 'COMMENTED',
+        headSha: sha2,
+        viewerReviewedAt: '2026-12-18T12:00:00Z',
+        headCommitCommittedAt: '2026-12-18T11:00:00Z',
+      }),
+    ).toBe(false);
   });
 
   it('builds incremental and fallback prompts including only unresolved threads', () => {

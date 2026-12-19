@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import {
   CiStatus,
   CommentSide,
+  FailedCiCheck,
   InboxScope,
   LinkedIssue,
   makePrId,
@@ -290,7 +291,12 @@ interface GraphQLPullRequestNode {
   };
   labels?: { nodes: Array<{ name: string }> } | null;
   latestReviews?: {
-    nodes: Array<{ state: PrReviewState; author?: { login: string } | null }>;
+    nodes: Array<{
+      state: PrReviewState;
+      submittedAt?: string | null;
+      commit?: { oid?: string | null } | null;
+      author?: { login: string } | null;
+    }>;
   } | null;
   pendingReviews?: {
     nodes: Array<{ state: PrReviewState; author?: { login: string } | null }>;
@@ -298,6 +304,77 @@ interface GraphQLPullRequestNode {
   statusCheckRollup?: {
     state: 'SUCCESS' | 'FAILURE' | 'ERROR' | 'PENDING' | 'EXPECTED' | null;
   } | null;
+  viewerReviewedSha?: string;
+  viewerReviewedAt?: string;
+  headCommitCommittedAt?: string;
+  headCommitPushedAt?: string;
+}
+
+interface GraphQLStatusContextNode {
+  __typename?: string | null;
+  name?: string | null;
+  status?: string | null;
+  conclusion?: string | null;
+  detailsUrl?: string | null;
+  context?: string | null;
+  state?: string | null;
+  targetUrl?: string | null;
+}
+
+const FAILED_CHECK_CONCLUSIONS = new Set([
+  'FAILURE',
+  'TIMED_OUT',
+  'ACTION_REQUIRED',
+  'STARTUP_FAILURE',
+  'CANCELLED',
+]);
+
+function safeHttpUrl(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+function extractFailedChecks(
+  nodes: Array<GraphQLStatusContextNode | null | undefined> | null | undefined,
+): FailedCiCheck[] {
+  if (!nodes || nodes.length === 0) return [];
+  const results: FailedCiCheck[] = [];
+  for (const node of nodes) {
+    if (!node) continue;
+    if (node.__typename === 'StatusContext' || (!node.name && node.context)) {
+      const state = (node.state ?? '').toUpperCase();
+      if (state === 'FAILURE' || state === 'ERROR') {
+        const name = (node.context ?? '').trim();
+        if (!name) continue;
+        const detailsUrl = safeHttpUrl(node.targetUrl);
+        results.push({
+          name,
+          status: 'COMPLETED',
+          conclusion: state,
+          ...(detailsUrl ? { detailsUrl } : {}),
+        });
+      }
+      continue;
+    }
+
+    const conclusion = (node.conclusion ?? '').toUpperCase();
+    if (FAILED_CHECK_CONCLUSIONS.has(conclusion)) {
+      const name = (node.name ?? '').trim();
+      if (!name) continue;
+      const detailsUrl = safeHttpUrl(node.detailsUrl);
+      results.push({
+        name,
+        status: node.status ?? 'COMPLETED',
+        conclusion,
+        ...(detailsUrl ? { detailsUrl } : {}),
+      });
+    }
+  }
+  return results;
 }
 
 function mapCiStatus(
@@ -369,6 +446,22 @@ function mapSummary(
 ): PullRequestSummary {
   const owner = node.repository.owner.login;
   const repo = node.repository.name;
+  const viewerLower = viewerLogin?.toLowerCase();
+  const isAuthoredByViewer = Boolean(
+    viewerLower &&
+      node.author?.login &&
+      node.author.login.toLowerCase() === viewerLower,
+  );
+  const viewerReview =
+    viewerLower && !isAuthoredByViewer
+      ? (node.latestReviews?.nodes ?? []).find(
+          (r) => r.author?.login.toLowerCase() === viewerLower,
+        )
+      : undefined;
+  const viewerReviewedSha =
+    node.viewerReviewedSha ?? viewerReview?.commit?.oid ?? undefined;
+  const viewerReviewedAt =
+    node.viewerReviewedAt ?? viewerReview?.submittedAt ?? undefined;
 
   return {
     id: makePrId(owner, repo, node.number),
@@ -393,6 +486,14 @@ function mapSummary(
     changedFiles: node.changedFiles,
     ciStatus: mapCiStatus(node.statusCheckRollup?.state),
     reviewState: mapReviewState(node, viewerLogin),
+    ...(viewerReviewedSha ? { viewerReviewedSha } : {}),
+    ...(viewerReviewedAt ? { viewerReviewedAt } : {}),
+    ...(node.headCommitCommittedAt
+      ? { headCommitCommittedAt: node.headCommitCommittedAt }
+      : {}),
+    ...(node.headCommitPushedAt
+      ? { headCommitPushedAt: node.headCommitPushedAt }
+      : {}),
     createdAt: node.createdAt,
     updatedAt: node.updatedAt,
     labels: node.labels?.nodes.map((l) => l.name) ?? [],
@@ -441,6 +542,10 @@ const SEARCH_REVIEW_REQUESTS_QUERY = `
           latestReviews(first: 10) {
             nodes {
               state
+              submittedAt
+              commit {
+                oid
+              }
               author {
                 login
               }
@@ -457,6 +562,8 @@ const SEARCH_REVIEW_REQUESTS_QUERY = `
           commits(last: 1) {
             nodes {
               commit {
+                committedDate
+                pushedDate
                 statusCheckRollup {
                   state
                 }
@@ -498,8 +605,26 @@ const GET_PR_DETAIL_QUERY = `
           totalCount
           nodes {
             commit {
+              committedDate
+              pushedDate
               statusCheckRollup {
                 state
+                contexts(first: 30) {
+                  nodes {
+                    __typename
+                    ... on CheckRun {
+                      name
+                      status
+                      conclusion
+                      detailsUrl
+                    }
+                    ... on StatusContext {
+                      context
+                      state
+                      targetUrl
+                    }
+                  }
+                }
               }
             }
           }
@@ -522,6 +647,10 @@ const GET_PR_DETAIL_QUERY = `
         latestReviews(first: 15) {
           nodes {
             state
+            submittedAt
+            commit {
+              oid
+            }
             author {
               login
             }
@@ -837,24 +966,26 @@ export class GitHubForgeProvider implements ForgeProvider {
           | (GraphQLPullRequestNode & {
               commits?: {
                 nodes?: Array<{
-                  commit?: {
-                    statusCheckRollup?: {
-                      state?:
-                        | 'SUCCESS'
-                        | 'FAILURE'
-                        | 'ERROR'
-                        | 'PENDING'
-                        | 'EXPECTED'
-                        | null;
-                    } | null;
+                commit?: {
+                  committedDate?: string | null;
+                  pushedDate?: string | null;
+                  statusCheckRollup?: {
+                    state?:
+                      | 'SUCCESS'
+                      | 'FAILURE'
+                      | 'ERROR'
+                      | 'PENDING'
+                      | 'EXPECTED'
+                      | null;
                   } | null;
-                }> | null;
-              } | null;
-            })
-          | null
-        >;
-      };
-    }>(SEARCH_REVIEW_REQUESTS_QUERY, {
+                } | null;
+              }> | null;
+            } | null;
+          })
+        | null
+      >;
+    };
+  }>(SEARCH_REVIEW_REQUESTS_QUERY, {
       query,
       limit,
     });
@@ -866,11 +997,13 @@ export class GitHubForgeProvider implements ForgeProvider {
       if (!node || !node.repository) {
         continue;
       }
-      const rollupState =
-        node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null;
+      const latestCommit = node.commits?.nodes?.[0]?.commit;
+      const rollupState = latestCommit?.statusCheckRollup?.state ?? null;
       const normalizedNode: GraphQLPullRequestNode = {
         ...node,
         statusCheckRollup: rollupState ? { state: rollupState } : null,
+        headCommitCommittedAt: latestCommit?.committedDate ?? undefined,
+        headCommitPushedAt: latestCommit?.pushedDate ?? undefined,
       };
       results.push(mapSummary(normalizedNode, viewerLogin));
     }
@@ -1025,6 +1158,8 @@ export class GitHubForgeProvider implements ForgeProvider {
                 totalCount?: number;
                 nodes?: Array<{
                   commit?: {
+                    committedDate?: string | null;
+                    pushedDate?: string | null;
                     statusCheckRollup?: {
                       state?:
                         | 'SUCCESS'
@@ -1033,6 +1168,9 @@ export class GitHubForgeProvider implements ForgeProvider {
                         | 'PENDING'
                         | 'EXPECTED'
                         | null;
+                      contexts?: {
+                        nodes?: Array<GraphQLStatusContextNode | null> | null;
+                      } | null;
                     } | null;
                   } | null;
                 }> | null;
@@ -1050,12 +1188,17 @@ export class GitHubForgeProvider implements ForgeProvider {
       throw new Error(`Pull request ${owner}/${repo}#${number} not found`);
     }
 
-    const rollupState =
-      pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null;
+    const latestCommit = pr.commits?.nodes?.[0]?.commit;
+    const rollupState = latestCommit?.statusCheckRollup?.state ?? null;
+    const failedChecks = extractFailedChecks(
+      latestCommit?.statusCheckRollup?.contexts?.nodes,
+    );
     const summary = mapSummary(
       {
         ...pr,
         statusCheckRollup: rollupState ? { state: rollupState } : null,
+        headCommitCommittedAt: latestCommit?.committedDate ?? undefined,
+        headCommitPushedAt: latestCommit?.pushedDate ?? undefined,
       },
       data.viewer.login,
     );
@@ -1107,6 +1250,7 @@ export class GitHubForgeProvider implements ForgeProvider {
       mergeable: pr.mergeable ?? undefined,
       commitsCount: pr.commits?.totalCount ?? 0,
       linkedIssues,
+      ...(failedChecks.length > 0 ? { failedChecks } : {}),
     };
   }
 

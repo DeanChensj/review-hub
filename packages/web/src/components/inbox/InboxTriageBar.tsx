@@ -82,6 +82,7 @@ interface InboxTriageBarProps {
   totalPrCount: number;
   loading: boolean;
   batchRunning: boolean;
+  batchProgress?: { completed: number; failed: number; total: number } | null;
   onRefresh: () => void;
   scope: InboxScope;
   onChangeScope: (scope: InboxScope) => void;
@@ -132,6 +133,7 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
   totalPrCount,
   loading,
   batchRunning,
+  batchProgress = null,
   onRefresh,
   scope,
   onChangeScope,
@@ -550,17 +552,25 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
           )}
         </div>
 
-        {unreviewedFilteredCount > 1 && (
+        {(batchRunning || unreviewedFilteredCount > 1) && (
           <button
             type="button"
             disabled={batchRunning}
             onClick={() => void onBatchReviewTopN(unreviewedTop)}
-            title={`AI review top ${unreviewedTop.length} unreviewed PRs`}
-            className="inline-flex h-[27px] shrink-0 items-center gap-1 rounded-md border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-2 text-[11px] font-medium tabular-nums text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-active)] disabled:opacity-40"
+            title={
+              batchRunning && batchProgress
+                ? `Batch review progress: ${batchProgress.completed} succeeded, ${batchProgress.failed} failed of ${batchProgress.total}`
+                : `AI review top ${unreviewedTop.length} unreviewed PRs`
+            }
+            className="inline-flex h-[27px] shrink-0 items-center gap-1 rounded-md border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-2 text-[11px] font-medium tabular-nums text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-active)] disabled:opacity-70"
           >
             <Play className="h-2.5 w-2.5 text-[var(--rh-muted)]" />
             <span>
-              {batchRunning ? 'Running...' : `Review ${unreviewedTop.length}`}
+              {batchRunning
+                ? batchProgress
+                  ? `Reviewing ${batchProgress.completed + batchProgress.failed}/${batchProgress.total}...`
+                  : 'Running...'
+                : `Review ${unreviewedTop.length}`}
             </span>
           </button>
         )}

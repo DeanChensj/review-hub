@@ -937,4 +937,113 @@ describe('GitHubForgeProvider', () => {
     expect(prDegraded.linkedIssues).toHaveLength(1);
     expect(prDegraded.linkedIssues?.[0]?.number).toBe(10);
   });
+
+  it('extracts failedChecks and viewer review SHA/timestamps on getPullRequest', async () => {
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async () =>
+        new Response(
+          JSON.stringify({
+            data: {
+              viewer: { login: 'reviewer1' },
+              repository: {
+                pullRequest: {
+                  id: 'PR_CI_1',
+                  number: 55,
+                  title: 'CI failure PR',
+                  body: '',
+                  url: 'https://github.com/acme/core/pull/55',
+                  state: 'OPEN',
+                  isDraft: false,
+                  mergeable: 'CONFLICTING',
+                  createdAt: '2026-12-10T00:00:00Z',
+                  updatedAt: '2026-12-17T00:00:00Z',
+                  baseRefName: 'main',
+                  headRefName: 'feat/ci',
+                  baseRefOid: 'aaa1111',
+                  headRefOid: 'ccc3333',
+                  additions: 10,
+                  deletions: 2,
+                  changedFiles: 1,
+                  author: { login: 'alice' },
+                  repository: { name: 'core', owner: { login: 'acme' } },
+                  labels: { nodes: [] },
+                  latestReviews: {
+                    nodes: [
+                      {
+                        state: 'CHANGES_REQUESTED',
+                        submittedAt: '2026-12-15T10:00:00Z',
+                        commit: { oid: 'bbb2222' },
+                        author: { login: 'reviewer1' },
+                      },
+                    ],
+                  },
+                  pendingReviews: { nodes: [] },
+                  commits: {
+                    totalCount: 3,
+                    nodes: [
+                      {
+                        commit: {
+                          committedDate: '2026-12-16T10:00:00Z',
+                          pushedDate: '2026-12-16T10:05:00Z',
+                          statusCheckRollup: {
+                            state: 'FAILURE',
+                            contexts: {
+                              nodes: [
+                                {
+                                  __typename: 'CheckRun',
+                                  name: 'unit-tests',
+                                  status: 'COMPLETED',
+                                  conclusion: 'FAILURE',
+                                  detailsUrl: 'https://github.com/acme/core/actions/runs/1',
+                                },
+                                {
+                                  __typename: 'CheckRun',
+                                  name: 'lint',
+                                  status: 'COMPLETED',
+                                  conclusion: 'SUCCESS',
+                                  detailsUrl: 'https://github.com/acme/core/actions/runs/2',
+                                },
+                                {
+                                  __typename: 'StatusContext',
+                                  context: 'deploy/preview',
+                                  state: 'ERROR',
+                                  targetUrl: 'javascript:alert(1)',
+                                },
+                              ],
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+    });
+
+    const pr = await provider.getPullRequest('acme', 'core', 55);
+    expect(pr.mergeable).toBe('CONFLICTING');
+    expect(pr.viewerReviewedSha).toBe('bbb2222');
+    expect(pr.viewerReviewedAt).toBe('2026-12-15T10:00:00Z');
+    expect(pr.headCommitCommittedAt).toBe('2026-12-16T10:00:00Z');
+    expect(pr.headCommitPushedAt).toBe('2026-12-16T10:05:00Z');
+    expect(pr.failedChecks).toEqual([
+      {
+        name: 'unit-tests',
+        status: 'COMPLETED',
+        conclusion: 'FAILURE',
+        detailsUrl: 'https://github.com/acme/core/actions/runs/1',
+      },
+      {
+        name: 'deploy/preview',
+        status: 'COMPLETED',
+        conclusion: 'ERROR',
+      },
+    ]);
+  });
 });

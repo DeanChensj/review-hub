@@ -5,13 +5,23 @@ import type {
   ReviewCapabilities,
   ReviewSession,
 } from '@review-hub/shared';
-import { Check, ExternalLink, GitBranch, Layers, Star } from 'lucide-react';
-import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ExternalLink,
+  GitBranch,
+  Layers,
+  Star,
+  XCircle,
+} from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   computePrSize,
   formatRelativeTime,
   isStackedBaseRef,
 } from '../lib/format-meta.js';
+import { sanitizeUrl } from '../lib/markdown.js';
 
 interface TargetDetailHeaderProps {
   pr: PullRequestDetail | null;
@@ -33,6 +43,17 @@ export const TargetDetailHeader: React.FC<TargetDetailHeaderProps> = ({
   onToggleStar,
 }) => {
   const [copiedSession, setCopiedSession] = useState(false);
+  const [checksOpen, setChecksOpen] = useState(false);
+
+  useEffect(() => {
+    setChecksOpen(false);
+  }, [pr?.id]);
+
+  const failedChecks = pr?.failedChecks ?? [];
+  const hasCiFailure = Boolean(
+    pr && (pr.ciStatus === 'FAILURE' || failedChecks.length > 0),
+  );
+  const hasConflict = pr?.mergeable === 'CONFLICTING';
 
   const title = pr ? pr.title : localTarget ? localTarget.repoName : '';
   const additions = pr ? pr.additions : (localTarget?.additions ?? 0);
@@ -129,6 +150,48 @@ export const TargetDetailHeader: React.FC<TargetDetailHeaderProps> = ({
           </>
         )}
 
+        {hasConflict && (
+          <>
+            <span className="opacity-40">·</span>
+            <span
+              title="This pull request has merge conflicts"
+              className="inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/12 px-1.5 py-0.25 font-mono text-[10px] font-medium text-rose-700 dark:text-rose-400"
+            >
+              <AlertTriangle className="h-2.5 w-2.5" />
+              Conflict
+            </span>
+          </>
+        )}
+
+        {hasCiFailure && (
+          <>
+            <span className="opacity-40">·</span>
+            {failedChecks.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setChecksOpen((o) => !o)}
+                aria-expanded={checksOpen}
+                title="View failed CI checks"
+                className="inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/12 px-1.5 py-0.25 font-mono text-[10px] font-medium text-rose-700 transition hover:bg-rose-500/20 dark:text-rose-400"
+              >
+                <XCircle className="h-2.5 w-2.5" />
+                <span>{failedChecks.length} CI failed</span>
+                <ChevronDown
+                  className={`h-2.5 w-2.5 transition-transform ${checksOpen ? 'rotate-180' : ''}`}
+                />
+              </button>
+            ) : (
+              <span
+                title="CI checks failed"
+                className="inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/12 px-1.5 py-0.25 font-mono text-[10px] font-medium text-rose-700 dark:text-rose-400"
+              >
+                <XCircle className="h-2.5 w-2.5" />
+                CI Failed
+              </span>
+            )}
+          </>
+        )}
+
         {pr && (
           <>
             <span className="opacity-40">·</span>
@@ -193,6 +256,43 @@ export const TargetDetailHeader: React.FC<TargetDetailHeaderProps> = ({
           </>
         )}
       </div>
+
+      {checksOpen && failedChecks.length > 0 && (
+        <div className="mt-2 space-y-1 rounded-lg border border-rose-500/25 bg-rose-500/5 px-2.5 py-2 text-[11px]">
+          {failedChecks.map((check, idx) => {
+            const safeUrl = sanitizeUrl(check.detailsUrl);
+            return (
+              <div
+                key={`${check.name}-${idx}`}
+                className="flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <XCircle className="h-3 w-3 shrink-0 text-rose-500" />
+                  <span className="truncate font-mono text-[11px] font-medium text-[var(--rh-text)]">
+                    {check.name}
+                  </span>
+                  {check.conclusion && (
+                    <span className="shrink-0 rounded bg-rose-500/12 px-1 py-0.25 font-mono text-[9.5px] font-semibold uppercase text-rose-700 dark:text-rose-400">
+                      {check.conclusion}
+                    </span>
+                  )}
+                </div>
+                {safeUrl && (
+                  <a
+                    href={safeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-rose-700 hover:underline dark:text-rose-300"
+                  >
+                    <span>Details</span>
+                    <ExternalLink className="h-2.5 w-2.5" />
+                  </a>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };

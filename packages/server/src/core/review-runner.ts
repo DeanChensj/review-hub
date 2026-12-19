@@ -23,6 +23,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { ForgeProvider } from '../forge/provider.js';
 import { HarnessDriver, HarnessEvent, HarnessRegistry } from '../harness/driver.js';
+import { classifyHarnessError } from '../harness/errors.js';
 import { ReviewHubStore } from '../store/db.js';
 import {
   buildAdHocChatPrompt,
@@ -484,6 +485,8 @@ export class ReviewRunner {
         walkthroughMarkdown: fullText,
         toolTrace,
         contextSources,
+        errorMessage: msg,
+        errorKind: classifyHarnessError(msg),
       });
       opts.onEvent?.({
         type: 'session_error',
@@ -500,6 +503,8 @@ export class ReviewRunner {
         walkthroughMarkdown: fullText,
         toolTrace,
         contextSources,
+        errorMessage,
+        errorKind: classifyHarnessError(errorMessage),
       });
       opts.onEvent?.({
         type: 'session_error',
@@ -1153,6 +1158,8 @@ export class ReviewRunner {
         walkthroughMarkdown: '',
         toolTrace,
         contextSources,
+        errorMessage: msg,
+        errorKind: classifyHarnessError(msg),
       });
       opts.onEvent?.({
         type: 'session_error',
@@ -1169,6 +1176,8 @@ export class ReviewRunner {
         walkthroughMarkdown: '',
         toolTrace,
         contextSources,
+        errorMessage,
+        errorKind: classifyHarnessError(errorMessage),
       });
       opts.onEvent?.({
         type: 'session_error',

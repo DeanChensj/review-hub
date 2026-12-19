@@ -61,6 +61,10 @@ export const PullRequestSummarySchema = z.object({
   changedFiles: z.number().int().nonnegative(),
   ciStatus: CiStatusSchema,
   reviewState: PrReviewStateSchema,
+  viewerReviewedSha: z.string().optional(),
+  viewerReviewedAt: z.string().optional(),
+  headCommitCommittedAt: z.string().optional(),
+  headCommitPushedAt: z.string().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   requestedAt: z.string().optional(),
@@ -90,12 +94,21 @@ export const LinkedIssueSchema = z.object({
 });
 export type LinkedIssue = z.infer<typeof LinkedIssueSchema>;
 
+export const FailedCiCheckSchema = z.object({
+  name: z.string(),
+  status: z.string(),
+  conclusion: z.string().optional(),
+  detailsUrl: z.string().optional(),
+});
+export type FailedCiCheck = z.infer<typeof FailedCiCheckSchema>;
+
 export const PullRequestDetailSchema = PullRequestSummarySchema.extend({
   body: z.string(),
   nodeId: z.string(),
   mergeable: z.enum(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']).optional(),
   commitsCount: z.number().int().nonnegative(),
   linkedIssues: z.array(LinkedIssueSchema).optional(),
+  failedChecks: z.array(FailedCiCheckSchema).optional(),
 });
 export type PullRequestDetail = z.infer<typeof PullRequestDetailSchema>;
 
@@ -222,6 +235,31 @@ export const ReviewSessionStatusSchema = z.enum([
 ]);
 export type ReviewSessionStatus = z.infer<typeof ReviewSessionStatusSchema>;
 
+export const ReviewErrorKindSchema = z.enum([
+  'QUOTA',
+  'TRANSIENT',
+  'PERMANENT',
+]);
+export type ReviewErrorKind = z.infer<typeof ReviewErrorKindSchema>;
+
+export const ActiveJobKindSchema = z.enum([
+  'review',
+  'chat',
+  'crosscheck',
+  'verify',
+  'batch',
+]);
+export type ActiveJobKind = z.infer<typeof ActiveJobKindSchema>;
+
+export const ActiveJobInfoSchema = z.object({
+  jobId: z.string(),
+  prId: z.string(),
+  kind: ActiveJobKindSchema,
+  sessionId: z.string().optional(),
+  startedAt: z.string(),
+});
+export type ActiveJobInfo = z.infer<typeof ActiveJobInfoSchema>;
+
 export const ToolTraceEntrySchema = z.object({
   kind: z.enum(['tool', 'perm']),
   toolName: z.string(),
@@ -255,6 +293,8 @@ export const ReviewSessionSchema = z.object({
   actionPlan: ReviewActionPlanSchema.nullable(),
   toolTrace: z.array(ToolTraceEntrySchema).optional(),
   contextSources: z.array(ReviewContextSourceSchema).optional(),
+  errorMessage: z.string().nullable().optional(),
+  errorKind: ReviewErrorKindSchema.nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

@@ -16,6 +16,8 @@ import {
   ReviewActionPlanSchema,
   ReviewContextSource,
   ReviewContextSourceSchema,
+  ReviewErrorKind,
+  ReviewErrorKindSchema,
   ReviewSession,
   ReviewSessionMode,
   ReviewSessionStatus,
@@ -49,6 +51,8 @@ export interface UpdateSessionPatch {
   actionPlan?: ReviewActionPlan | null;
   toolTrace?: ToolTraceEntry[];
   contextSources?: ReviewContextSource[];
+  errorMessage?: string | null;
+  errorKind?: ReviewErrorKind | null;
 }
 
 export interface UpsertPrStatePatch {
@@ -121,6 +125,8 @@ interface ReviewSessionRow {
   tool_trace_json?: string | null;
   context_sources_json?: string | null;
   workspace_path?: string | null;
+  error_message?: string | null;
+  error_kind?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -213,6 +219,10 @@ function mapSessionRow(row: ReviewSessionRow): ReviewSession {
     }
   }
 
+  const parsedErrorKind = row.error_kind
+    ? ReviewErrorKindSchema.safeParse(row.error_kind)
+    : null;
+
   return {
     id: row.id,
     prId: row.pr_id,
@@ -228,6 +238,8 @@ function mapSessionRow(row: ReviewSessionRow): ReviewSession {
     actionPlan,
     toolTrace,
     contextSources,
+    errorMessage: row.error_message ?? null,
+    errorKind: parsedErrorKind?.success ? parsedErrorKind.data : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -322,6 +334,8 @@ export class ReviewHubStore {
         tool_trace_json TEXT NOT NULL DEFAULT '[]',
         context_sources_json TEXT NOT NULL DEFAULT '[]',
         workspace_path TEXT,
+        error_message TEXT,
+        error_kind TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -395,6 +409,16 @@ export class ReviewHubStore {
     if (!sessionCols.some((c) => c.name === 'workspace_path')) {
       this.db.exec(
         'ALTER TABLE review_sessions ADD COLUMN workspace_path TEXT;',
+      );
+    }
+    if (!sessionCols.some((c) => c.name === 'error_message')) {
+      this.db.exec(
+        'ALTER TABLE review_sessions ADD COLUMN error_message TEXT;',
+      );
+    }
+    if (!sessionCols.some((c) => c.name === 'error_kind')) {
+      this.db.exec(
+        'ALTER TABLE review_sessions ADD COLUMN error_kind TEXT;',
       );
     }
   }
@@ -548,6 +572,19 @@ export class ReviewHubStore {
       patch.contextSources !== undefined
         ? patch.contextSources
         : (existing.contextSources ?? []);
+    const nextStatus = patch.status ?? existing.status;
+    const nextErrorMessage =
+      patch.errorMessage !== undefined
+        ? patch.errorMessage
+        : nextStatus === 'completed'
+          ? null
+          : (existing.errorMessage ?? null);
+    const nextErrorKind =
+      patch.errorKind !== undefined
+        ? patch.errorKind
+        : nextStatus === 'completed'
+          ? null
+          : (existing.errorKind ?? null);
 
     const stmt = this.db.prepare(`
       UPDATE review_sessions SET
@@ -560,6 +597,8 @@ export class ReviewHubStore {
         action_plan_json = ?,
         tool_trace_json = ?,
         context_sources_json = ?,
+        error_message = ?,
+        error_kind = ?,
         updated_at = ?
       WHERE id = ?
     `);
@@ -567,7 +606,7 @@ export class ReviewHubStore {
       patch.externalSessionId !== undefined
         ? patch.externalSessionId
         : existing.externalSessionId,
-      patch.status ?? existing.status,
+      nextStatus,
       patch.verdict !== undefined ? patch.verdict : existing.verdict,
       patch.risk !== undefined ? patch.risk : existing.risk,
       patch.summary !== undefined ? patch.summary : existing.summary,
@@ -575,6 +614,8 @@ export class ReviewHubStore {
       nextActionPlan ? JSON.stringify(nextActionPlan) : null,
       JSON.stringify(nextToolTrace),
       JSON.stringify(nextContextSources),
+      nextErrorMessage,
+      nextErrorKind,
       now,
       id,
     );

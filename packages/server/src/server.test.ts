@@ -1227,4 +1227,21 @@ describe('ReviewHubServer', () => {
     await gcServer.close();
     gcStore.close();
   });
+
+  it('exposes activeJobs on GET /api/health and GET /api/jobs behind Bearer auth', async () => {
+    const unauth = await fetch(`${baseUrl}/api/jobs`);
+    expect(unauth.status).toBe(401);
+
+    const authHeaders = { Authorization: `Bearer ${token}` };
+    const jobsRes = await fetch(`${baseUrl}/api/jobs`, { headers: authHeaders });
+    expect(jobsRes.status).toBe(200);
+    expect(await jobsRes.json()).toEqual({ jobs: [] });
+
+    const healthRes = await fetch(`${baseUrl}/api/health`, {
+      headers: authHeaders,
+    });
+    expect(healthRes.status).toBe(200);
+    const health = (await healthRes.json()) as { activeJobs?: unknown[] };
+    expect(health.activeJobs).toEqual([]);
+  });
 });

@@ -22,13 +22,41 @@ export type InboxSortBy =
 
 /**
  * Classifies a PR by whose turn it is based on the viewer's GitHub reviewState
- * and whether new commits landed since the last local review (`hasNewCommits`).
+ * and whether new commits landed since the last local or external review.
  */
 export function classifyPrTurnStatus(
-  pr: Pick<InboxPullRequest, 'reviewState' | 'hasNewCommits'>,
+  pr: Pick<
+    InboxPullRequest,
+    | 'reviewState'
+    | 'hasNewCommits'
+    | 'viewerReviewedSha'
+    | 'viewerReviewedAt'
+    | 'headCommitCommittedAt'
+    | 'headCommitPushedAt'
+  > &
+    Partial<Pick<InboxPullRequest, 'headSha'>>,
 ): PrTurnStatus {
   if (pr.hasNewCommits) {
     return 'Needs Review';
+  }
+  const hasExternalReview =
+    pr.reviewState === 'APPROVED' ||
+    pr.reviewState === 'CHANGES_REQUESTED' ||
+    pr.reviewState === 'COMMENTED';
+  if (pr.hasNewCommits === undefined && hasExternalReview) {
+    if (pr.viewerReviewedSha && pr.headSha) {
+      if (pr.viewerReviewedSha.toLowerCase() !== pr.headSha.toLowerCase()) {
+        return 'Needs Review';
+      }
+    } else if (pr.viewerReviewedAt) {
+      const reviewedTs = Date.parse(pr.viewerReviewedAt);
+      const headTs = Date.parse(
+        pr.headCommitPushedAt || pr.headCommitCommittedAt || '',
+      );
+      if (Number.isFinite(reviewedTs) && Number.isFinite(headTs) && headTs > reviewedTs) {
+        return 'Needs Review';
+      }
+    }
   }
   if (pr.reviewState === 'APPROVED') {
     return 'Approved';

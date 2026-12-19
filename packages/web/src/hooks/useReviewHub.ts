@@ -1,7 +1,6 @@
 import type {
   CommentSeverity,
   CommentSide,
-  CrossCheckResult,
   DraftComment,
   HarnessInfo,
   HarnessModelOption,
@@ -53,16 +52,22 @@ import {
   triggerVerifyFixes,
   updateDraft,
 } from '../lib/api.js';
-import {
-  deriveConversationState,
-  LiveActivityItem,
-} from '../lib/conversation.js';
+import { deriveConversationState } from '../lib/conversation.js';
 import {
   addOrReplaceQuote,
   DiffQuote,
   DiffQuoteInput,
 } from '../lib/diff-quotes.js';
 import { buildFixPrompt } from '../lib/fix-prompt.js';
+import {
+  applyBatchProgressEvent,
+  BatchProgressState,
+  createEmptyPrJobState,
+  deriveJobStatusByPrId,
+  hydrateJobsFromActiveList,
+  PrJobState,
+  updatePrJob,
+} from '../lib/job-state.js';
 import type { RawTraceInput } from '../lib/tool-trace.js';
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -163,7 +168,12 @@ export function useReviewHub() {
   });
   const [watchedRepos, setWatchedRepos] = useState<string[]>([]);
   const [inboxLoading, setInboxLoading] = useState(false);
-  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<BatchProgressState | null>(
+    null,
+  );
+  const batchProgressRef = useRef<BatchProgressState | null>(batchProgress);
+  batchProgressRef.current = batchProgress;
+  const batchRunning = batchProgress !== null;
 
   const [selectedRef, setSelectedRef] = useState<SelectedTargetRef | null>(null);
   const [bundle, setBundle] = useState<ReviewBundle | null>(null);
@@ -220,21 +230,30 @@ export function useReviewHub() {
   modelsLoadingByHarnessRef.current = modelsLoadingByHarness;
   const healthRef = useRef(health);
   healthRef.current = health;
-  const [runningSessionId, setRunningSessionId] = useState<string | null>(null);
-  const [runningJobId, setRunningJobId] = useState<string | null>(null);
-  const [isReviewRunning, setIsReviewRunning] = useState(false);
-  const [isChatRunning, setIsChatRunning] = useState(false);
-  const [pendingChatQuestion, setPendingChatQuestion] = useState<string | null>(null);
-  const [pendingChatAnswer, setPendingChatAnswer] = useState<string | null>(null);
-  const [crossCheckRunning, setCrossCheckRunning] = useState(false);
-  const [crossCheckProgress, setCrossCheckProgress] = useState<
-    Record<string, 'started' | 'completed' | 'failed'>
-  >({});
-  const [crossCheckResult, setCrossCheckResult] = useState<CrossCheckResult | null>(
-    null,
+  const [jobsByPrId, setJobsByPrId] = useState<Record<string, PrJobState>>({});
+  const jobsByPrIdRef = useRef<Record<string, PrJobState>>(jobsByPrId);
+  jobsByPrIdRef.current = jobsByPrId;
+  const sessionIdToPrIdRef = useRef<Map<string, string>>(new Map());
+
+  const patchPrJob = useCallback(
+    (prId: string, updater: (prev: PrJobState) => PrJobState) => {
+      const next = updatePrJob(jobsByPrIdRef.current, prId, updater);
+      jobsByPrIdRef.current = next;
+      setJobsByPrId(next);
+    },
+    [],
   );
-  const [streamingText, setStreamingText] = useState('');
-  const [liveActivity, setLiveActivity] = useState<LiveActivityItem[]>([]);
+
+  const resolvePrIdForSession = useCallback((sessionId: string): string | null => {
+    const mapped = sessionIdToPrIdRef.current.get(sessionId);
+    if (mapped) return mapped;
+    for (const job of Object.values(jobsByPrIdRef.current)) {
+      if (job.sessionId === sessionId) {
+        return job.prId;
+      }
+    }
+    return null;
+  }, []);
 
   const [publishMode, setPublishMode] = useState<'pending' | 'publish' | null>(null);
   const [showPrecisionStats, setShowPrecisionStats] = useState(false);
@@ -242,16 +261,6 @@ export function useReviewHub() {
 
   const selectedRefCurrent = useRef(selectedRef);
   selectedRefCurrent.current = selectedRef;
-  const runningSessionIdRef = useRef(runningSessionId);
-  runningSessionIdRef.current = runningSessionId;
-  const runningJobIdRef = useRef(runningJobId);
-  runningJobIdRef.current = runningJobId;
-  const crossCheckRunningRef = useRef(crossCheckRunning);
-  crossCheckRunningRef.current = crossCheckRunning;
-  const isChatRunningRef = useRef(isChatRunning);
-  isChatRunningRef.current = isChatRunning;
-  const streamingTextRef = useRef(streamingText);
-  streamingTextRef.current = streamingText;
   const inboxRequestIdRef = useRef(0);
   const bundleRequestIdRef = useRef(0);
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -519,6 +528,19 @@ export function useReviewHub() {
       try {
         const h = await fetchHealth();
         setHealth(h);
+        if (h.activeJobs && h.activeJobs.length > 0) {
+          for (const job of h.activeJobs) {
+            if (job.sessionId && job.kind !== 'batch' && job.prId !== 'batch') {
+              sessionIdToPrIdRef.current.set(job.sessionId, job.prId);
+            }
+          }
+          const hydrated = hydrateJobsFromActiveList(
+            h.activeJobs,
+            jobsByPrIdRef.current,
+          );
+          jobsByPrIdRef.current = hydrated;
+          setJobsByPrId(hydrated);
+        }
         const firstAvail =
           h.harnesses.find((x) => x.id === h.config.defaultHarness && x.available) ??
           h.harnesses.find((x) => x.available);
@@ -540,19 +562,6 @@ export function useReviewHub() {
   }, [loadInbox]);
 
   useEffect(() => {
-    setIsReviewRunning(false);
-    setIsChatRunning(false);
-    isChatRunningRef.current = false;
-    setPendingChatQuestion(null);
-    setPendingChatAnswer(null);
-    setCrossCheckRunning(false);
-    setCrossCheckProgress({});
-    setCrossCheckResult(null);
-    setRunningSessionId(null);
-    setRunningJobId(null);
-    setStreamingText('');
-    streamingTextRef.current = '';
-    setLiveActivity([]);
     setDiffJumpTarget(null);
     if (!selectedRef) return;
     void loadBundleForRef(selectedRef);
@@ -562,160 +571,237 @@ export function useReviewHub() {
     return subscribeEvents(
       (ev) => {
         const curPr = selectedRefCurrent.current;
-        const curSid = runningSessionIdRef.current;
 
         if (ev.type === 'session_started') {
-          if (curPr && ev.prId === curPr.prId && !crossCheckRunningRef.current) {
-            runningSessionIdRef.current = ev.sessionId;
-            setRunningSessionId(ev.sessionId);
-            if (!isChatRunningRef.current) {
-              setIsReviewRunning(true);
-            }
-            setStreamingText('');
-            streamingTextRef.current = '';
-            setLiveActivity([]);
-          }
+          sessionIdToPrIdRef.current.set(ev.sessionId, ev.prId);
+          patchPrJob(ev.prId, (prev) => {
+            if (prev.crossCheckRunning) return prev;
+            return {
+              ...prev,
+              status: 'running',
+              sessionId: ev.sessionId,
+              isReviewRunning: prev.isChatRunning ? prev.isReviewRunning : true,
+              kind: prev.isChatRunning ? 'chat' : (prev.kind ?? 'review'),
+              streamingText: '',
+              liveActivity: [],
+              lastError: null,
+            };
+          });
         } else if (ev.type === 'text_delta') {
-          if (curSid && ev.sessionId === curSid) {
-            streamingTextRef.current += ev.delta;
-            setStreamingText(streamingTextRef.current);
+          const prId = resolvePrIdForSession(ev.sessionId);
+          if (prId && jobsByPrIdRef.current[prId]?.sessionId === ev.sessionId) {
+            patchPrJob(prId, (prev) => ({
+              ...prev,
+              streamingText: prev.streamingText + ev.delta,
+            }));
           }
         } else if (ev.type === 'tool_call') {
-          if (curSid && ev.sessionId === curSid) {
-            setLiveActivity((prev) => [
-              ...prev.slice(-80),
-              {
-                id: `${Date.now()}-${Math.random()}`,
-                kind: 'tool',
-                label: ev.toolName,
-                detail: ev.inputSummary,
-              },
-            ]);
+          const prId = resolvePrIdForSession(ev.sessionId);
+          if (prId && jobsByPrIdRef.current[prId]?.sessionId === ev.sessionId) {
+            patchPrJob(prId, (prev) => ({
+              ...prev,
+              liveActivity: [
+                ...prev.liveActivity.slice(-80),
+                {
+                  id: `${Date.now()}-${Math.random()}`,
+                  kind: 'tool',
+                  label: ev.toolName,
+                  detail: ev.inputSummary,
+                },
+              ],
+            }));
           }
         } else if (ev.type === 'permission_request') {
-          if (curSid && ev.sessionId === curSid) {
-            setLiveActivity((prev) => [
-              ...prev.slice(-80),
-              {
-                id: `${Date.now()}-${Math.random()}`,
-                kind: 'perm',
-                label: `${ev.granted ? 'ALLOW' : 'DENY'} ${ev.toolName}`,
-                granted: ev.granted,
-                detail: ev.reason,
-              },
-            ]);
+          const prId = resolvePrIdForSession(ev.sessionId);
+          if (prId && jobsByPrIdRef.current[prId]?.sessionId === ev.sessionId) {
+            patchPrJob(prId, (prev) => ({
+              ...prev,
+              liveActivity: [
+                ...prev.liveActivity.slice(-80),
+                {
+                  id: `${Date.now()}-${Math.random()}`,
+                  kind: 'perm',
+                  label: `${ev.granted ? 'ALLOW' : 'DENY'} ${ev.toolName}`,
+                  granted: ev.granted,
+                  detail: ev.reason,
+                },
+              ],
+            }));
           }
         } else if (ev.type === 'session_completed') {
-          const isMatchingSession =
-            !crossCheckRunningRef.current &&
-            (ev.session.id === curSid || (curPr && ev.session.prId === curPr.prId));
-          const wasChat = isChatRunningRef.current;
-          const finishedText = stripActionPlanFence(streamingTextRef.current);
-          if (isMatchingSession) {
-            setIsReviewRunning(false);
-            setIsChatRunning(false);
-            isChatRunningRef.current = false;
-            setRunningSessionId(null);
-            setRunningJobId(null);
-            setStreamingText('');
-            streamingTextRef.current = '';
+          const prId = ev.session.prId;
+          const prevJob = jobsByPrIdRef.current[prId];
+          if (prevJob?.crossCheckRunning) {
+            return;
           }
-          if (!crossCheckRunningRef.current && curPr && ev.session.prId === curPr.prId) {
+          const wasChat = Boolean(prevJob?.isChatRunning);
+          const finishedText = stripActionPlanFence(prevJob?.streamingText ?? '');
+          const isCurrentPr = Boolean(curPr && curPr.prId === prId);
+          const fallbackAnswer = finishedText || ev.session.summary?.trim() || '';
+
+          patchPrJob(prId, (prev) => ({
+            ...prev,
+            status: 'idle',
+            isReviewRunning: false,
+            isChatRunning: false,
+            sessionId: null,
+            jobId: null,
+            streamingText: '',
+            lastError: null,
+            pendingChatQuestion:
+              isCurrentPr && wasChat && fallbackAnswer
+                ? prev.pendingChatQuestion
+                : null,
+            pendingChatAnswer:
+              isCurrentPr && wasChat && fallbackAnswer ? fallbackAnswer : null,
+          }));
+
+          if (isCurrentPr && curPr) {
             setBundle((prev) => {
               if (!prev) return prev;
               const prevId = isLocalBundle(prev) ? prev.target.id : prev.pr.id;
-              if (prevId !== ev.session.prId) return prev;
+              if (prevId !== prId) return prev;
               const remaining = prev.sessions.filter((s) => s.id !== ev.session.id);
               return { ...prev, sessions: [ev.session, ...remaining] };
             });
-            const fallbackAnswer = finishedText || ev.session.summary?.trim() || '';
-            if (isMatchingSession && wasChat && fallbackAnswer) {
-              setPendingChatAnswer(fallbackAnswer);
-            } else {
-              setPendingChatQuestion(null);
-              setPendingChatAnswer(null);
-            }
-            if (isMatchingSession && wasChat && ev.session.mode !== 'chat') {
+            if (wasChat && ev.session.mode !== 'chat') {
               showToast('Review report updated with follow-up');
             }
-            const completedPrId = curPr.prId;
             void loadBundleForRef(curPr).finally(() => {
-              if (
-                selectedRefCurrent.current?.prId === completedPrId &&
-                !isChatRunningRef.current
-              ) {
-                setPendingChatQuestion(null);
-                setPendingChatAnswer(null);
+              if (!jobsByPrIdRef.current[prId]?.isChatRunning) {
+                patchPrJob(prId, (prev) => ({
+                  ...prev,
+                  pendingChatQuestion: null,
+                  pendingChatAnswer: null,
+                }));
               }
             });
-          } else if (isMatchingSession) {
-            setPendingChatQuestion(null);
-            setPendingChatAnswer(null);
           }
-          if (!crossCheckRunningRef.current) {
-            if (curPr?.kind === 'local' || ev.session.prId.startsWith('local:')) {
-              void loadLocalTargets();
-            } else {
-              void loadInbox();
-            }
+
+          if (prId.startsWith('local:')) {
+            void loadLocalTargets();
+          } else {
+            void loadInbox();
           }
         } else if (ev.type === 'crosscheck_progress') {
-          if (curPr && ev.prId === curPr.prId) {
-            setCrossCheckProgress((prev) => ({
-              ...prev,
+          patchPrJob(ev.prId, (prev) => ({
+            ...prev,
+            crossCheckProgress: {
+              ...prev.crossCheckProgress,
               [ev.harnessId]: ev.status,
-            }));
-          }
+            },
+          }));
         } else if (ev.type === 'crosscheck_completed') {
+          patchPrJob(ev.prId, (prev) => ({
+            ...prev,
+            status: 'idle',
+            crossCheckRunning: false,
+            jobId: null,
+            crossCheckResult: ev.result,
+            lastError: null,
+          }));
           if (curPr && ev.prId === curPr.prId) {
-            setCrossCheckRunning(false);
-            setRunningJobId(null);
-            setCrossCheckResult(ev.result);
             void loadBundleForRef(curPr);
             showToast(
               `Cross-check finished: ${ev.result.consensusFindings.length} consensus finding(s)`,
             );
           }
-          if (curPr?.kind === 'local' || ev.prId.startsWith('local:')) {
+          if (ev.prId.startsWith('local:')) {
             void loadLocalTargets();
           } else {
             void loadInbox();
           }
         } else if (ev.type === 'session_error') {
-          if (!crossCheckRunningRef.current && (!curSid || ev.sessionId === curSid)) {
-            setIsReviewRunning(false);
-            setIsChatRunning(false);
-            isChatRunningRef.current = false;
-            setPendingChatQuestion(null);
-            setPendingChatAnswer(null);
-            setStreamingText('');
-            streamingTextRef.current = '';
-            setRunningSessionId(null);
-            setRunningJobId(null);
+          const prId = resolvePrIdForSession(ev.sessionId);
+          if (prId && !jobsByPrIdRef.current[prId]?.crossCheckRunning) {
+            patchPrJob(prId, (prev) => ({
+              ...prev,
+              status: 'failed',
+              lastError: ev.error,
+              isReviewRunning: false,
+              isChatRunning: false,
+              pendingChatQuestion: null,
+              pendingChatAnswer: null,
+              streamingText: '',
+              sessionId: null,
+              jobId: null,
+            }));
             showToast(ev.error);
+            if (curPr && curPr.prId === prId) {
+              void loadBundleForRef(curPr);
+            }
           }
         } else if (ev.type === 'job_failed') {
-          if (
-            ev.jobId === runningJobIdRef.current ||
-            (curPr && ev.prId === curPr.prId)
-          ) {
-            setIsReviewRunning(false);
-            setIsChatRunning(false);
-            isChatRunningRef.current = false;
-            setPendingChatQuestion(null);
-            setPendingChatAnswer(null);
-            setStreamingText('');
-            streamingTextRef.current = '';
-            setCrossCheckRunning(false);
-            setRunningSessionId(null);
-            setRunningJobId(null);
-            showToast(ev.error);
+          const prId = ev.prId;
+          patchPrJob(prId, (prev) => ({
+            ...prev,
+            status: 'failed',
+            lastError: ev.error,
+            isReviewRunning: false,
+            isChatRunning: false,
+            crossCheckRunning: false,
+            pendingChatQuestion: null,
+            pendingChatAnswer: null,
+            streamingText: '',
+            sessionId: null,
+            jobId: null,
+          }));
+          showToast(ev.error);
+          if (curPr && curPr.prId === prId) {
+            void loadBundleForRef(curPr);
+          }
+        } else if (ev.type === 'batch_progress') {
+          if (ev.status === 'started') {
+            patchPrJob(ev.prId, (prev) => ({
+              ...prev,
+              status: 'running',
+              kind: prev.kind ?? 'review',
+              isReviewRunning: true,
+              lastError: null,
+            }));
+          } else if (ev.status === 'completed') {
+            if (jobsByPrIdRef.current[ev.prId]?.status === 'running') {
+              patchPrJob(ev.prId, (prev) => ({
+                ...prev,
+                status: 'idle',
+                isReviewRunning: false,
+              }));
+            }
+          } else if (ev.status === 'failed') {
+            patchPrJob(ev.prId, (prev) => ({
+              ...prev,
+              status: 'failed',
+              isReviewRunning: false,
+              lastError: prev.lastError ?? 'Batch review failed',
+            }));
+          }
+
+          const outcome = applyBatchProgressEvent(batchProgressRef.current, ev);
+          if (outcome.finished) {
+            batchProgressRef.current = null;
+            setBatchProgress(null);
+            showToast(
+              `Batch review finished: ${outcome.completedCount} succeeded${
+                outcome.failedCount > 0 ? `, ${outcome.failedCount} failed` : ''
+              }`,
+            );
+            void loadInbox();
+          } else if (outcome.next !== batchProgressRef.current) {
+            batchProgressRef.current = outcome.next;
+            setBatchProgress(outcome.next);
           }
         }
       },
       (connected) => setSseState(connected ? 'connected' : 'disconnected'),
     );
-  }, [loadBundleForRef, loadInbox, loadLocalTargets, showToast]);
+  }, [
+    loadBundleForRef,
+    loadInbox,
+    loadLocalTargets,
+    patchPrJob,
+    resolvePrIdForSession,
+    showToast,
+  ]);
 
   const handleToggleStar = useCallback(
     async (pr: InboxPullRequest, starred: boolean) => {
@@ -755,6 +841,31 @@ export function useReviewHub() {
       }
     },
     [bundle, showToast],
+  );
+
+  const currentJob = selectedRef ? jobsByPrId[selectedRef.prId] : undefined;
+  const runningSessionId = currentJob?.sessionId ?? null;
+  const runningJobId = currentJob?.jobId ?? null;
+  const isReviewRunning = currentJob?.isReviewRunning ?? false;
+  const isChatRunning = currentJob?.isChatRunning ?? false;
+  const pendingChatQuestion = currentJob?.pendingChatQuestion ?? null;
+  const pendingChatAnswer = currentJob?.pendingChatAnswer ?? null;
+  const crossCheckRunning = currentJob?.crossCheckRunning ?? false;
+  const crossCheckProgress = useMemo(
+    () => currentJob?.crossCheckProgress ?? {},
+    [currentJob?.crossCheckProgress],
+  );
+  const crossCheckResult = currentJob?.crossCheckResult ?? null;
+  const streamingText = currentJob?.streamingText ?? '';
+  const liveActivity = useMemo(
+    () => currentJob?.liveActivity ?? [],
+    [currentJob?.liveActivity],
+  );
+  const currentJobError =
+    currentJob?.status === 'failed' ? currentJob.lastError : null;
+  const jobStatusByPrId = useMemo(
+    () => deriveJobStatusByPrId(jobsByPrId),
+    [jobsByPrId],
   );
 
   const activeSession = bundle?.sessions[0] ?? null;
@@ -827,55 +938,79 @@ export function useReviewHub() {
 
   const handleSendChat = useCallback(
     async (q: string) => {
-      if (!selectedRef) return;
+      const target = selectedRef;
+      if (!target) return;
+      const targetPrId = target.prId;
       switchTab('conversation');
-      setIsChatRunning(true);
-      isChatRunningRef.current = true;
-      setPendingChatQuestion(q);
-      setPendingChatAnswer(null);
-      setStreamingText('');
-      streamingTextRef.current = '';
-      setLiveActivity([]);
+      patchPrJob(targetPrId, (prev) => ({
+        ...prev,
+        status: 'running',
+        kind: 'chat',
+        isChatRunning: true,
+        pendingChatQuestion: q,
+        pendingChatAnswer: null,
+        streamingText: '',
+        liveActivity: [],
+        lastError: null,
+      }));
       try {
         if (activeSession?.externalSessionId) {
-          setRunningSessionId(activeSession.id);
-          runningSessionIdRef.current = activeSession.id;
+          sessionIdToPrIdRef.current.set(activeSession.id, targetPrId);
+          patchPrJob(targetPrId, (prev) => ({
+            ...prev,
+            sessionId: activeSession.id,
+          }));
           const started = await sendSessionFollowUp(activeSession.id, {
             question: q,
             harnessId: activeSession.harnessId,
             model: selectedModelByHarness[activeSession.harnessId] || undefined,
           });
-          setRunningJobId(started.jobId);
-        } else if (selectedRef.kind === 'local') {
-          const started = await sendLocalChat(selectedRef.workspaceId, {
-            mode: selectedRef.diffMode,
-            base: selectedRef.baseRef,
+          patchPrJob(targetPrId, (prev) => ({
+            ...prev,
+            jobId: started.jobId,
+          }));
+        } else if (target.kind === 'local') {
+          const started = await sendLocalChat(target.workspaceId, {
+            mode: target.diffMode,
+            base: target.baseRef,
             question: q,
             harnessId: selectedHarnessId,
             model: selectedModel || undefined,
           });
-          setRunningJobId(started.jobId);
+          patchPrJob(targetPrId, (prev) => ({
+            ...prev,
+            jobId: started.jobId,
+          }));
         } else {
           const started = await sendPrChat(
-            selectedRef.owner,
-            selectedRef.repo,
-            selectedRef.number,
+            target.owner,
+            target.repo,
+            target.number,
             {
               question: q,
               harnessId: selectedHarnessId,
               model: selectedModel || undefined,
             },
           );
-          setRunningJobId(started.jobId);
+          patchPrJob(targetPrId, (prev) => ({
+            ...prev,
+            jobId: started.jobId,
+          }));
         }
       } catch (err) {
-        setIsChatRunning(false);
-        isChatRunningRef.current = false;
-        setPendingChatQuestion(null);
-        setPendingChatAnswer(null);
-        setRunningJobId(null);
-        setRunningSessionId(null);
-        showToast(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        patchPrJob(targetPrId, (prev) => ({
+          ...prev,
+          status: 'failed',
+          kind: 'chat',
+          isChatRunning: false,
+          pendingChatQuestion: null,
+          pendingChatAnswer: null,
+          jobId: null,
+          sessionId: null,
+          lastError: msg,
+        }));
+        showToast(msg);
       }
     },
     [
@@ -884,32 +1019,29 @@ export function useReviewHub() {
       selectedHarnessId,
       selectedModel,
       selectedModelByHarness,
+      patchPrJob,
       switchTab,
       showToast,
     ],
   );
 
   const handleCancelActive = useCallback(async () => {
+    const target = selectedRefCurrent.current;
+    if (!target) return;
+    const job = jobsByPrIdRef.current[target.prId];
     try {
-      if (runningJobId) {
-        await cancelJob(runningJobId);
-      } else if (runningSessionId) {
-        await cancelSession(runningSessionId);
+      if (job?.jobId) {
+        await cancelJob(job.jobId);
+      } else if (job?.sessionId) {
+        await cancelSession(job.sessionId);
       }
     } finally {
-      setIsReviewRunning(false);
-      setIsChatRunning(false);
-      isChatRunningRef.current = false;
-      setPendingChatQuestion(null);
-      setPendingChatAnswer(null);
-      setStreamingText('');
-      streamingTextRef.current = '';
-      setCrossCheckRunning(false);
-      setCrossCheckProgress({});
-      setRunningJobId(null);
-      setRunningSessionId(null);
+      patchPrJob(target.prId, (prev) => ({
+        ...createEmptyPrJobState(target.prId),
+        crossCheckResult: prev.crossCheckResult,
+      }));
     }
-  }, [runningJobId, runningSessionId]);
+  }, [patchPrJob]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1038,92 +1170,126 @@ export function useReviewHub() {
     return isReviewRunning ? liveActivity : [];
   }, [reportSession, isReviewRunning, isChatRunning, runningSessionId, liveActivity]);
 
+  const runReviewForHarness = useCallback(
+    async (harnessId: string, mode: 'review' | 'verify' = 'review') => {
+      const target = selectedRef;
+      if (!target) return;
+      const targetPrId = target.prId;
+      const model = selectedModelByHarness[harnessId]?.trim() || undefined;
+      switchTab('report');
+      patchPrJob(targetPrId, (prev) => ({
+        ...prev,
+        status: 'running',
+        kind: mode,
+        isReviewRunning: true,
+        pendingChatAnswer: null,
+        crossCheckResult: null,
+        crossCheckProgress: {},
+        streamingText: '',
+        liveActivity: [],
+        lastError: null,
+      }));
+      try {
+        if (mode === 'verify') {
+          const started =
+            target.kind === 'local'
+              ? await triggerLocalVerifyFixes(target.workspaceId, {
+                  mode: target.diffMode,
+                  base: target.baseRef,
+                  harnessId,
+                  model,
+                })
+              : await triggerVerifyFixes(
+                  target.owner,
+                  target.repo,
+                  target.number,
+                  {
+                    harnessId,
+                    model,
+                  },
+                );
+          patchPrJob(targetPrId, (prev) => ({
+            ...prev,
+            jobId: started.jobId,
+          }));
+          showToast(
+            started.fromSha && started.headSha
+              ? `Verifying fixes since ${started.fromSha.slice(0, 7)} → ${started.headSha.slice(0, 7)}`
+              : 'Started incremental fix verification',
+          );
+        } else {
+          const started =
+            target.kind === 'local'
+              ? await triggerLocalReview(target.workspaceId, {
+                  mode: target.diffMode,
+                  base: target.baseRef,
+                  harnessId,
+                  model,
+                })
+              : await triggerPrReview(
+                  target.owner,
+                  target.repo,
+                  target.number,
+                  {
+                    harnessId,
+                    model,
+                  },
+                );
+          patchPrJob(targetPrId, (prev) => ({
+            ...prev,
+            jobId: started.jobId,
+          }));
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        patchPrJob(targetPrId, (prev) => ({
+          ...prev,
+          status: 'failed',
+          kind: mode,
+          isReviewRunning: false,
+          jobId: null,
+          sessionId: null,
+          lastError: msg,
+        }));
+        showToast(msg);
+      }
+    },
+    [selectedRef, selectedModelByHarness, patchPrJob, switchTab, showToast],
+  );
+
   const handleRunReview = useCallback(async () => {
-    if (!selectedRef) return;
-    switchTab('report');
-    setIsReviewRunning(true);
-    setPendingChatAnswer(null);
-    setCrossCheckResult(null);
-    setCrossCheckProgress({});
-    setStreamingText('');
-    streamingTextRef.current = '';
-    setLiveActivity([]);
-    try {
-      const started =
-        selectedRef.kind === 'local'
-          ? await triggerLocalReview(selectedRef.workspaceId, {
-              mode: selectedRef.diffMode,
-              base: selectedRef.baseRef,
-              harnessId: selectedHarnessId,
-              model: selectedModel || undefined,
-            })
-          : await triggerPrReview(
-              selectedRef.owner,
-              selectedRef.repo,
-              selectedRef.number,
-              {
-                harnessId: selectedHarnessId,
-                model: selectedModel || undefined,
-              },
-            );
-      setRunningJobId(started.jobId);
-    } catch (err) {
-      setIsReviewRunning(false);
-      setRunningJobId(null);
-      showToast(err instanceof Error ? err.message : String(err));
-    }
-  }, [selectedRef, selectedHarnessId, selectedModel, switchTab, showToast]);
+    await runReviewForHarness(selectedHarnessId, 'review');
+  }, [runReviewForHarness, selectedHarnessId]);
 
   const handleVerifyFixes = useCallback(async () => {
-    if (!selectedRef) return;
-    switchTab('report');
-    setIsReviewRunning(true);
-    setPendingChatAnswer(null);
-    setCrossCheckResult(null);
-    setCrossCheckProgress({});
-    setStreamingText('');
-    streamingTextRef.current = '';
-    setLiveActivity([]);
-    try {
-      const started =
-        selectedRef.kind === 'local'
-          ? await triggerLocalVerifyFixes(selectedRef.workspaceId, {
-              mode: selectedRef.diffMode,
-              base: selectedRef.baseRef,
-              harnessId: selectedHarnessId,
-              model: selectedModel || undefined,
-            })
-          : await triggerVerifyFixes(
-              selectedRef.owner,
-              selectedRef.repo,
-              selectedRef.number,
-              {
-                harnessId: selectedHarnessId,
-                model: selectedModel || undefined,
-              },
-            );
-      setRunningJobId(started.jobId);
-      showToast(
-        started.fromSha && started.headSha
-          ? `Verifying fixes since ${started.fromSha.slice(0, 7)} → ${started.headSha.slice(0, 7)}`
-          : 'Started incremental fix verification',
-      );
-    } catch (err) {
-      setIsReviewRunning(false);
-      setRunningJobId(null);
-      showToast(err instanceof Error ? err.message : String(err));
-    }
-  }, [selectedRef, selectedHarnessId, selectedModel, switchTab, showToast]);
+    await runReviewForHarness(selectedHarnessId, 'verify');
+  }, [runReviewForHarness, selectedHarnessId]);
+
+  const handleRetryWithHarness = useCallback(
+    async (harnessId: string, mode: 'review' | 'verify' = 'review') => {
+      setSelectedHarnessId(harnessId);
+      await runReviewForHarness(harnessId, mode);
+    },
+    [runReviewForHarness],
+  );
 
   const handleRunCrossCheck = useCallback(
     async (harnessIds: string[]) => {
-      if (!selectedRef) return;
+      const target = selectedRef;
+      if (!target) return;
+      const targetPrId = target.prId;
       switchTab('report');
-      setCrossCheckRunning(true);
-      setCrossCheckResult(null);
-      setCrossCheckProgress(
-        Object.fromEntries(harnessIds.map((id) => [id, 'started'])),
-      );
+      patchPrJob(targetPrId, (prev) => ({
+        ...prev,
+        status: 'running',
+        kind: 'crosscheck',
+        crossCheckRunning: true,
+        crossCheckResult: null,
+        crossCheckProgress: Object.fromEntries(
+          harnessIds.map((id) => [id, 'started']),
+        ),
+        lastError: null,
+      }));
       try {
         const perHarnessModels: Record<string, string> = {};
         for (const id of harnessIds) {
@@ -1133,19 +1299,19 @@ export function useReviewHub() {
           }
         }
         const started =
-          selectedRef.kind === 'local'
-            ? await triggerLocalCrossCheck(selectedRef.workspaceId, {
-                mode: selectedRef.diffMode,
-                base: selectedRef.baseRef,
+          target.kind === 'local'
+            ? await triggerLocalCrossCheck(target.workspaceId, {
+                mode: target.diffMode,
+                base: target.baseRef,
                 harnessIds,
                 ...(Object.keys(perHarnessModels).length > 0
                   ? { models: perHarnessModels }
                   : {}),
               })
             : await triggerCrossCheck(
-                selectedRef.owner,
-                selectedRef.repo,
-                selectedRef.number,
+                target.owner,
+                target.repo,
+                target.number,
                 {
                   harnessIds,
                   ...(Object.keys(perHarnessModels).length > 0
@@ -1153,16 +1319,26 @@ export function useReviewHub() {
                     : {}),
                 },
               );
-        setRunningJobId(started.jobId);
+        patchPrJob(targetPrId, (prev) => ({
+          ...prev,
+          jobId: started.jobId,
+        }));
         showToast(`Started Cross-Check: ${harnessIds.join(' + ')}`);
       } catch (err) {
-        setCrossCheckRunning(false);
-        setCrossCheckProgress({});
-        setRunningJobId(null);
-        showToast(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        patchPrJob(targetPrId, (prev) => ({
+          ...prev,
+          status: 'failed',
+          kind: 'crosscheck',
+          crossCheckRunning: false,
+          crossCheckProgress: {},
+          jobId: null,
+          lastError: msg,
+        }));
+        showToast(msg);
       }
     },
-    [selectedRef, selectedModelByHarness, switchTab, showToast],
+    [selectedRef, selectedModelByHarness, patchPrJob, switchTab, showToast],
   );
 
   const handleOpenPrRef = useCallback(async (ref: string) => {
@@ -1297,9 +1473,9 @@ export function useReviewHub() {
 
   const handleBatchReviewTopN = useCallback(
     async (prsToReview: InboxPullRequest[]) => {
-      setBatchRunning(true);
+      if (prsToReview.length === 0) return;
       try {
-        await triggerBatchReview({
+        const res = await triggerBatchReview({
           prs: prsToReview.map((p) => ({
             owner: p.owner,
             repo: p.repo,
@@ -1308,11 +1484,20 @@ export function useReviewHub() {
           harnessId: selectedHarnessId,
           model: selectedModel || undefined,
         });
+        const nextBatch: BatchProgressState = {
+          batchId: res.batchId,
+          total: prsToReview.length,
+          completedPrIds: [],
+          failedPrIds: [],
+          prIds: prsToReview.map((p) => p.id),
+        };
+        batchProgressRef.current = nextBatch;
+        setBatchProgress(nextBatch);
         showToast(`Started batch review on ${prsToReview.length} PR(s)`);
       } catch (err) {
+        batchProgressRef.current = null;
+        setBatchProgress(null);
         showToast(err instanceof Error ? err.message : String(err));
-      } finally {
-        setBatchRunning(false);
       }
     },
     [selectedHarnessId, selectedModel, showToast],
@@ -1536,6 +1721,9 @@ export function useReviewHub() {
     watchedRepos,
     inboxLoading,
     batchRunning,
+    batchProgress,
+    jobStatusByPrId,
+    currentJobError,
     selectedRef,
     setSelectedRef,
     bundle,
@@ -1610,6 +1798,7 @@ export function useReviewHub() {
     handleCancelActive,
     handleRunReview,
     handleVerifyFixes,
+    handleRetryWithHarness,
     handleRunCrossCheck,
     handleOpenPrRef,
     handleAddLocalRepo,

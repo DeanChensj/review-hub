@@ -2,6 +2,7 @@ import { GitBranch, Star, X } from 'lucide-react';
 import React from 'react';
 import type { InboxLocalTarget } from '../../lib/api.js';
 import { computePrSize, formatRelativeTime } from '../../lib/format-meta.js';
+import type { PrCardJobStatus } from '../../lib/job-state.js';
 
 function verdictBadgeStyle(verdict: string | null | undefined): {
   pillClass: string;
@@ -31,6 +32,7 @@ function verdictBadgeStyle(verdict: string | null | undefined): {
 interface InboxLocalCardProps {
   target: InboxLocalTarget;
   selected: boolean;
+  jobStatus?: PrCardJobStatus;
   onSelect: (target: InboxLocalTarget) => void;
   onToggleStar: (target: InboxLocalTarget, starred: boolean) => void;
   onRemovePinned?: (target: InboxLocalTarget) => void;
@@ -39,6 +41,7 @@ interface InboxLocalCardProps {
 export const InboxLocalCard: React.FC<InboxLocalCardProps> = ({
   target,
   selected,
+  jobStatus,
   onSelect,
   onToggleStar,
   onRemovePinned,
@@ -163,6 +166,20 @@ export const InboxLocalCard: React.FC<InboxLocalCardProps> = ({
               Delta
             </span>
           )}
+          {jobStatus?.status === 'running' && (
+            <span className="inline-flex items-center gap-1 rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--rh-accent)]">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--rh-accent)]" />
+              Running
+            </span>
+          )}
+          {jobStatus?.status === 'failed' && (
+            <span
+              title={jobStatus.error ?? 'Last AI review failed'}
+              className="rounded bg-rose-500/12 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 dark:text-rose-400"
+            >
+              Failed
+            </span>
+          )}
           {verdictStyle ? (
             <span
               className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${verdictStyle.pillClass}`}
@@ -173,9 +190,12 @@ export const InboxLocalCard: React.FC<InboxLocalCardProps> = ({
               {verdict}
             </span>
           ) : (
-            <span className="text-[10px] text-[var(--rh-muted)]">
-              {hasDiff ? 'Unreviewed' : 'No diff'}
-            </span>
+            jobStatus?.status !== 'running' &&
+            jobStatus?.status !== 'failed' && (
+              <span className="text-[10px] text-[var(--rh-muted)]">
+                {hasDiff ? 'Unreviewed' : 'No diff'}
+              </span>
+            )
           )}
         </div>
       </div>

@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, Filter } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import type { InboxLocalTarget, InboxPullRequest } from '../lib/api.js';
 import type { InboxGroup, PrStackInfo } from '../lib/inbox-view.js';
+import type { PrCardJobStatus } from '../lib/job-state.js';
 import { InboxLocalCard } from './inbox/InboxLocalCard.js';
 import { InboxPrCard } from './inbox/InboxPrCard.js';
 
@@ -14,6 +15,7 @@ interface ReviewInboxProps {
   effectiveRepoFilter: string | null;
   showRepoEyebrow: boolean;
   selectedPrId: string | null;
+  jobStatusByPrId?: Record<string, PrCardJobStatus>;
   loading: boolean;
   hasAnyFilter: boolean;
   onResetAllFilters: () => void;
@@ -56,6 +58,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   effectiveRepoFilter,
   showRepoEyebrow,
   selectedPrId,
+  jobStatusByPrId,
   loading,
   hasAnyFilter,
   onResetAllFilters,
@@ -118,6 +121,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                   key={target.id}
                   target={target}
                   selected={target.id === selectedPrId}
+                  jobStatus={jobStatusByPrId?.[target.id]}
                   onSelect={onSelectLocalTarget}
                   onToggleStar={onToggleLocalStar ?? (() => undefined)}
                   onRemovePinned={
@@ -172,6 +176,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                   pr.repo
                 }
                 stackInfo={stackMap.get(pr.id)}
+                jobStatus={jobStatusByPrId?.[pr.id]}
                 onSelect={onSelectPr}
                 onToggleStar={onToggleStar}
               />
