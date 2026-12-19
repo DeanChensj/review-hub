@@ -45,32 +45,61 @@ describe('deriveConversationState', () => {
 
     expect(state).toEqual({
       messages: [],
+      turns: [],
+      turnCount: 0,
       showPendingQuestion: false,
       showPendingAnswer: false,
-      displayCount: 0,
       hasContent: false,
     });
   });
 
-  it('marks hasContent true when session is null but chat is running with pending question', () => {
-    const state = deriveConversationState({
+  it('creates a streaming turn when session is null and chat is running', () => {
+    const withQuestion = deriveConversationState({
       session: null,
       messages: [],
       isChatRunning: true,
       pendingQuestion: 'Explain this diff',
     });
 
-    expect(state.messages).toEqual([]);
-    expect(state.showPendingQuestion).toBe(true);
-    expect(state.showPendingAnswer).toBe(false);
-    expect(state.displayCount).toBe(1);
-    expect(state.hasContent).toBe(true);
+    expect(withQuestion.messages).toEqual([]);
+    expect(withQuestion.showPendingQuestion).toBe(true);
+    expect(withQuestion.showPendingAnswer).toBe(false);
+    expect(withQuestion.turnCount).toBe(1);
+    expect(withQuestion.hasContent).toBe(true);
+    expect(withQuestion.turns).toEqual([
+      {
+        id: 'pending-turn-1',
+        turnNumber: 1,
+        userContent: 'Explain this diff',
+        assistantContent: null,
+        isStreaming: true,
+      },
+    ]);
+
+    const withoutQuestion = deriveConversationState({
+      session: null,
+      messages: [],
+      isChatRunning: true,
+    });
+    expect(withoutQuestion.turnCount).toBe(1);
+    expect(withoutQuestion.hasContent).toBe(true);
+    expect(withoutQuestion.turns).toEqual([
+      {
+        id: 'pending-turn-1',
+        turnNumber: 1,
+        userContent: null,
+        assistantContent: null,
+        isStreaming: true,
+      },
+    ]);
   });
 
-  it('keeps all messages for chat mode sessions', () => {
+  it('pairs messages into numbered turns for chat mode sessions', () => {
     const msgs = [
       makeMessage('m1', 'user', '说中文'),
       makeMessage('m2', 'assistant', '本次审查结论为 LGTM。'),
+      makeMessage('m3', 'user', '有没有边界问题？'),
+      makeMessage('m4', 'assistant', '暂时没有发现。'),
     ];
     const state = deriveConversationState({
       session: makeSession('chat'),
@@ -79,8 +108,24 @@ describe('deriveConversationState', () => {
     });
 
     expect(state.messages).toEqual(msgs);
-    expect(state.displayCount).toBe(2);
+    expect(state.turnCount).toBe(2);
     expect(state.hasContent).toBe(true);
+    expect(state.turns).toEqual([
+      {
+        id: 'm1',
+        turnNumber: 1,
+        userContent: '说中文',
+        assistantContent: '本次审查结论为 LGTM。',
+        isStreaming: false,
+      },
+      {
+        id: 'm3',
+        turnNumber: 2,
+        userContent: '有没有边界问题？',
+        assistantContent: '暂时没有发现。',
+        isStreaming: false,
+      },
+    ]);
   });
 
   it('skips the initial review prompt and walkthrough for full and delta sessions', () => {
@@ -97,7 +142,8 @@ describe('deriveConversationState', () => {
       isChatRunning: false,
     });
     expect(fullState.messages).toEqual(msgs.slice(2));
-    expect(fullState.displayCount).toBe(2);
+    expect(fullState.turnCount).toBe(1);
+    expect(fullState.turns[0]?.turnNumber).toBe(1);
 
     const deltaState = deriveConversationState({
       session: makeSession('delta'),
@@ -105,21 +151,109 @@ describe('deriveConversationState', () => {
       isChatRunning: false,
     });
     expect(deltaState.messages).toEqual([]);
-    expect(deltaState.displayCount).toBe(0);
+    expect(deltaState.turns).toEqual([]);
+    expect(deltaState.turnCount).toBe(0);
     expect(deltaState.hasContent).toBe(false);
   });
 
-  it('deduplicates pendingQuestion against last user message and user message before assistant reply', () => {
+  it('keeps turnCount stable across streaming, pending answer, and reload', () => {
     const session = makeSession('chat');
 
-    const lastUser = deriveConversationState({
+    const sending = deriveConversationState({
       session,
-      messages: [makeMessage('m1', 'user', ' Check edge cases ')],
+      messages: [],
       isChatRunning: true,
-      pendingQuestion: 'Check edge cases',
+      pendingQuestion: 'Why?',
     });
-    expect(lastUser.showPendingQuestion).toBe(false);
-    expect(lastUser.displayCount).toBe(1);
+    expect(sending.turnCount).toBe(1);
+    expect(sending.turns[0]).toMatchObject({
+      turnNumber: 1,
+      userContent: 'Why?',
+      assistantContent: null,
+      isStreaming: true,
+    });
+
+    const pendingDone = deriveConversationState({
+      session,
+      messages: [makeMessage('m1', 'user', 'Why?')],
+      isChatRunning: false,
+      pendingQuestion: 'Why?',
+      pendingAnswer: 'Because X.',
+    });
+    expect(pendingDone.showPendingQuestion).toBe(false);
+    expect(pendingDone.showPendingAnswer).toBe(true);
+    expect(pendingDone.turnCount).toBe(1);
+    expect(pendingDone.turns[0]).toMatchObject({
+      id: 'm1',
+      turnNumber: 1,
+      userContent: 'Why?',
+      assistantContent: 'Because X.',
+      isStreaming: false,
+    });
+
+    const reloaded = deriveConversationState({
+      session,
+      messages: [
+        makeMessage('m1', 'user', 'Why?'),
+        makeMessage('m2', 'assistant', ' Because X. '),
+      ],
+      isChatRunning: false,
+      pendingQuestion: 'Why?',
+      pendingAnswer: 'Because X.',
+    });
+    expect(reloaded.showPendingAnswer).toBe(false);
+    expect(reloaded.turnCount).toBe(1);
+    expect(reloaded.turns[0]).toMatchObject({
+      id: 'm1',
+      turnNumber: 1,
+      userContent: 'Why?',
+      assistantContent: ' Because X. ',
+      isStreaming: false,
+    });
+  });
+
+  it('handles unanswered user turns and orphan assistant messages cleanly', () => {
+    const session = makeSession('chat');
+
+    const state = deriveConversationState({
+      session,
+      messages: [
+        makeMessage('m1', 'user', 'Aborted question'),
+        makeMessage('m2', 'user', 'Retry question'),
+        makeMessage('m3', 'assistant', 'Retry answer'),
+        makeMessage('m4', 'assistant', 'Orphan reply'),
+      ],
+      isChatRunning: false,
+    });
+
+    expect(state.turnCount).toBe(3);
+    expect(state.turns).toEqual([
+      {
+        id: 'm1',
+        turnNumber: 1,
+        userContent: 'Aborted question',
+        assistantContent: null,
+        isStreaming: false,
+      },
+      {
+        id: 'm2',
+        turnNumber: 2,
+        userContent: 'Retry question',
+        assistantContent: 'Retry answer',
+        isStreaming: false,
+      },
+      {
+        id: 'm4',
+        turnNumber: 3,
+        userContent: null,
+        assistantContent: 'Orphan reply',
+        isStreaming: false,
+      },
+    ]);
+  });
+
+  it('deduplicates pendingQuestion against user message immediately before assistant reply', () => {
+    const session = makeSession('chat');
 
     const beforeAssistant = deriveConversationState({
       session,
@@ -133,7 +267,14 @@ describe('deriveConversationState', () => {
     });
     expect(beforeAssistant.showPendingQuestion).toBe(false);
     expect(beforeAssistant.showPendingAnswer).toBe(true);
-    expect(beforeAssistant.displayCount).toBe(3);
+    expect(beforeAssistant.turnCount).toBe(2);
+    expect(beforeAssistant.turns[1]).toEqual({
+      id: 'pending-answer-2',
+      turnNumber: 2,
+      userContent: null,
+      assistantContent: 'Another text not yet persisted',
+      isStreaming: false,
+    });
 
     const nonDup = deriveConversationState({
       session,
@@ -145,41 +286,35 @@ describe('deriveConversationState', () => {
       pendingQuestion: 'Second question',
     });
     expect(nonDup.showPendingQuestion).toBe(true);
-    expect(nonDup.displayCount).toBe(3);
+    expect(nonDup.turnCount).toBe(2);
+    expect(nonDup.turns[1]).toMatchObject({
+      turnNumber: 2,
+      userContent: 'Second question',
+      assistantContent: null,
+      isStreaming: true,
+    });
   });
 
-  it('hides pendingAnswer while running, shows it after completion, and hides once persisted', () => {
+  it('shows pendingQuestion when repeating the previous turn question while streaming', () => {
     const session = makeSession('chat');
-    const persistedMsgs = [makeMessage('m1', 'user', 'Why?')];
 
-    const running = deriveConversationState({
+    const repeated = deriveConversationState({
       session,
-      messages: persistedMsgs,
+      messages: [
+        makeMessage('m1', 'user', 'Same question'),
+        makeMessage('m2', 'assistant', 'First answer'),
+      ],
       isChatRunning: true,
-      pendingQuestion: 'Why?',
-      pendingAnswer: 'Because X.',
+      pendingQuestion: 'Same question',
     });
-    expect(running.showPendingAnswer).toBe(false);
-    expect(running.displayCount).toBe(1);
 
-    const afterDone = deriveConversationState({
-      session,
-      messages: persistedMsgs,
-      isChatRunning: false,
-      pendingQuestion: 'Why?',
-      pendingAnswer: 'Because X.',
+    expect(repeated.showPendingQuestion).toBe(true);
+    expect(repeated.turnCount).toBe(2);
+    expect(repeated.turns[1]).toMatchObject({
+      turnNumber: 2,
+      userContent: 'Same question',
+      assistantContent: null,
+      isStreaming: true,
     });
-    expect(afterDone.showPendingAnswer).toBe(true);
-    expect(afterDone.displayCount).toBe(2);
-
-    const reloaded = deriveConversationState({
-      session,
-      messages: [...persistedMsgs, makeMessage('m2', 'assistant', ' Because X. ')],
-      isChatRunning: false,
-      pendingQuestion: 'Why?',
-      pendingAnswer: 'Because X.',
-    });
-    expect(reloaded.showPendingAnswer).toBe(false);
-    expect(reloaded.displayCount).toBe(2);
   });
 });

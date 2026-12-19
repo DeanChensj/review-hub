@@ -207,7 +207,7 @@ export function App() {
               changedFilesCount={hub.bundle.diff.files.length}
               draftCount={hub.drafts.length}
               showConversationTab={hub.hasConversation}
-              conversationCount={hub.conversationMessageCount}
+              conversationCount={hub.conversationTurnCount}
               verdict={hub.verdict}
               harnesses={hub.harnesses}
               selectedHarnessId={hub.selectedHarnessId}

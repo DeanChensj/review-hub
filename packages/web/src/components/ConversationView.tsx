@@ -51,15 +51,16 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
     return formatToolTraceEntry(item, idx);
   }, [liveActivity]);
 
+  const lastTurnAssistantContent = state.turns.at(-1)?.assistantContent ?? null;
+
   useEffect(() => {
     if (state.hasContent && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [
     state.hasContent,
-    state.messages.length,
-    state.showPendingQuestion,
-    state.showPendingAnswer,
+    state.turnCount,
+    lastTurnAssistantContent,
     isChatRunning,
     streamingText,
     liveActivity.length,
@@ -81,9 +82,9 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
             <h2 className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
               Conversation
             </h2>
-            {state.displayCount > 0 && (
+            {state.turnCount > 0 && (
               <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-[var(--rh-muted)]">
-                {state.displayCount}
+                {state.turnCount} {state.turnCount === 1 ? 'turn' : 'turns'}
               </span>
             )}
             {session && (
@@ -97,76 +98,72 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
           </span>
         </div>
 
-        <div className="space-y-3">
-          {state.messages.map((msg) =>
-            msg.role === 'user' ? (
-              <div
-                key={msg.id}
-                className="rounded-xl border border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] px-4 py-3 text-[13px]"
-              >
-                <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.05em] text-[var(--rh-muted)]">
-                  You
-                </div>
-                <p className="whitespace-pre-wrap text-[var(--rh-text)]">
-                  {msg.content}
-                </p>
-              </div>
-            ) : (
-              <div
-                key={msg.id}
-                className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-3.5"
-              >
-                <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.05em] text-[var(--rh-muted)]">
-                  {session?.harnessId ?? 'Agent'}
-                </div>
-                <RichMarkdown content={msg.content} theme={theme} size="report" />
-              </div>
-            ),
-          )}
-
-          {state.showPendingQuestion && pendingQuestion && (
-            <div className="rounded-xl border border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] px-4 py-3 text-[13px]">
-              <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.05em] text-[var(--rh-muted)]">
-                You
-              </div>
-              <p className="whitespace-pre-wrap text-[var(--rh-text)]">
-                {pendingQuestion}
-              </p>
-            </div>
-          )}
-
-          {isChatRunning && streamingText ? (
-            <div className="rounded-xl border border-[var(--rh-accent-border)] bg-[var(--rh-surface)] px-4 py-3.5">
-              <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-accent)]">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--rh-accent)]" />
-                Streaming response...
-              </div>
-              <RichMarkdown content={streamingText} theme={theme} size="report" />
-            </div>
-          ) : isChatRunning ? (
-            <div className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-3.5 text-xs text-[var(--rh-muted)]">
+        <div className="space-y-5">
+          {state.turns.map((turn) => (
+            <section
+              key={turn.id}
+              aria-label={`Turn ${turn.turnNumber}`}
+              className="space-y-2"
+            >
               <div className="flex items-center gap-2">
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--rh-accent)]" />
-                <span>Thinking in read-only worktree...</span>
+                <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--rh-muted)]">
+                  Turn {turn.turnNumber}
+                </span>
+                <div className="h-px flex-1 bg-[var(--rh-border)]/70" />
               </div>
-              {latestActivity && (
-                <div className="mt-1.5 truncate font-mono text-[11px] text-[var(--rh-muted)]">
-                  {latestActivity.action}
-                  {latestActivity.target ? ` ${latestActivity.target}` : ''}
+
+              {turn.userContent !== null && (
+                <div className="rounded-xl border border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] px-4 py-3 text-[13px]">
+                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.05em] text-[var(--rh-muted)]">
+                    You
+                  </div>
+                  <p className="whitespace-pre-wrap text-[var(--rh-text)]">
+                    {turn.userContent}
+                  </p>
                 </div>
               )}
-            </div>
-          ) : (
-            state.showPendingAnswer &&
-            pendingAnswer && (
-              <div className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-3.5">
-                <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.05em] text-[var(--rh-muted)]">
-                  {session?.harnessId ?? 'Agent'}
+
+              {turn.isStreaming && streamingText ? (
+                <div className="rounded-xl border border-[var(--rh-accent-border)] bg-[var(--rh-surface)] px-4 py-3.5">
+                  <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-accent)]">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--rh-accent)]" />
+                    Streaming response...
+                  </div>
+                  <RichMarkdown
+                    content={streamingText}
+                    theme={theme}
+                    size="report"
+                  />
                 </div>
-                <RichMarkdown content={pendingAnswer} theme={theme} size="report" />
-              </div>
-            )
-          )}
+              ) : turn.isStreaming ? (
+                <div className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-3.5 text-xs text-[var(--rh-muted)]">
+                  <div className="flex items-center gap-2">
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--rh-accent)]" />
+                    <span>Thinking in read-only worktree...</span>
+                  </div>
+                  {latestActivity && (
+                    <div className="mt-1.5 truncate font-mono text-[11px] text-[var(--rh-muted)]">
+                      {latestActivity.action}
+                      {latestActivity.target ? ` ${latestActivity.target}` : ''}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                turn.assistantContent !== null && (
+                  <div className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-3.5">
+                    <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.05em] text-[var(--rh-muted)]">
+                      {session?.harnessId ?? 'Agent'}
+                    </div>
+                    <RichMarkdown
+                      content={turn.assistantContent}
+                      theme={theme}
+                      size="report"
+                    />
+                  </div>
+                )
+              )}
+            </section>
+          ))}
         </div>
       </div>
     </div>

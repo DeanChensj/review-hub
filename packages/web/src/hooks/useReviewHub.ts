@@ -619,7 +619,7 @@ export function useReviewHub() {
       pendingChatAnswer,
     ],
   );
-  const conversationMessageCount = conversationState.displayCount;
+  const conversationTurnCount = conversationState.turnCount;
   const hasConversation = conversationState.hasContent;
 
   useEffect(() => {
@@ -1147,7 +1147,7 @@ export function useReviewHub() {
     activeSession,
     reportSession,
     activeMessages,
-    conversationMessageCount,
+    conversationTurnCount,
     hasConversation,
     drafts,
     enabledDraftCount,
