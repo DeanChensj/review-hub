@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ReviewHubConfig, StreamEvent } from '@review-hub/shared';
 import type { DeltaVerifier } from '../core/delta.js';
 import type { ReviewRunner } from '../core/review-runner.js';
+import type { WorktreeManager } from '../core/worktree.js';
 import { assertValidPrNumber, assertValidSlug } from '../forge/github.js';
 import type { ForgeProvider } from '../forge/provider.js';
 import type { HarnessRegistry } from '../harness/driver.js';
@@ -19,6 +20,7 @@ export interface RouteContext {
   demoMode: boolean;
   forge: ForgeProvider;
   store: ReviewHubStore;
+  worktrees: WorktreeManager;
   harnesses: HarnessRegistry;
   config: ReviewHubConfig;
   configHomeDir?: string;

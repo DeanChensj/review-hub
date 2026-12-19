@@ -786,6 +786,37 @@ export function useReviewHub() {
   const effectiveActiveTab: StageTab =
     activeTab === 'conversation' && !hasConversation ? 'report' : activeTab;
 
+  const threadHarnessId = activeSession?.externalSessionId
+    ? activeSession.harnessId
+    : null;
+  const activeSessionHarnessKind =
+    health?.harnesses.find((h) => h.id === activeSession?.harnessId)?.kind ??
+    null;
+  const activeToolbarHarnessId =
+    effectiveActiveTab === 'conversation' && threadHarnessId
+      ? threadHarnessId
+      : selectedHarnessId;
+  const toolbarSelectedModel =
+    selectedModelByHarness[activeToolbarHarnessId] ?? '';
+  const handleSelectToolbarModel = useCallback(
+    (modelId: string) => {
+      setSelectedModelByHarness((prev) => {
+        const trimmed = modelId.trim();
+        if (!trimmed) {
+          if (!(activeToolbarHarnessId in prev)) return prev;
+          const next = { ...prev };
+          delete next[activeToolbarHarnessId];
+          return next;
+        }
+        return { ...prev, [activeToolbarHarnessId]: trimmed };
+      });
+    },
+    [activeToolbarHarnessId],
+  );
+  const refreshToolbarModels = useCallback(() => {
+    void loadHarnessModels(activeToolbarHarnessId, { refresh: true });
+  }, [loadHarnessModels, activeToolbarHarnessId]);
+
   const handleSendChat = useCallback(
     async (q: string) => {
       if (!selectedRef) return;
@@ -803,6 +834,7 @@ export function useReviewHub() {
           runningSessionIdRef.current = activeSession.id;
           const started = await sendSessionFollowUp(activeSession.id, {
             question: q,
+            harnessId: activeSession.harnessId,
             model: selectedModelByHarness[activeSession.harnessId] || undefined,
           });
           setRunningJobId(started.jobId);
@@ -1464,8 +1496,18 @@ export function useReviewHub() {
     diffJumpTarget,
     selectedHarnessId,
     setSelectedHarnessId,
+    threadHarnessId,
+    activeSessionHarnessKind,
     selectedModel,
     handleSelectModel,
+    toolbarSelectedModel,
+    handleSelectToolbarModel,
+    toolbarModels: modelsByHarness[activeToolbarHarnessId] ?? [],
+    toolbarModelsLoading: Boolean(
+      modelsLoadingByHarness[activeToolbarHarnessId],
+    ),
+    toolbarModelsError: modelsErrorByHarness[activeToolbarHarnessId] ?? null,
+    refreshToolbarModels,
     selectedHarnessModels: modelsByHarness[selectedHarnessId] ?? [],
     selectedHarnessModelsLoading: Boolean(
       modelsLoadingByHarness[selectedHarnessId],

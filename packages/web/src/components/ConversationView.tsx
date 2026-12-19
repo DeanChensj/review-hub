@@ -1,7 +1,15 @@
 import type { ReviewSession, SessionMessage } from '@review-hub/shared';
-import { Loader2, MessageSquare } from 'lucide-react';
-import React, { useEffect, useMemo, useRef } from 'react';
 import {
+  Check,
+  ChevronDown,
+  Copy,
+  Loader2,
+  Lock,
+  MessageSquare,
+} from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  buildHarnessResumeInfo,
   deriveConversationState,
   LiveActivityItem,
 } from '../lib/conversation.js';
@@ -17,7 +25,12 @@ interface ConversationViewProps {
   pendingAnswer?: string | null;
   streamingText: string;
   liveActivity?: LiveActivityItem[];
+  worktreePath?: string | null;
+  harnessKind?: 'acp' | 'claude' | 'codex' | null;
+  targetKind?: 'pr' | 'local';
 }
+
+type CopyKey = 'primary' | 'cmd' | 'sid' | 'wt';
 
 export const ConversationView: React.FC<ConversationViewProps> = ({
   theme,
@@ -28,8 +41,14 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
   pendingAnswer = null,
   streamingText,
   liveActivity = [],
+  worktreePath = null,
+  harnessKind = null,
+  targetKind = 'pr',
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<CopyKey | null>(null);
 
   const state = useMemo(
     () =>
@@ -43,6 +62,11 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
     [session, messages, isChatRunning, pendingQuestion, pendingAnswer],
   );
 
+  const resumeInfo = useMemo(
+    () => buildHarnessResumeInfo({ session, worktreePath, harnessKind }),
+    [session, worktreePath, harnessKind],
+  );
+
   const latestActivity = useMemo(() => {
     if (liveActivity.length === 0) return null;
     const idx = liveActivity.length - 1;
@@ -52,6 +76,38 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
   }, [liveActivity]);
 
   const lastTurnAssistantContent = state.turns.at(-1)?.assistantContent ?? null;
+
+  useEffect(() => {
+    setDetailsOpen(false);
+    setCopiedKey(null);
+  }, [session?.id]);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  const copyText = useCallback((text: string, key: CopyKey) => {
+    const markCopied = () => {
+      setCopiedKey(key);
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedKey((cur) => (cur === key ? null : cur));
+      }, 1600);
+    };
+
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(markCopied).catch(markCopied);
+    } else {
+      markCopied();
+    }
+  }, []);
 
   useEffect(() => {
     if (state.hasContent && scrollRef.current) {
@@ -76,26 +132,182 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
       className="min-h-0 flex-1 overflow-y-auto bg-[var(--rh-bg)]"
     >
       <div className="mx-auto max-w-[820px] space-y-4 px-6 py-6">
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--rh-border)] pb-3">
-          <div className="flex min-w-0 items-center gap-2">
-            <MessageSquare className="h-4 w-4 shrink-0 text-[var(--rh-accent)]" />
-            <h2 className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
-              Conversation
-            </h2>
-            {state.turnCount > 0 && (
-              <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-[var(--rh-muted)]">
-                {state.turnCount} {state.turnCount === 1 ? 'turn' : 'turns'}
+        <div className="space-y-2.5 border-b border-[var(--rh-border)] pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <MessageSquare className="h-4 w-4 shrink-0 text-[var(--rh-accent)]" />
+              <h2 className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
+                Conversation
+              </h2>
+              {state.turnCount > 0 && (
+                <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-[var(--rh-muted)]">
+                  {state.turnCount} {state.turnCount === 1 ? 'turn' : 'turns'}
+                </span>
+              )}
+              {session && (
+                <span
+                  title={
+                    session.externalSessionId
+                      ? `Thread locked to ${session.harnessId} — cannot switch harness mid-thread`
+                      : undefined
+                  }
+                  className="inline-flex items-center gap-1 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]"
+                >
+                  {session.externalSessionId && (
+                    <Lock className="h-2.5 w-2.5 shrink-0" />
+                  )}
+                  <span>{session.harnessId}</span>
+                </span>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="hidden text-[11px] text-[var(--rh-muted)] sm:inline">
+                {targetKind === 'local' ? 'Read-only repo' : 'Read-only worktree'}
               </span>
-            )}
-            {session && (
-              <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
-                {session.harnessId}
-              </span>
-            )}
+
+              {resumeInfo && (
+                <div className="inline-flex items-center overflow-hidden rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)]">
+                  <button
+                    type="button"
+                    onClick={() => copyText(resumeInfo.primaryText, 'primary')}
+                    className={`inline-flex items-center gap-1.5 whitespace-nowrap px-2 py-1 text-[11px] font-medium transition hover:bg-[var(--rh-surface-hover)] ${
+                      copiedKey === 'primary'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-[var(--rh-text)]'
+                    }`}
+                  >
+                    {copiedKey === 'primary' ? (
+                      <Check className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <Copy className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
+                    )}
+                    <span>
+                      {copiedKey === 'primary'
+                        ? 'Copied'
+                        : resumeInfo.primaryLabel}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Show session resume details"
+                    aria-expanded={detailsOpen}
+                    onClick={() => setDetailsOpen((o) => !o)}
+                    className="inline-flex items-center border-l border-[var(--rh-border)] px-1.5 py-1 text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                  >
+                    <ChevronDown
+                      className={`h-3 w-3 shrink-0 transition-transform ${
+                        detailsOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
-          <span className="shrink-0 text-[11px] text-[var(--rh-muted)]">
-            Read-only worktree
-          </span>
+
+          {detailsOpen && resumeInfo && (
+            <div className="space-y-2.5 rounded-lg border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] p-3 text-xs">
+              {resumeInfo.command ? (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[var(--rh-muted)]">
+                      Resume command
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copyText(resumeInfo.command!, 'cmd')}
+                      className={`inline-flex items-center gap-1 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-0.5 text-[11px] transition hover:bg-[var(--rh-surface-hover)] ${
+                        copiedKey === 'cmd'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-[var(--rh-text)]'
+                      }`}
+                    >
+                      {copiedKey === 'cmd' ? (
+                        <Check className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <Copy className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
+                      )}
+                      <span>{copiedKey === 'cmd' ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                  <div className="overflow-x-auto whitespace-nowrap rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--rh-text)]">
+                    {resumeInfo.command}
+                  </div>
+                </div>
+              ) : (
+                resumeInfo.acpNote && (
+                  <div className="rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-[11px] text-[var(--rh-muted)]">
+                    {resumeInfo.acpNote}
+                  </div>
+                )
+              )}
+
+              <div className="grid grid-cols-1 gap-2 border-t border-[var(--rh-border)] pt-2 sm:grid-cols-2">
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[10.5px] text-[var(--rh-muted)]">
+                      Session ID
+                    </div>
+                    <div
+                      title={resumeInfo.sessionId}
+                      className="truncate font-mono text-[11px] text-[var(--rh-text)]"
+                    >
+                      {resumeInfo.sessionId}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => copyText(resumeInfo.sessionId, 'sid')}
+                    className={`inline-flex shrink-0 items-center gap-1 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-[11px] transition hover:bg-[var(--rh-surface-hover)] ${
+                      copiedKey === 'sid'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-[var(--rh-text)]'
+                    }`}
+                  >
+                    {copiedKey === 'sid' ? (
+                      <Check className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <Copy className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
+                    )}
+                    <span>{copiedKey === 'sid' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+
+                {resumeInfo.worktreePath && (
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[10.5px] text-[var(--rh-muted)]">
+                        Worktree path
+                      </div>
+                      <div
+                        title={resumeInfo.worktreePath}
+                        className="truncate font-mono text-[11px] text-[var(--rh-text)]"
+                      >
+                        {resumeInfo.worktreePath}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => copyText(resumeInfo.worktreePath!, 'wt')}
+                      className={`inline-flex shrink-0 items-center gap-1 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-[11px] transition hover:bg-[var(--rh-surface-hover)] ${
+                        copiedKey === 'wt'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-[var(--rh-text)]'
+                      }`}
+                    >
+                      {copiedKey === 'wt' ? (
+                        <Check className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <Copy className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
+                      )}
+                      <span>{copiedKey === 'wt' ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="space-y-5">

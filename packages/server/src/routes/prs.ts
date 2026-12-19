@@ -107,6 +107,7 @@ export async function handlePrRoutes(
     );
     const suggestedResolveThreadIds =
       resolveSourceSession?.actionPlan?.resolve_thread_ids ?? [];
+    const worktreePath = ctx.worktrees.getWorktreePath(owner, repo, number);
 
     sendJson(res, 200, {
       pr,
@@ -119,6 +120,7 @@ export async function handlePrRoutes(
       deltaInfo,
       suggestedResolveThreadIds,
       capabilities,
+      worktreePath,
     });
     return true;
   }

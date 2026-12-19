@@ -104,6 +104,7 @@ function buildBundle(fixture: DemoPrFixture): PullRequestBundleResponse {
       headSha: fixture.pr.headSha,
     },
     suggestedResolveThreadIds: fixture.suggestedResolveThreadIds ?? [],
+    worktreePath: `~/.review-hub/worktrees/${fixture.pr.owner}--${fixture.pr.repo}/pr-${fixture.pr.number}`,
   };
 }
 
@@ -456,11 +457,16 @@ async function runDemoChatTurn(
 
 export async function demoSendSessionFollowUp(
   sessionId: string,
-  input: { question: string },
+  input: { question: string; model?: string; harnessId?: string },
 ): Promise<{ started: boolean; jobId: string; sessionId: string }> {
   const found = findSession(sessionId);
   if (!found) {
     throw new Error(`Demo session not found: ${sessionId}`);
+  }
+  if (input.harnessId && input.harnessId !== found.session.harnessId) {
+    throw new Error(
+      `Session '${found.session.id}' is locked to harness '${found.session.harnessId}' and cannot switch to '${input.harnessId}'`,
+    );
   }
   const jobId = `demo-fu-${Date.now()}`;
   void runDemoChatTurn(found.fixture, found.session, input.question);

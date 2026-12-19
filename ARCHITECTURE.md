@@ -38,8 +38,8 @@ packages/
 │   │   ├── health.ts           # `/api/health`, `/api/stats/precision`
 │   │   ├── inbox.ts            # `/api/inbox`, watched-repos, resolve-pr, batch-review
 │   │   ├── local.ts            # `/api/local/targets`, `/api/local/repos`, local review/chat/crosscheck/verify-fixes
-│   │   ├── prs.ts              # `/api/prs/:owner/:repo/:number` + capabilities/star/review/chat/crosscheck/verify-fixes/publish
-│   │   ├── sessions.ts         # `/api/sessions/:id/followup`, `/cancel`, `/api/jobs/:id/cancel`
+│   │   ├── prs.ts              # `/api/prs/:owner/:repo/:number` (incl. `worktreePath`) + capabilities/star/review/chat/crosscheck/verify-fixes/publish
+│   │   ├── sessions.ts         # `/api/sessions/:id/followup` (`409` if harness mismatched), `/cancel`, `/api/jobs/:id/cancel`
 │   │   └── drafts.ts           # Draft comment CRUD (`/api/prs/.../drafts`, `/api/drafts/:id`)
 │   ├── local/
 │   │   └── git.ts              # LocalGitSource (`git worktree list`, `branch`/`uncommitted`/`staged` diff + untracked patches)
@@ -88,8 +88,8 @@ packages/
         ├── DiffViewer.tsx      # Unified & Split diff orchestrator with `#1/#2` line quoting
         ├── diff/               # `DiffToolbar`, `DiffHunkTable`, `DiffThreadBox`
         ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, `Quote`, `nit:` toggle, delete
-        ├── ConversationView.tsx# Full-height contextual PR conversation tab grouped by Turn with streaming output
-        ├── ChatPane.tsx        # Single persistent bottom AI composer bar + `#1/#2` Quote Tray
+        ├── ConversationView.tsx# Full-height contextual PR conversation tab grouped by Turn, Compact Split resume copy, & harness lock
+        ├── ChatPane.tsx        # Single persistent bottom AI composer bar with thread-locked harness badge & `#1/#2` Quote Tray
         ├── PrivateStickyBar.tsx# Capability-driven bar (`Copy Fix Prompt` for local/self, Pending/Publish for PRs)
         ├── PublishModal.tsx    # Confirm Pending or Publish/Approve + AI-suggested thread resolution
         ├── PrecisionStatsPanel.tsx # 100% local per-harness acceptance telemetry modal
