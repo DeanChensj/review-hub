@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { InboxScopeSchema, makePrId } from '@review-hub/shared';
 import { z } from 'zod';
 import { saveConfig } from '../config.js';
-import { computeDeltaStatus } from '../core/delta.js';
+import { computeDeltaStatus, hasExternalReviewDelta } from '../core/delta.js';
 import {
   assertValidPrNumber,
   assertValidSlug,
@@ -57,7 +57,12 @@ async function runBatchReviews(
       const jobId = `${batchId}:${item.owner}/${item.repo}#${item.number}`;
       const controller = new AbortController();
       const prId = makePrId(item.owner, item.repo, item.number);
-      ctx.activeJobs.set(jobId, { controller, prId });
+      ctx.activeJobs.set(jobId, {
+        controller,
+        prId,
+        kind: 'batch',
+        startedAt: new Date().toISOString(),
+      });
 
       ctx.broadcast({
         type: 'batch_progress',
@@ -128,7 +133,9 @@ export async function handleInboxRoutes(
         ...pr,
         localState: local,
         activeDraftCount: drafts.filter((d) => d.enabled).length,
-        hasNewCommits: computeDeltaStatus(local, pr.headSha).available,
+        hasNewCommits: local?.lastReviewedSha
+          ? computeDeltaStatus(local, pr.headSha).available
+          : hasExternalReviewDelta(pr),
       };
     });
 
@@ -235,11 +242,13 @@ export async function handleInboxRoutes(
       }
     });
     const batchId = crypto.randomUUID();
-    void runBatchReviews(ctx, batchId, validatedPrs, body.harnessId, body.model);
     sendJson(res, 202, {
       started: true,
       batchId,
       count: validatedPrs.length,
+    });
+    setImmediate(() => {
+      void runBatchReviews(ctx, batchId, validatedPrs, body.harnessId, body.model);
     });
     return true;
   }

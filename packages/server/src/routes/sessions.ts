@@ -36,6 +36,8 @@ export async function handleSessionRoutes(
       controller,
       sessionId,
       prId: session.prId,
+      kind: 'chat',
+      startedAt: new Date().toISOString(),
     });
 
     void (async () => {

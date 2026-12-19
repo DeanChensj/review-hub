@@ -336,4 +336,26 @@ rl.on('line', (line) => {
 
     expect(await failingDriver.listModels()).toEqual([]);
   });
+
+  it('aborts hung ACP process with idle timeout error', async () => {
+    const driver = new AcpHarnessDriver({
+      id: 'agy',
+      label: 'Agy',
+      command: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)'],
+      idleTimeoutMs: 60,
+    });
+
+    const events = [];
+    for await (const ev of driver.startSession({
+      cwd: process.cwd(),
+      prompt: 'Hang',
+      readOnly: true,
+    })) {
+      events.push(ev);
+    }
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'error' });
+    expect((events[0] as { error: string }).error).toMatch(/idle timeout/i);
+  });
 });

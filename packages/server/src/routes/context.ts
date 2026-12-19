@@ -1,5 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { ReviewHubConfig, StreamEvent } from '@review-hub/shared';
+import type {
+  ActiveJobInfo,
+  ActiveJobKind,
+  ReviewHubConfig,
+  StreamEvent,
+} from '@review-hub/shared';
 import type { DeltaVerifier } from '../core/delta.js';
 import type { ReviewRunner } from '../core/review-runner.js';
 import type { WorktreeManager } from '../core/worktree.js';
@@ -13,6 +18,20 @@ export interface ActiveJob {
   controller: AbortController;
   sessionId?: string;
   prId: string;
+  kind: ActiveJobKind;
+  startedAt: string;
+}
+
+export function serializeActiveJobs(
+  activeJobs: ReadonlyMap<string, ActiveJob>,
+): ActiveJobInfo[] {
+  return Array.from(activeJobs.entries()).map(([jobId, job]) => ({
+    jobId,
+    prId: job.prId,
+    kind: job.kind,
+    ...(job.sessionId ? { sessionId: job.sessionId } : {}),
+    startedAt: job.startedAt,
+  }));
 }
 
 export interface RouteContext {
@@ -126,12 +145,15 @@ export async function runTrackedJob(
     });
     return true;
   } catch (err) {
-    ctx.broadcast({
-      type: 'job_failed',
-      jobId,
-      prId,
-      error: err instanceof Error ? err.message : String(err),
-    });
+    const wasAborted = Boolean(ctx.activeJobs.get(jobId)?.controller.signal.aborted);
+    if (!wasAborted) {
+      ctx.broadcast({
+        type: 'job_failed',
+        jobId,
+        prId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
     return false;
   } finally {
     ctx.activeJobs.delete(jobId);

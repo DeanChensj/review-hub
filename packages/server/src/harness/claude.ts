@@ -11,6 +11,11 @@ import { HarnessModelOption } from '@review-hub/shared';
 import { ExecFileFn } from '../forge/github.js';
 import { AsyncEventQueue, SpawnFn, summarizeToolInput } from './acp.js';
 import {
+  formatIdleTimeoutDuration,
+  HARNESS_KILL_GRACE_MS,
+  resolveIdleTimeoutMs,
+} from './errors.js';
+import {
   defaultFallbackCommands,
   probeCommandVersion,
   resolveExecutableCandidates,
@@ -51,6 +56,7 @@ export interface ClaudeHarnessDriverOptions {
   env?: NodeJS.ProcessEnv;
   spawnFn?: SpawnFn;
   execFileFn?: ExecFileFn;
+  idleTimeoutMs?: number;
 }
 
 export class ClaudeHarnessDriver implements HarnessDriver {
@@ -64,6 +70,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
   private readonly env?: NodeJS.ProcessEnv;
   private readonly spawnFn: SpawnFn;
   private readonly execFileFn: ExecFileFn;
+  private readonly idleTimeoutMs?: number;
 
   constructor(opts: ClaudeHarnessDriverOptions = {}) {
     this.command = opts.command ?? 'claude';
@@ -73,6 +80,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       (!opts.command ? defaultFallbackCommands('claude') : []);
     this.claudeHome = opts.claudeHome;
     this.env = opts.env;
+    this.idleTimeoutMs = opts.idleTimeoutMs;
     this.spawnFn =
       opts.spawnFn ??
       ((command, args, options) =>
@@ -227,16 +235,66 @@ export class ClaudeHarnessDriver implements HarnessDriver {
     let terminalEmitted = false;
     let exited = false;
     let aborted = false;
+    let timedOut = false;
+    const effectiveIdleTimeoutMs = resolveIdleTimeoutMs(this.idleTimeoutMs);
+    let idleTimer: NodeJS.Timeout | null = null;
+    let killGraceTimer: NodeJS.Timeout | null = null;
+
+    const clearTimers = (): void => {
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+      if (killGraceTimer) {
+        clearTimeout(killGraceTimer);
+        killGraceTimer = null;
+      }
+    };
+
+    const scheduleKillGrace = (): void => {
+      if (killGraceTimer || exited) return;
+      killGraceTimer = setTimeout(() => {
+        if (!exited) {
+          proc.kill('SIGKILL');
+        }
+      }, HARNESS_KILL_GRACE_MS);
+      killGraceTimer.unref();
+    };
+
+    const resetIdleTimer = (): void => {
+      if (effectiveIdleTimeoutMs <= 0 || exited || terminalEmitted || timedOut || aborted) {
+        return;
+      }
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+      }
+      idleTimer = setTimeout(() => {
+        if (exited || terminalEmitted || aborted) return;
+        timedOut = true;
+        terminalEmitted = true;
+        queue.push({
+          type: 'error',
+          error: `Claude idle timeout: no output for ${formatIdleTimeoutDuration(effectiveIdleTimeoutMs)}`,
+        });
+        proc.kill('SIGTERM');
+        scheduleKillGrace();
+      }, effectiveIdleTimeoutMs);
+      idleTimer.unref();
+    };
 
     const onAbort = (): void => {
       aborted = true;
+      clearTimers();
       if (!exited) {
         proc.kill('SIGTERM');
+        scheduleKillGrace();
       }
     };
     signal?.addEventListener('abort', onAbort, { once: true });
+    resetIdleTimer();
 
     proc.stderr.on('data', (chunk: Buffer) => {
+      resetIdleTimer();
       stderrChunks.push(chunk.toString('utf8'));
       if (stderrChunks.length > 40) {
         stderrChunks.shift();
@@ -244,6 +302,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
     });
 
     rl.on('line', (line) => {
+      resetIdleTimer();
       const trimmed = line.trim();
       if (!trimmed) {
         return;
@@ -376,6 +435,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
         }
       }
     } finally {
+      clearTimers();
       signal?.removeEventListener('abort', onAbort);
       rl.close();
       queue.close();

@@ -370,7 +370,12 @@ export async function handleLocalRoutes(
 
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
-    ctx.activeJobs.set(jobId, { controller, prId: target.id });
+    ctx.activeJobs.set(jobId, {
+      controller,
+      prId: target.id,
+      kind: 'review',
+      startedAt: new Date().toISOString(),
+    });
 
     void runTrackedJob(ctx, jobId, target.id, async (onEvent) => {
       await ctx.runner.reviewLocalTarget({
@@ -411,7 +416,12 @@ export async function handleLocalRoutes(
 
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
-    ctx.activeJobs.set(jobId, { controller, prId: target.id });
+    ctx.activeJobs.set(jobId, {
+      controller,
+      prId: target.id,
+      kind: 'verify',
+      startedAt: new Date().toISOString(),
+    });
 
     void runTrackedJob(ctx, jobId, target.id, async (onEvent) => {
       await ctx.deltaVerifier.verifyLocalFixes({
@@ -447,7 +457,12 @@ export async function handleLocalRoutes(
 
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
-    ctx.activeJobs.set(jobId, { controller, prId: target.id });
+    ctx.activeJobs.set(jobId, {
+      controller,
+      prId: target.id,
+      kind: 'crosscheck',
+      startedAt: new Date().toISOString(),
+    });
 
     void runTrackedJob(ctx, jobId, target.id, async (onEvent) => {
       await ctx.runner.crossCheckLocalTarget({
@@ -480,7 +495,12 @@ export async function handleLocalRoutes(
 
   const jobId = crypto.randomUUID();
   const controller = new AbortController();
-  ctx.activeJobs.set(jobId, { controller, prId: target.id });
+  ctx.activeJobs.set(jobId, {
+    controller,
+    prId: target.id,
+    kind: 'chat',
+    startedAt: new Date().toISOString(),
+  });
 
   void runTrackedJob(ctx, jobId, target.id, async (onEvent) => {
     await ctx.runner.chatLocalTarget({

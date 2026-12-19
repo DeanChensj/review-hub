@@ -1,6 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { assertValidSlug } from '../forge/github.js';
-import { HttpError, RouteContext, sendJson } from './context.js';
+import {
+  HttpError,
+  RouteContext,
+  sendJson,
+  serializeActiveJobs,
+} from './context.js';
 
 export async function handleHealthRoutes(
   ctx: RouteContext,
@@ -22,6 +27,14 @@ export async function handleHealthRoutes(
       auth,
       harnesses,
       config: ctx.config,
+      activeJobs: serializeActiveJobs(ctx.activeJobs),
+    });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/jobs') {
+    sendJson(res, 200, {
+      jobs: serializeActiveJobs(ctx.activeJobs),
     });
     return true;
   }

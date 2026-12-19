@@ -4,6 +4,7 @@ import type {
   CrossCheckResult,
   DiffFile,
   DraftComment,
+  HarnessInfo,
   LinkedIssue,
   LocalWorkspaceTarget,
   PrLocalState,
@@ -12,7 +13,9 @@ import type {
   ReviewSession,
 } from '@review-hub/shared';
 import {
+  AlertTriangle,
   ArrowRight,
+  ArrowRightLeft,
   BookOpen,
   CheckCircle2,
   ChevronDown,
@@ -23,6 +26,7 @@ import {
   ListChecks,
   Play,
   Plus,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
   Trash2,
@@ -48,6 +52,9 @@ interface ReviewReportViewProps {
   isRunning: boolean;
   crossCheckRunning?: boolean;
   showEngineBadges?: boolean;
+  harnesses?: HarnessInfo[];
+  selectedHarnessId?: string;
+  lastJobError?: string | null;
   deltaInfo?: {
     available: boolean;
     lastReviewedSha: string | null;
@@ -55,6 +62,10 @@ interface ReviewReportViewProps {
   } | null;
   onRunReview?: () => Promise<void>;
   onVerifyFixes?: () => Promise<void>;
+  onRetryWithHarness?: (
+    harnessId: string,
+    mode?: 'review' | 'verify',
+  ) => Promise<void>;
   streamingText: string;
   traceItems: RawTraceInput[];
   crossCheckResult: CrossCheckResult | null;
@@ -166,9 +177,13 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   isRunning,
   crossCheckRunning = false,
   showEngineBadges = false,
+  harnesses = [],
+  selectedHarnessId,
+  lastJobError = null,
   deltaInfo = null,
   onRunReview,
   onVerifyFixes,
+  onRetryWithHarness,
   streamingText,
   traceItems,
   crossCheckResult,
@@ -305,6 +320,29 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   );
   const verdictStyle = verdict ? verdictBadgeClass(verdict) : null;
 
+  const sessionFailed = session?.status === 'failed';
+  const errorMessage = sessionFailed
+    ? session?.errorMessage ||
+      lastJobError ||
+      'The review session failed before producing a report.'
+    : lastJobError || null;
+  const errorKind = sessionFailed ? (session?.errorKind ?? null) : null;
+  const showErrorBanner = !anyRunning && Boolean(errorMessage);
+  const failedHarnessId =
+    (sessionFailed && session?.harnessId) || selectedHarnessId || null;
+  const retryMode: 'review' | 'verify' =
+    session?.mode === 'delta' ? 'verify' : 'review';
+  const alternativeHarnesses = harnesses.filter(
+    (h) => h.available && h.id !== failedHarnessId,
+  );
+  const errorBadgeLabel =
+    errorKind === 'QUOTA'
+      ? 'Quota / Rate Limit'
+      : errorKind === 'TRANSIENT'
+        ? 'Temporary / Timeout'
+        : 'Review Failed';
+  const isQuotaError = errorKind === 'QUOTA';
+
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--rh-bg)]">
       <div className="mx-auto max-w-[820px] space-y-5 px-6 py-6">
@@ -439,6 +477,76 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
             {streamingText && (
               <RichMarkdown content={streamingText} theme={theme} size="report" />
             )}
+          </section>
+        )}
+
+        {/* Persistent failure recovery banner */}
+        {showErrorBanner && errorMessage && (
+          <section
+            className={`rounded-xl border p-4 text-xs ${
+              isQuotaError
+                ? 'border-amber-500/35 bg-amber-500/8'
+                : 'border-rose-500/35 bg-rose-500/8'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <AlertTriangle
+                className={`h-4 w-4 shrink-0 ${
+                  isQuotaError
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              />
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10.5px] font-semibold ${
+                  isQuotaError
+                    ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                    : 'bg-rose-500/15 text-rose-800 dark:text-rose-300'
+                }`}
+              >
+                {errorBadgeLabel}
+              </span>
+              {failedHarnessId && (
+                <span className="rounded bg-[var(--rh-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--rh-muted)] ring-1 ring-inset ring-[var(--rh-border)]">
+                  {failedHarnessId}
+                </span>
+              )}
+            </div>
+            <pre className="mt-2.5 max-h-28 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--rh-surface)]/80 px-3 py-2 font-mono text-[11.5px] leading-relaxed text-[var(--rh-text-secondary)]">
+              {errorMessage}
+            </pre>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {(onRunReview || (retryMode === 'verify' && onVerifyFixes)) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void (retryMode === 'verify' && onVerifyFixes
+                      ? onVerifyFixes()
+                      : onRunReview?.())
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-hover)]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Retry</span>
+                </button>
+              )}
+              {onRetryWithHarness &&
+                alternativeHarnesses.map((h, idx) => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    onClick={() => void onRetryWithHarness(h.id, retryMode)}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                      isQuotaError && idx === 0
+                        ? 'bg-[var(--rh-btn-primary-bg)] text-[var(--rh-btn-primary-text)] hover:bg-[var(--rh-btn-primary-hover)]'
+                        : 'border border-[var(--rh-border)] bg-[var(--rh-surface)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
+                    }`}
+                  >
+                    <ArrowRightLeft className="h-3 w-3" />
+                    <span>Switch to {h.label || h.id}</span>
+                  </button>
+                ))}
+            </div>
           </section>
         )}
 
@@ -673,7 +781,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
             )}
           </section>
         ) : (
-          !anyRunning && (
+          !anyRunning && !showErrorBanner && (
             <section className="rounded-xl border border-dashed border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-6 py-8 text-center">
               <div className="mx-auto mb-2.5 inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--rh-surface-2)] text-[var(--rh-muted)] ring-1 ring-inset ring-[var(--rh-border)]">
                 <Sparkles className="h-4 w-4" />

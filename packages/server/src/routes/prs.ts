@@ -6,7 +6,7 @@ import {
   type ReviewCapabilities,
 } from '@review-hub/shared';
 import { z } from 'zod';
-import { computeDeltaStatus } from '../core/delta.js';
+import { computeDeltaStatus, hasExternalReviewDelta } from '../core/delta.js';
 import {
   appendDegradedThreadsToBody,
   partitionThreadsAgainstDiff,
@@ -102,7 +102,16 @@ export async function handlePrRoutes(
       messagesBySession[sess.id] = ctx.store.listSessionMessages(sess.id);
     }
     const drafts = ctx.store.listDraftsByPr(pr.id);
-    const deltaInfo = computeDeltaStatus(localState, pr.headSha);
+    const deltaInfo =
+      !localState?.lastReviewedSha &&
+      pr.viewerReviewedSha &&
+      hasExternalReviewDelta(pr)
+        ? {
+            available: true,
+            lastReviewedSha: pr.viewerReviewedSha,
+            headSha: pr.headSha,
+          }
+        : computeDeltaStatus(localState, pr.headSha);
     const currentHeadSha = pr.headSha.toLowerCase();
     const resolveSourceSession = sessions.find(
       (s) =>
@@ -172,7 +181,12 @@ export async function handlePrRoutes(
     );
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
-    ctx.activeJobs.set(jobId, { controller, prId });
+    ctx.activeJobs.set(jobId, {
+      controller,
+      prId,
+      kind: 'review',
+      startedAt: new Date().toISOString(),
+    });
 
     void runTrackedJob(ctx, jobId, prId, async (onEvent) => {
       await ctx.runner.reviewPullRequest({
@@ -195,7 +209,12 @@ export async function handlePrRoutes(
     const body = ChatPrSchema.parse(await readJsonBody(req));
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
-    ctx.activeJobs.set(jobId, { controller, prId });
+    ctx.activeJobs.set(jobId, {
+      controller,
+      prId,
+      kind: 'chat',
+      startedAt: new Date().toISOString(),
+    });
 
     void runTrackedJob(ctx, jobId, prId, async (onEvent) => {
       await ctx.runner.chatPullRequest({
@@ -218,7 +237,12 @@ export async function handlePrRoutes(
     const body = CrossCheckSchema.parse(await readJsonBody(req));
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
-    ctx.activeJobs.set(jobId, { controller, prId });
+    ctx.activeJobs.set(jobId, {
+      controller,
+      prId,
+      kind: 'crosscheck',
+      startedAt: new Date().toISOString(),
+    });
 
     void runTrackedJob(ctx, jobId, prId, async (onEvent) => {
       await ctx.runner.crossCheckPullRequest({
@@ -245,14 +269,17 @@ export async function handlePrRoutes(
   if (action === 'verify-fixes') {
     const body = VerifyFixesSchema.parse(await readJsonBody(req));
     const localState = ctx.store.getPrState(prId);
-    const fromSha = body.baseSha ?? localState?.lastReviewedSha ?? null;
+    const pr = await ctx.forge.getPullRequest(owner, repo, number);
+    const fromSha =
+      body.baseSha ??
+      localState?.lastReviewedSha ??
+      (hasExternalReviewDelta(pr) ? (pr.viewerReviewedSha ?? null) : null);
     if (!fromSha) {
       throw new HttpError(
         400,
         `No last_reviewed_sha recorded for ${prId}. Run an initial review first or provide baseSha.`,
       );
     }
-    const pr = await ctx.forge.getPullRequest(owner, repo, number);
     if (fromSha.toLowerCase() === pr.headSha.toLowerCase()) {
       throw new HttpError(
         400,
@@ -262,7 +289,12 @@ export async function handlePrRoutes(
 
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
-    ctx.activeJobs.set(jobId, { controller, prId });
+    ctx.activeJobs.set(jobId, {
+      controller,
+      prId,
+      kind: 'verify',
+      startedAt: new Date().toISOString(),
+    });
 
     void runTrackedJob(ctx, jobId, prId, async (onEvent) => {
       await ctx.deltaVerifier.verifyFixes({

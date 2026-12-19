@@ -35,7 +35,7 @@ packages/
 │   ├── server.ts               # Localhost HTTP + SSE API + auth/origin middleware + static web bundle server
 │   ├── routes/
 │   │   ├── context.ts          # Shared RouteContext, HttpError, JSON helpers, tracked job runner
-│   │   ├── health.ts           # `/api/health`, `/api/stats/precision`, `/api/harnesses/:id/models`
+│   │   ├── health.ts           # `/api/health` (incl. `activeJobs`), `/api/jobs`, `/api/stats/precision`, `/api/harnesses/:id/models`
 │   │   ├── inbox.ts            # `/api/inbox`, watched-repos, resolve-pr, batch-review
 │   │   ├── local.ts            # `/api/local/targets`, `/api/local/repos`, local review/chat/crosscheck/verify-fixes
 │   │   ├── prs.ts              # `/api/prs/:owner/:repo/:number` (incl. `worktreePath`) + capabilities/star/review/chat/crosscheck/verify-fixes/publish
@@ -52,6 +52,7 @@ packages/
 │   ├── harness/
 │   │   ├── driver.ts           # Unified HarnessDriver interface & HarnessRegistry
 │   │   ├── detect.ts           # Fallback path probing, warning-safe version parsing
+│   │   ├── errors.ts           # Idle timeout config (`DEFAULT_HARNESS_IDLE_TIMEOUT_MS`), kill grace, & `QUOTA`/`TRANSIENT`/`PERMANENT` error classifier
 │   │   ├── acp.ts              # Generic ACP JSON-RPC 2.0 over stdio (`agy`, `gemini`, `opencode`, `copilot` + custom)
 │   │   ├── claude.ts           # Claude Code CLI driver (`--permission-mode plan`)
 │   │   ├── codex.ts            # OpenAI Codex CLI driver (`--sandbox read-only` + auth check)
@@ -78,6 +79,7 @@ packages/
     │   ├── fix-prompt.ts       # High-signal Markdown Fix Prompt generator for self-review handoff
     │   ├── format-meta.ts      # T-shirt size tiers, relative timestamps, & stacked-base detection
     │   ├── inbox-view.ts       # Structured search query parser (`author:`, `ai:`, `size:`, `is:`), stack map, filter/sort/group
+    │   ├── job-state.ts        # Per-`prId` concurrent job state, active-job hydration, & `batch_progress` reducers
     │   ├── markdown.ts         # Safe Markdown renderer helpers (XSS-guarded URLs)
     │   ├── publish-guardrails.ts # APPROVE empty-body default & CJK language check helpers
     │   ├── report.ts           # Walkthrough header normalization
@@ -85,10 +87,10 @@ packages/
     └── components/
         ├── ReviewInbox.tsx     # Pure collapsible PR & Local workspace queue sidebar
         ├── inbox/              # `InboxTriageBar` (human turn-taking pills `Needs Review`/`Waiting`/`Approved`/`All`, structured search, `Verdict`/`Size` filters, view/watched-repos popover, open/refresh), `InboxLocalCard`, `InboxPrCard` (size, age, stack badge, `Approved` & `AI:` badges)
-        ├── TargetDetailHeader.tsx # Calm 2-row PR/Local triage header (size, metadata strip, session copy, Star)
+        ├── TargetDetailHeader.tsx # Calm 2-row PR/Local triage header (size, `Conflict` & clickable failed CI checks, metadata strip, session copy, Star)
         ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, Copy report, Local context pill, single Engine/Model picker, Run Review / Verify Fixes / Compare popover
         ├── ModelSelector.tsx   # Lazy-loaded native model select with L2 Custom model fallback
-        ├── ReviewReportView.tsx# Verdict/risk/Delta cards, Cross-Check consensus, single tool trace, Action Plan
+        ├── ReviewReportView.tsx# Persistent failure recovery banner (`Retry` / `Switch Engine`), verdict/risk/Delta cards, Cross-Check consensus, single tool trace, Action Plan
         ├── ConversationTurnRail.tsx # Floating right-edge conversation turn progress tick rail (`N/M`) with hover mini-TOC popover
         ├── RichMarkdown.tsx    # Safe Markdown + Mermaid diagram cards with persistent Expand/Source/Copy toolbar
         ├── SplitView.tsx       # Diff viewport container
@@ -125,7 +127,8 @@ flowchart LR
 ```
 
 ### End-to-End Review Lifecycle
-1. **Inbox Triage (`GET /api/inbox`)**: Calls `GitHubProvider.listReviewRequests()`, merges local SQLite `pr_state` + active draft counts, and computes `hasNewCommits` when `lastReviewedSha !== headSha`.
+1. **Inbox Triage (`GET /api/inbox`)**: Calls `GitHubProvider.listReviewRequests()`, merges local SQLite `pr_state` + active draft counts, and computes `hasNewCommits` when `lastReviewedSha !== headSha` (falling back to `hasExternalReviewDelta()` using `viewerReviewedSha` / `viewerReviewedAt` vs head commit timestamps when reviewed on GitHub Web). PR detail (`GET /api/prs/...`) also surfaces `mergeable === 'CONFLICTING'` and clickable `failedChecks` (`statusCheckRollup.contexts` filtered to sanitized `https?://` links).
+   - **Concurrent Jobs & Recovery (`GET /api/jobs`, `health.activeJobs`)**: Active jobs (`review`, `verify`, `chat`, `crosscheck`, `batch`) are exposed by the server with `kind` and `startedAt`. The frontend tracks running/streaming/crosscheck/chat/failure state per `prId` (`job-state.ts`), consumes live `batch_progress` events, hydrates active jobs on reload, and shows `Running`/`Failed` indicators on inbox cards without dropping state when switching PRs.
 2. **Worktree Isolation (`WorktreeManager`)**:
    - Checks user-configured/discovered local clones first, or maintains a bare clone cache under `~/.review-hub/repos/`.
    - Checks out the exact PR `headSha` into a detached worktree at `~/.review-hub/worktrees/<owner>-<repo>/pr-<number>`. Never mutates your active working copy.
@@ -153,6 +156,7 @@ All agent integrations implement `HarnessDriver` (`startSession` + optional `sen
 - **`acp` (`acp.ts`)**: JSON-RPC 2.0 over stdio (`initialize`, `session/new`, `session/load`, `session/prompt`, `session/request_permission`). Built-in presets include Antigravity (`agy acp`), Gemini CLI (`gemini --acp`), OpenCode (`opencode acp`), and GitHub Copilot CLI (`copilot --acp`), and custom ACP commands can be added via `~/.review-hub/config.json`. File-write and destructive shell permission requests are automatically rejected by default.
 - **`claude` (`claude.ts`)**: Invokes Claude Code CLI with `--permission-mode plan` and restricted read-only tools.
 - **`codex` (`codex.ts`)**: Invokes Codex CLI with `--sandbox read-only` (and `exec --sandbox read-only resume` for follow-ups), and checks `OPENAI_API_KEY` or `codex login status` during detection so unauthenticated installs surface clearly in `review-hub doctor` and `SettingsMenu`.
+- **Idle Timeout & Error Classification (`errors.ts`)**: Subprocess drivers (`claude`, `codex`, `acp`) enforce a resettable idle timeout (`DEFAULT_HARNESS_IDLE_TIMEOUT_MS = 180_000`, overrideable via `REVIEW_HUB_IDLE_TIMEOUT_MS`) with `SIGTERM` → `SIGKILL` grace fallback (`HARNESS_KILL_GRACE_MS = 3_000`). Failures are classified as `QUOTA`, `TRANSIENT`, or `PERMANENT` and persisted on `review_sessions.error_message` and `review_sessions.error_kind`, driving the persistent Report failure recovery banner with one-click `Retry` and `Switch Engine`.
 
 ### Harness Protocol Comparison & Real-World Gotchas
 

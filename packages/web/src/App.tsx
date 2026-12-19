@@ -277,6 +277,15 @@ export function App() {
           totalPrCount={triage.totalPrCount}
           loading={hub.inboxLoading || hub.localTargetsLoading}
           batchRunning={hub.batchRunning}
+          batchProgress={
+            hub.batchProgress
+              ? {
+                  completed: hub.batchProgress.completedPrIds.length,
+                  failed: hub.batchProgress.failedPrIds.length,
+                  total: hub.batchProgress.total,
+                }
+              : null
+          }
           onRefresh={() => {
             void hub.loadInbox();
             void hub.loadLocalTargets();
@@ -339,6 +348,7 @@ export function App() {
             effectiveRepoFilter={triage.effectiveRepoFilter}
             showRepoEyebrow={triage.showRepoEyebrow}
             selectedPrId={hub.selectedRef?.prId ?? null}
+            jobStatusByPrId={hub.jobStatusByPrId}
             loading={hub.inboxLoading || hub.localTargetsLoading}
             hasAnyFilter={triage.hasAnyFilter}
             onResetAllFilters={triage.resetAllFilters}
@@ -466,9 +476,13 @@ export function App() {
                   isRunning={hub.isReviewRunning}
                   crossCheckRunning={hub.crossCheckRunning}
                   showEngineBadges={hub.showEngineBadges}
+                  harnesses={hub.harnesses}
+                  selectedHarnessId={hub.selectedHarnessId}
+                  lastJobError={hub.currentJobError}
                   deltaInfo={hub.bundle.deltaInfo ?? null}
                   onRunReview={hub.handleRunReview}
                   onVerifyFixes={hub.handleVerifyFixes}
+                  onRetryWithHarness={hub.handleRetryWithHarness}
                   streamingText={hub.streamingText}
                   traceItems={hub.combinedTraceItems}
                   crossCheckResult={hub.crossCheckResult}

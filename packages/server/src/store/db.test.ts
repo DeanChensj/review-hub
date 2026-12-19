@@ -338,4 +338,33 @@ describe('ReviewHubStore', () => {
       'AI finding v2 on line 10',
     );
   });
+
+  it('persists errorMessage and errorKind on failed sessions and clears them on completion', () => {
+    const session = store.createSession({
+      prId: 'github:acme/api#25',
+      headSha: '6666666',
+      harnessId: 'codex',
+      mode: 'full',
+    });
+
+    const failed = store.updateSession(session.id, {
+      status: 'failed',
+      errorMessage: 'HTTP 429: quota exceeded',
+      errorKind: 'QUOTA',
+    });
+    expect(failed?.status).toBe('failed');
+    expect(failed?.errorMessage).toBe('HTTP 429: quota exceeded');
+    expect(failed?.errorKind).toBe('QUOTA');
+
+    const loaded = store.getSession(session.id);
+    expect(loaded?.errorMessage).toBe('HTTP 429: quota exceeded');
+    expect(loaded?.errorKind).toBe('QUOTA');
+
+    const recovered = store.updateSession(session.id, {
+      status: 'completed',
+      verdict: 'LGTM',
+    });
+    expect(recovered?.errorMessage).toBeNull();
+    expect(recovered?.errorKind).toBeNull();
+  });
 });

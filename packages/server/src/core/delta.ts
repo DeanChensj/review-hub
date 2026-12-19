@@ -4,6 +4,7 @@ import {
   PrLocalState,
   PullRequestDetail,
   PullRequestDiff,
+  PullRequestSummary,
   ReviewActionPlan,
   ReviewHubConfig,
   ReviewSession,
@@ -13,6 +14,7 @@ import {
 } from '@review-hub/shared';
 import { ForgeProvider } from '../forge/provider.js';
 import { HarnessRegistry } from '../harness/driver.js';
+import { classifyHarnessError } from '../harness/errors.js';
 import { ReviewHubStore } from '../store/db.js';
 import {
   formatLinkedIssuesSection,
@@ -53,6 +55,46 @@ export function computeDeltaStatus(
     lastReviewedSha,
     headSha,
   };
+}
+
+/**
+ * Detects whether a PR reviewed externally on GitHub (no local `lastReviewedSha`)
+ * has received new commits since the viewer's latest review.
+ */
+export function hasExternalReviewDelta(
+  pr: Pick<
+    PullRequestSummary,
+    | 'reviewState'
+    | 'headSha'
+    | 'viewerReviewedSha'
+    | 'viewerReviewedAt'
+    | 'headCommitCommittedAt'
+    | 'headCommitPushedAt'
+  >,
+): boolean {
+  if (
+    pr.reviewState !== 'CHANGES_REQUESTED' &&
+    pr.reviewState !== 'COMMENTED' &&
+    pr.reviewState !== 'APPROVED'
+  ) {
+    return false;
+  }
+
+  if (pr.viewerReviewedSha && pr.headSha) {
+    return pr.viewerReviewedSha.toLowerCase() !== pr.headSha.toLowerCase();
+  }
+
+  if (pr.viewerReviewedAt) {
+    const reviewedTs = Date.parse(pr.viewerReviewedAt);
+    const headTs = Date.parse(
+      pr.headCommitPushedAt || pr.headCommitCommittedAt || '',
+    );
+    if (Number.isFinite(reviewedTs) && Number.isFinite(headTs)) {
+      return headTs > reviewedTs;
+    }
+  }
+
+  return false;
 }
 
 export interface BuildDeltaVerifyPromptInput {
@@ -427,6 +469,8 @@ export class DeltaVerifier {
         walkthroughMarkdown: fullText,
         toolTrace,
         contextSources,
+        errorMessage: msg,
+        errorKind: classifyHarnessError(msg),
       });
       opts.onEvent?.({
         type: 'session_error',
@@ -443,6 +487,8 @@ export class DeltaVerifier {
         walkthroughMarkdown: fullText,
         toolTrace,
         contextSources,
+        errorMessage,
+        errorKind: classifyHarnessError(errorMessage),
       });
       opts.onEvent?.({
         type: 'session_error',
@@ -669,6 +715,8 @@ export class DeltaVerifier {
         walkthroughMarkdown: fullText,
         toolTrace,
         contextSources,
+        errorMessage: msg,
+        errorKind: classifyHarnessError(msg),
       });
       opts.onEvent?.({
         type: 'session_error',
@@ -685,6 +733,8 @@ export class DeltaVerifier {
         walkthroughMarkdown: fullText,
         toolTrace,
         contextSources,
+        errorMessage,
+        errorKind: classifyHarnessError(errorMessage),
       });
       opts.onEvent?.({
         type: 'session_error',

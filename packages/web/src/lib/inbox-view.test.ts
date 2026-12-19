@@ -245,6 +245,29 @@ describe('inbox-view helpers', () => {
     // New commits flip Waiting/Approved back to Needs Review
     expect(classifyPrTurnStatus({ reviewState: 'CHANGES_REQUESTED', hasNewCommits: true })).toBe('Needs Review');
     expect(classifyPrTurnStatus({ reviewState: 'APPROVED', hasNewCommits: true })).toBe('Needs Review');
+    // Fallback to external review SHA / timestamp when hasNewCommits is omitted
+    expect(
+      classifyPrTurnStatus({
+        reviewState: 'CHANGES_REQUESTED',
+        headSha: 'ccc3333',
+        viewerReviewedSha: 'bbb2222',
+      }),
+    ).toBe('Needs Review');
+    expect(
+      classifyPrTurnStatus({
+        reviewState: 'CHANGES_REQUESTED',
+        headSha: 'ccc3333',
+        viewerReviewedSha: 'ccc3333',
+      }),
+    ).toBe('Waiting');
+    expect(
+      classifyPrTurnStatus({
+        reviewState: 'COMMENTED',
+        headSha: 'ccc3333',
+        viewerReviewedAt: '2026-12-15T10:00:00Z',
+        headCommitPushedAt: '2026-12-16T10:00:00Z',
+      }),
+    ).toBe('Needs Review');
   });
 
   it('groups PRs by repo (auto-flattening single repo), human turn status, or none', () => {

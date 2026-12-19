@@ -28,6 +28,8 @@ describe('ReviewHubServer', () => {
   let inboxCallOpts: ListReviewRequestsOptions[] = [];
   let modelFetchCalls = 0;
   let recordedModelsByHarness: Record<string, string | undefined> = {};
+  let prReviewStateOverride: 'NONE' | 'CHANGES_REQUESTED' | null = null;
+  let prViewerReviewedShaOverride: string | undefined;
 
   beforeEach(async () => {
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'review-hub-srv-'));
@@ -58,6 +60,8 @@ describe('ReviewHubServer', () => {
     inboxCallOpts = [];
     modelFetchCalls = 0;
     recordedModelsByHarness = {};
+    prReviewStateOverride = null;
+    prViewerReviewedShaOverride = undefined;
 
     const mockForge: ForgeProvider = {
       name: 'github',
@@ -113,7 +117,10 @@ describe('ReviewHubServer', () => {
           deletions: 0,
           changedFiles: 1,
           ciStatus: 'SUCCESS',
-          reviewState: 'NONE',
+          reviewState: prReviewStateOverride ?? 'NONE',
+          ...(prViewerReviewedShaOverride
+            ? { viewerReviewedSha: prViewerReviewedShaOverride }
+            : {}),
           createdAt: '2026-12-17T00:00:00Z',
           updatedAt: '2026-12-17T00:00:00Z',
           labels: [],
@@ -1226,5 +1233,88 @@ describe('ReviewHubServer', () => {
 
     await gcServer.close();
     gcStore.close();
+  });
+
+  it('exposes activeJobs on GET /api/health and GET /api/jobs behind Bearer auth', async () => {
+    const unauth = await fetch(`${baseUrl}/api/jobs`);
+    expect(unauth.status).toBe(401);
+
+    const authHeaders = { Authorization: `Bearer ${token}` };
+    const jobsRes = await fetch(`${baseUrl}/api/jobs`, { headers: authHeaders });
+    expect(jobsRes.status).toBe(200);
+    expect(await jobsRes.json()).toEqual({ jobs: [] });
+
+    const healthRes = await fetch(`${baseUrl}/api/health`, {
+      headers: authHeaders,
+    });
+    expect(healthRes.status).toBe(200);
+    const health = (await healthRes.json()) as { activeJobs?: unknown[] };
+    expect(health.activeJobs).toEqual([]);
+  });
+
+  it('falls back to viewerReviewedSha for deltaInfo and verify-fixes on externally reviewed PRs', async () => {
+    const oldSha = '1111111111111111111111111111111111111111';
+    prReviewStateOverride = 'CHANGES_REQUESTED';
+    prViewerReviewedShaOverride = oldSha;
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    const bundleRes = await fetch(`${baseUrl}/api/prs/acme/app/7`, {
+      headers: authHeaders,
+    });
+    expect(bundleRes.status).toBe(200);
+    const bundle = (await bundleRes.json()) as {
+      deltaInfo?: { available: boolean; lastReviewedSha: string | null; headSha: string };
+    };
+    expect(bundle.deltaInfo).toEqual({
+      available: true,
+      lastReviewedSha: oldSha,
+      headSha,
+    });
+
+    const sseController = new AbortController();
+    const sseRes = await fetch(`${baseUrl}/api/events`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: sseController.signal,
+    });
+    expect(sseRes.status).toBe(200);
+
+    const verifyRes = await fetch(`${baseUrl}/api/prs/acme/app/7/verify-fixes`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({}),
+    });
+    expect(verifyRes.status).toBe(202);
+    const started = (await verifyRes.json()) as {
+      started: boolean;
+      fromSha: string;
+      headSha: string;
+    };
+    expect(started.started).toBe(true);
+    expect(started.fromSha).toBe(oldSha);
+    expect(started.headSha).toBe(headSha);
+
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (!buf.includes('"session_completed"') && !buf.includes('"job_failed"')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+    }
+    sseController.abort();
+    expect(buf).toContain('"session_completed"');
+
+    // Ensure runTrackedJob finishes deleting the active job before afterEach cleans tmpRoot
+    for (let i = 0; i < 40; i++) {
+      const jobsRes = await fetch(`${baseUrl}/api/jobs`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const jobsBody = (await jobsRes.json()) as { jobs: unknown[] };
+      if (jobsBody.jobs.length === 0) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
   });
 });

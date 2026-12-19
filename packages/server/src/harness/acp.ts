@@ -20,6 +20,11 @@ import {
   HarnessStartSessionOptions,
   mergeModelOptions,
 } from './driver.js';
+import {
+  formatIdleTimeoutDuration,
+  HARNESS_KILL_GRACE_MS,
+  resolveIdleTimeoutMs,
+} from './errors.js';
 
 const execFileAsync = promisify(nodeExecFile);
 
@@ -40,6 +45,7 @@ export interface AcpHarnessDriverOptions {
   env?: NodeJS.ProcessEnv;
   spawnFn?: SpawnFn;
   execFileFn?: ExecFileFn;
+  idleTimeoutMs?: number;
 }
 
 const ANSI_ESCAPE_REGEX = /\x1b\[[0-9;]*[A-Za-z]/g;
@@ -394,6 +400,7 @@ export class AcpHarnessDriver implements HarnessDriver {
   private readonly env?: NodeJS.ProcessEnv;
   private readonly spawnFn: SpawnFn;
   private readonly execFileFn: ExecFileFn;
+  private readonly idleTimeoutMs?: number;
 
   constructor(opts: AcpHarnessDriverOptions) {
     this.id = opts.id;
@@ -405,6 +412,7 @@ export class AcpHarnessDriver implements HarnessDriver {
     this.detectArgs = opts.detectArgs ?? ['--version'];
     this.listModelsArgs = opts.listModelsArgs;
     this.env = opts.env;
+    this.idleTimeoutMs = opts.idleTimeoutMs;
     this.spawnFn =
       opts.spawnFn ??
       ((command, args, options) =>
@@ -552,6 +560,36 @@ export class AcpHarnessDriver implements HarnessDriver {
     const seenToolCalls = new Set<string>();
     let exited = false;
     let terminalEventEmitted = false;
+    let timedOut = false;
+    let aborted = false;
+    const effectiveIdleTimeoutMs = resolveIdleTimeoutMs(this.idleTimeoutMs);
+    let idleTimer: NodeJS.Timeout | null = null;
+    let killGraceTimer: NodeJS.Timeout | null = null;
+
+    const clearIdleTimer = (): void => {
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+    };
+
+    const clearTimers = (): void => {
+      clearIdleTimer();
+      if (killGraceTimer) {
+        clearTimeout(killGraceTimer);
+        killGraceTimer = null;
+      }
+    };
+
+    const scheduleKillGrace = (): void => {
+      if (killGraceTimer || exited) return;
+      killGraceTimer = setTimeout(() => {
+        if (!exited) {
+          proc.kill('SIGKILL');
+        }
+      }, HARNESS_KILL_GRACE_MS);
+      killGraceTimer.unref();
+    };
 
     const writeMessage = (msg: unknown): void => {
       if (!proc.stdin.destroyed && proc.stdin.writable) {
@@ -583,7 +621,29 @@ export class AcpHarnessDriver implements HarnessDriver {
       pending.clear();
     };
 
+    const resetIdleTimer = (): void => {
+      if (effectiveIdleTimeoutMs <= 0 || exited || terminalEventEmitted || timedOut || aborted) {
+        return;
+      }
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+      }
+      idleTimer = setTimeout(() => {
+        if (exited || terminalEventEmitted || aborted) return;
+        timedOut = true;
+        const msg = `ACP '${this.id}' idle timeout: no output for ${formatIdleTimeoutDuration(effectiveIdleTimeoutMs)}`;
+        terminalEventEmitted = true;
+        queue.push({ type: 'error', error: msg });
+        rejectAllPending(new Error(msg));
+        proc.kill('SIGTERM');
+        scheduleKillGrace();
+      }, effectiveIdleTimeoutMs);
+      idleTimer.unref();
+    };
+
     const onAbort = (): void => {
+      aborted = true;
+      clearTimers();
       if (activeSessionId) {
         writeMessage({
           jsonrpc: '2.0',
@@ -594,14 +654,17 @@ export class AcpHarnessDriver implements HarnessDriver {
       rejectAllPending(new Error('Review session aborted by caller'));
       if (!exited) {
         proc.kill('SIGTERM');
+        scheduleKillGrace();
       }
     };
 
     if (params.signal) {
       params.signal.addEventListener('abort', onAbort, { once: true });
     }
+    resetIdleTimer();
 
     proc.stderr.on('data', (chunk: Buffer) => {
+      resetIdleTimer();
       const text = chunk.toString('utf8');
       stderrChunks.push(text);
       if (stderrChunks.length > 40) {
@@ -615,6 +678,7 @@ export class AcpHarnessDriver implements HarnessDriver {
 
     proc.on('close', (code, signal) => {
       exited = true;
+      clearTimers();
       if (pending.size > 0) {
         const stderrTail = stderrChunks.join('').trim().slice(-400);
         rejectAllPending(
@@ -626,6 +690,7 @@ export class AcpHarnessDriver implements HarnessDriver {
     });
 
     rl.on('line', (line) => {
+      resetIdleTimer();
       const trimmed = line.trim();
       if (!trimmed) {
         return;
@@ -813,6 +878,7 @@ export class AcpHarnessDriver implements HarnessDriver {
         });
       }
     } finally {
+      clearIdleTimer();
       params.signal?.removeEventListener('abort', onAbort);
       rl.close();
       if (!proc.stdin.destroyed) {
@@ -820,6 +886,7 @@ export class AcpHarnessDriver implements HarnessDriver {
       }
       if (!exited) {
         proc.kill('SIGTERM');
+        scheduleKillGrace();
       }
       queue.close();
     }

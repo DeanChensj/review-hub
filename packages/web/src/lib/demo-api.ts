@@ -1,4 +1,5 @@
 import {
+  ActiveJobInfo,
   appendFollowUpToWalkthrough,
   createDemoDataset,
   DEMO_MODELS_BY_HARNESS,
@@ -135,7 +136,12 @@ export async function demoFetchHealth(): Promise<HealthResponse> {
       ...state.dataset.config,
       watchedRepos: [...state.watchedRepos],
     },
+    activeJobs: [],
   };
+}
+
+export async function demoFetchActiveJobs(): Promise<{ jobs: ActiveJobInfo[] }> {
+  return { jobs: [] };
 }
 
 export async function demoFetchInbox(
@@ -225,9 +231,18 @@ export async function demoResolvePrRef(_ref: string): Promise<{
 export async function demoTriggerBatchReview(input: {
   prs: Array<{ owner: string; repo: string; number: number }>;
 }): Promise<{ started: boolean; batchId: string; count: number }> {
+  const batchId = `demo-batch-${Date.now()}`;
+  const prIds = input.prs.map((p) => makePrId(p.owner, p.repo, p.number));
+  void (async () => {
+    for (const prId of prIds) {
+      emit({ type: 'batch_progress', batchId, prId, status: 'started' });
+      await delay(120);
+      emit({ type: 'batch_progress', batchId, prId, status: 'completed' });
+    }
+  })();
   return {
     started: true,
-    batchId: `demo-batch-${Date.now()}`,
+    batchId,
     count: input.prs.length,
   };
 }
