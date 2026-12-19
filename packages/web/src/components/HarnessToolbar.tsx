@@ -11,6 +11,7 @@ import {
   FileText,
   GitCompareArrows,
   Loader2,
+  MessageSquare,
   Play,
   Square,
   XCircle,
@@ -18,13 +19,15 @@ import {
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ModelSelector } from './ModelSelector.js';
 
-export type StageTab = 'report' | 'files';
+export type StageTab = 'report' | 'files' | 'conversation';
 
 interface HarnessToolbarProps {
   activeTab: StageTab;
   onSelectTab: (tab: StageTab) => void;
   changedFilesCount: number;
   draftCount: number;
+  showConversationTab: boolean;
+  conversationCount: number;
   verdict: ReviewVerdict | null;
   harnesses: HarnessInfo[];
   selectedHarnessId: string;
@@ -66,6 +69,8 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   onSelectTab,
   changedFilesCount,
   draftCount,
+  showConversationTab,
+  conversationCount,
   verdict,
   harnesses,
   selectedHarnessId,
@@ -160,27 +165,30 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
     : `Run review with ${selectedHarnessId}`;
 
   return (
-    <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3">
-      {/* 2 Clean Main Stage Tabs: Report / Files (N) */}
-      <nav className="flex h-full items-center gap-1" aria-label="Review stage tabs">
+    <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-2.5 sm:px-3">
+      {/* 3 Clean Main Stage Tabs: Report / Files (N) / Conversation */}
+      <nav
+        className="flex h-full min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        aria-label="Review stage tabs"
+      >
         <button
           type="button"
           onClick={() => onSelectTab('report')}
-          className={`relative inline-flex h-full items-center gap-1.5 px-2.5 text-xs font-medium transition ${
+          className={`relative inline-flex h-full shrink-0 items-center gap-1 whitespace-nowrap px-2 text-xs font-medium transition sm:gap-1.5 lg:px-2.5 ${
             activeTab === 'report'
               ? 'text-[var(--rh-text)] after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-t after:bg-[var(--rh-accent)]'
               : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
           }`}
         >
           <FileText
-            className={`h-3.5 w-3.5 ${
+            className={`h-3.5 w-3.5 shrink-0 ${
               activeTab === 'report' ? 'text-[var(--rh-accent)]' : ''
             }`}
           />
           <span>Report</span>
           {verdict && (
             <span
-              className={`h-1.5 w-1.5 rounded-full ${verdictDotClass(verdict)}`}
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${verdictDotClass(verdict)}`}
               title={verdict}
             />
           )}
@@ -189,28 +197,62 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
         <button
           type="button"
           onClick={() => onSelectTab('files')}
-          className={`relative inline-flex h-full items-center gap-1.5 px-2.5 text-xs font-medium transition ${
+          className={`relative inline-flex h-full shrink-0 items-center gap-1 whitespace-nowrap px-2 text-xs font-medium transition sm:gap-1.5 lg:px-2.5 ${
             activeTab === 'files'
               ? 'text-[var(--rh-text)] after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-t after:bg-[var(--rh-accent)]'
               : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
           }`}
         >
           <FileCode2
-            className={`h-3.5 w-3.5 ${
+            className={`h-3.5 w-3.5 shrink-0 ${
               activeTab === 'files' ? 'text-[var(--rh-accent)]' : ''
             }`}
           />
           <span className="tabular-nums">Files ({changedFilesCount})</span>
           {draftCount > 0 && (
-            <span className="rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--rh-accent)]">
+            <span className="shrink-0 rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--rh-accent)]">
               {draftCount}
             </span>
           )}
         </button>
+
+        {showConversationTab && (
+          <button
+            type="button"
+            onClick={() => onSelectTab('conversation')}
+            className={`relative inline-flex h-full shrink-0 items-center gap-1 whitespace-nowrap px-2 text-xs font-medium transition sm:gap-1.5 lg:px-2.5 ${
+              activeTab === 'conversation'
+                ? 'text-[var(--rh-text)] after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-t after:bg-[var(--rh-accent)]'
+                : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
+            }`}
+          >
+            {isChatRunning ? (
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--rh-accent)]" />
+            ) : (
+              <MessageSquare
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  activeTab === 'conversation' ? 'text-[var(--rh-accent)]' : ''
+                }`}
+              />
+            )}
+            <span>Conversation</span>
+            {conversationCount > 0 && (
+              <span
+                className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                  activeTab === 'conversation' || isChatRunning
+                    ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
+                    : 'bg-[var(--rh-surface-2)] text-[var(--rh-muted)]'
+                }`}
+              >
+                {conversationCount}
+              </span>
+            )}
+          </button>
+        )}
       </nav>
 
       {/* Split Button [▷ Run Review ▾] */}
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
         {progressEntries.length > 0 && (
           <div className="hidden items-center gap-1.5 rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-0.5 text-[10px] font-mono sm:inline-flex">
             {progressEntries.map(([hid, st]) => (
@@ -238,7 +280,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
             type="button"
             onClick={() => void onVerifyFixes()}
             title={`Incrementally verify commits since ${lastReviewedSha ? lastReviewedSha.slice(0, 7) : 'last review'}`}
-            className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/12 px-2.5 py-1 text-xs font-medium text-sky-700 transition hover:bg-sky-500/20 active:translate-y-[0.5px] dark:text-sky-300"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-sky-500/35 bg-sky-500/12 px-2 py-1 text-xs font-medium text-sky-700 transition hover:bg-sky-500/20 active:translate-y-[0.5px] sm:px-2.5 dark:text-sky-300"
           >
             Verify Fixes
           </button>
@@ -248,20 +290,20 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
           <button
             type="button"
             onClick={() => void onCancelReview()}
-            className="inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition hover:bg-rose-700 active:translate-y-[0.5px]"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-rose-600 px-2 py-1 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition hover:bg-rose-700 active:translate-y-[0.5px] sm:px-2.5"
           >
-            <Square className="h-3 w-3" />
+            <Square className="h-3 w-3 shrink-0" />
             {isChatRunning ? 'Stop' : 'Stop Review'}
           </button>
         ) : (
-          <div className="relative inline-flex" ref={popoverRef}>
+          <div className="relative inline-flex shrink-0" ref={popoverRef}>
             <button
               type="button"
               title={runReviewTitle}
               onClick={() => void onRunReview()}
-              className="inline-flex items-center gap-1.5 rounded-l-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-l-md bg-[var(--rh-btn-primary-bg)] px-2 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px] sm:px-2.5"
             >
-              <Play className="h-3 w-3" />
+              <Play className="h-3 w-3 shrink-0" />
               <span>Run Review</span>
             </button>
             <button
