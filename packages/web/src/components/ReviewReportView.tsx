@@ -5,6 +5,7 @@ import type {
   DiffFile,
   DraftComment,
   LinkedIssue,
+  LocalWorkspaceTarget,
   PrLocalState,
   PullRequestDetail,
   ReviewContextSource,
@@ -39,6 +40,7 @@ import { RichMarkdown } from './RichMarkdown.js';
 interface ReviewReportViewProps {
   theme: 'light' | 'dark';
   pr?: PullRequestDetail | null;
+  localTarget?: LocalWorkspaceTarget | null;
   files?: DiffFile[];
   session: ReviewSession | null;
   localState: PrLocalState | null;
@@ -156,6 +158,7 @@ function formatIssueRef(issue: LinkedIssue, pr?: PullRequestDetail | null): stri
 export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   theme,
   pr = null,
+  localTarget = null,
   files = [],
   session,
   localState,
@@ -200,7 +203,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     setNewDraftSeverity('nit');
     setNewDraftBody('');
     setNewDraftError(null);
-  }, [pr?.id]);
+  }, [pr?.id, localTarget?.id]);
 
   const effectiveDraftFile = newDraftFile || files[0]?.path || '';
 
@@ -689,12 +692,20 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                 <Sparkles className="h-4 w-4" />
               </div>
               <h3 className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
-                Ready for local AI review
+                {localTarget && localTarget.changedFiles === 0
+                  ? 'Working tree is clean'
+                  : localTarget
+                    ? 'Ready for local self-review'
+                    : 'Ready for local AI review'}
               </h3>
               <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-[var(--rh-muted)]">
-                Runs your selected agent in an isolated read-only git worktree. Findings stay private in local SQLite until you publish.
+                {localTarget && localTarget.changedFiles === 0
+                  ? 'Make local edits or switch to a branch with commits, then click Refresh.'
+                  : localTarget
+                    ? 'Runs your selected agent read-only on this local workspace to catch bugs, regressions, missing tests, and debug leftovers.'
+                    : 'Runs your selected agent in an isolated read-only git worktree. Findings stay private in local SQLite until you publish.'}
               </p>
-              {onRunReview && (
+              {onRunReview && !(localTarget && localTarget.changedFiles === 0) && (
                 <button
                   type="button"
                   onClick={() => void onRunReview()}

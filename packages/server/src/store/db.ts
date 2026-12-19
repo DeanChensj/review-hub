@@ -36,6 +36,7 @@ export interface CreateSessionInput {
   externalSessionId?: string | null;
   mode: ReviewSessionMode;
   status?: ReviewSessionStatus;
+  workspacePath?: string | null;
 }
 
 export interface UpdateSessionPatch {
@@ -119,6 +120,7 @@ interface ReviewSessionRow {
   action_plan_json: string | null;
   tool_trace_json?: string | null;
   context_sources_json?: string | null;
+  workspace_path?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -319,6 +321,7 @@ export class ReviewHubStore {
         action_plan_json TEXT,
         tool_trace_json TEXT NOT NULL DEFAULT '[]',
         context_sources_json TEXT NOT NULL DEFAULT '[]',
+        workspace_path TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -387,6 +390,11 @@ export class ReviewHubStore {
     if (!sessionCols.some((c) => c.name === 'context_sources_json')) {
       this.db.exec(
         "ALTER TABLE review_sessions ADD COLUMN context_sources_json TEXT NOT NULL DEFAULT '[]';",
+      );
+    }
+    if (!sessionCols.some((c) => c.name === 'workspace_path')) {
+      this.db.exec(
+        'ALTER TABLE review_sessions ADD COLUMN workspace_path TEXT;',
       );
     }
   }
@@ -486,8 +494,8 @@ export class ReviewHubStore {
       INSERT INTO review_sessions (
         id, pr_id, head_sha, harness_id, external_session_id,
         mode, status, verdict, risk, summary,
-        walkthrough_markdown, action_plan_json, tool_trace_json, context_sources_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', NULL, '[]', '[]', ?, ?)
+        walkthrough_markdown, action_plan_json, tool_trace_json, context_sources_json, workspace_path, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', NULL, '[]', '[]', ?, ?, ?)
     `);
     stmt.run(
       id,
@@ -497,6 +505,7 @@ export class ReviewHubStore {
       externalSessionId,
       input.mode,
       status,
+      input.workspacePath ?? null,
       now,
       now,
     );
@@ -512,6 +521,14 @@ export class ReviewHubStore {
     const stmt = this.db.prepare('SELECT * FROM review_sessions WHERE id = ?');
     const row = stmt.get(id) as ReviewSessionRow | undefined;
     return row ? mapSessionRow(row) : null;
+  }
+
+  getSessionWorkspacePath(sessionId: string): string | null {
+    const stmt = this.db.prepare(
+      'SELECT workspace_path FROM review_sessions WHERE id = ?',
+    );
+    const row = stmt.get(sessionId) as { workspace_path: string | null } | undefined;
+    return row?.workspace_path ?? null;
   }
 
   updateSession(id: string, patch: UpdateSessionPatch): ReviewSession | null {

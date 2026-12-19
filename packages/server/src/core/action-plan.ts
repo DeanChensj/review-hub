@@ -2,16 +2,85 @@ import {
   ActionPlanDraftCommentSchema,
   DraftComment,
   LinkedIssue,
+  LocalDiffMode,
+  LocalWorkspaceTarget,
   PullRequestDetail,
   PullRequestDiff,
   ReviewActionPlan,
   ReviewActionPlanSchema,
+  ReviewPerspective,
   ReviewThread,
 } from '@review-hub/shared';
 import { DiscoverRepoRulesResult } from './rules.js';
 
+export interface ReviewPromptTarget {
+  kind: 'pr' | 'local';
+  id: string;
+  title: string;
+  headSha: string;
+  baseRef: string;
+  headRef: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  owner?: string;
+  repo?: string;
+  number?: number;
+  authorLogin?: string;
+  body?: string;
+  linkedIssues?: LinkedIssue[];
+  repoName?: string;
+  diffMode?: LocalDiffMode;
+  aheadCount?: number;
+  dirtyFileCount?: number;
+  untrackedFileCount?: number;
+}
+
+export function prToPromptTarget(pr: PullRequestDetail): ReviewPromptTarget {
+  return {
+    kind: 'pr',
+    id: pr.id,
+    title: pr.title,
+    headSha: pr.headSha,
+    baseRef: pr.baseRef,
+    headRef: pr.headRef,
+    additions: pr.additions,
+    deletions: pr.deletions,
+    changedFiles: pr.changedFiles,
+    owner: pr.owner,
+    repo: pr.repo,
+    number: pr.number,
+    authorLogin: pr.author.login,
+    body: pr.body,
+    linkedIssues: pr.linkedIssues,
+  };
+}
+
+export function localToPromptTarget(
+  target: LocalWorkspaceTarget,
+): ReviewPromptTarget {
+  return {
+    kind: 'local',
+    id: target.id,
+    title: `${target.repoName} (${target.branch})`,
+    headSha: target.snapshotId,
+    baseRef: target.baseRef,
+    headRef: target.branch,
+    additions: target.additions,
+    deletions: target.deletions,
+    changedFiles: target.changedFiles,
+    repoName: target.repoName,
+    diffMode: target.diffMode,
+    aheadCount: target.aheadCount,
+    dirtyFileCount: target.dirtyFileCount,
+    untrackedFileCount: target.untrackedFileCount,
+  };
+}
+
 export interface BuildInitialReviewPromptInput {
-  pr: PullRequestDetail;
+  pr?: PullRequestDetail;
+  target?: ReviewPromptTarget;
+  perspective?: ReviewPerspective;
   diff: PullRequestDiff;
   threads: ReviewThread[];
   rules: DiscoverRepoRulesResult;
@@ -24,7 +93,9 @@ export interface BuildFollowUpPromptInput {
 }
 
 export interface BuildAdHocChatPromptInput {
-  pr: PullRequestDetail;
+  pr?: PullRequestDetail;
+  target?: ReviewPromptTarget;
+  perspective?: ReviewPerspective;
   diff: PullRequestDiff;
   threads: ReviewThread[];
   rules: DiscoverRepoRulesResult;
@@ -153,9 +224,53 @@ Rules for \`draft_comments\`:
 - If the PR looks clean, return \`"draft_comments": []\` and \`"verdict": "LGTM"\`.
 `.trim();
 
+function resolvePromptTarget(input: {
+  pr?: PullRequestDetail;
+  target?: ReviewPromptTarget;
+}): ReviewPromptTarget {
+  if (input.target) return input.target;
+  if (input.pr) return prToPromptTarget(input.pr);
+  throw new Error('Either target or pr must be provided to build review prompt');
+}
+
+function formatTargetMetadataSection(target: ReviewPromptTarget): string {
+  if (target.kind === 'local') {
+    const scopeLabel =
+      target.diffMode === 'branch'
+        ? `Branch + uncommitted (${target.baseRef}...WORKTREE)`
+        : target.diffMode === 'staged'
+          ? 'Staged changes (--cached)'
+          : 'Uncommitted working tree changes (HEAD -> WORKTREE)';
+    const lines = [
+      '## Local Workspace Metadata',
+      `- Repository: \`${target.repoName ?? target.title}\``,
+      `- Branch: \`${target.headRef}\` (base: \`${target.baseRef}\`)`,
+      `- Diff Scope: ${scopeLabel}`,
+      `- Diff Stats: +${target.additions} -${target.deletions} across ${target.changedFiles} files`,
+    ];
+    if (typeof target.aheadCount === 'number' && target.aheadCount > 0) {
+      lines.push(`- Commits Ahead: ${target.aheadCount}`);
+    }
+    if (
+      typeof target.dirtyFileCount === 'number' ||
+      typeof target.untrackedFileCount === 'number'
+    ) {
+      lines.push(
+        `- Uncommitted Files: ${target.dirtyFileCount ?? 0} tracked, ${target.untrackedFileCount ?? 0} untracked`,
+      );
+    }
+    return lines.join('\n');
+  }
+
+  return `## Pull Request Metadata\n- Repository: \`${target.owner}/${target.repo}#${target.number}\`\n- Title: ${target.title}\n- Author: @${target.authorLogin ?? 'unknown'}\n- Branch: \`${target.headRef}\` -> \`${target.baseRef}\`\n- Diff Stats: +${target.additions} -${target.deletions} across ${target.changedFiles} files`;
+}
+
 export function buildInitialReviewPrompt(
   input: BuildInitialReviewPromptInput,
 ): string {
+  const target = resolvePromptTarget(input);
+  const perspective: ReviewPerspective =
+    input.perspective ?? (target.kind === 'local' ? 'self' : 'peer');
   const maxDiffChars = input.maxDiffChars ?? DEFAULT_MAX_DIFF_CHARS;
   const unresolvedThreads = input.threads.filter((t) => !t.isResolved);
 
@@ -176,17 +291,28 @@ export function buildInitialReviewPrompt(
   let diffNotice = '';
   if (diffText.length > maxDiffChars) {
     diffText = diffText.slice(0, maxDiffChars);
-    diffNotice = `\n\n[Diff truncated at ${maxDiffChars} characters. You are in the full checked-out PR worktree — use your read-only file/search tools to inspect remaining changed files: ${input.diff.files.map((f) => f.path).join(', ')}]`;
+    diffNotice = `\n\n[Diff truncated at ${maxDiffChars} characters. You are in the full checked-out workspace — use your read-only file/search tools to inspect remaining changed files: ${input.diff.files.map((f) => f.path).join(', ')}]`;
   }
 
+  const openingLine =
+    perspective === 'self'
+      ? target.kind === 'local'
+        ? `You are performing a strict, read-only **self-review** of the author's local changes (snapshot \`${target.headSha}\`) before sharing/merging.`
+        : `You are performing a strict, read-only **self-review** of the author's pull request checked out at HEAD \`${target.headSha}\` before requesting peer review.`
+      : `You are performing a strict, read-only pull request code review in an isolated worktree checked out at HEAD \`${target.headSha}\`.`;
+
+  const selfReviewFocus =
+    perspective === 'self'
+      ? '## Self-Review Focus\nPrioritize real bugs, edge cases, regressions, missing tests, accidental debug leftovers (e.g., stray `console.log`, temporary TODOs, unintended edits), and anything a senior reviewer would request changes on. Write each comment so the author or a coding agent can act on it directly.'
+      : '';
+
   const parts = [
-    `You are performing a strict, read-only pull request code review in an isolated worktree checked out at HEAD \`${input.pr.headSha}\`.`,
+    openingLine,
     'Do NOT modify any files and do NOT run shell/terminal commands or tests (execution permissions are disabled; only read-only file/search tools are allowed, even if repo docs mention test commands). Use read-only tools to verify callers, types, and edge cases.',
-    `## Pull Request Metadata\n- Repository: \`${input.pr.owner}/${input.pr.repo}#${input.pr.number}\`\n- Title: ${input.pr.title}\n- Author: @${input.pr.author.login}\n- Branch: \`${input.pr.headRef}\` -> \`${input.pr.baseRef}\`\n- Diff Stats: +${input.pr.additions} -${input.pr.deletions} across ${input.pr.changedFiles} files`,
-    input.pr.body.trim()
-      ? `## PR Description\n${input.pr.body.trim()}`
-      : '',
-    formatLinkedIssuesSection(input.pr.linkedIssues),
+    formatTargetMetadataSection(target),
+    selfReviewFocus,
+    target.body?.trim() ? `## PR Description\n${target.body.trim()}` : '',
+    formatLinkedIssuesSection(target.linkedIssues),
     input.rules.combinedPromptSection,
     threadsSection,
     `## Unified Diff\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``,
@@ -225,6 +351,9 @@ export function buildFollowUpPrompt(input: BuildFollowUpPromptInput): string {
 export function buildAdHocChatPrompt(
   input: BuildAdHocChatPromptInput,
 ): string {
+  const target = resolvePromptTarget(input);
+  const perspective: ReviewPerspective =
+    input.perspective ?? (target.kind === 'local' ? 'self' : 'peer');
   const maxDiffChars = input.maxDiffChars ?? DEFAULT_MAX_DIFF_CHARS;
   const unresolvedThreads = input.threads.filter((t) => !t.isResolved);
 
@@ -256,24 +385,27 @@ export function buildAdHocChatPrompt(
   let diffNotice = '';
   if (diffText.length > maxDiffChars) {
     diffText = diffText.slice(0, maxDiffChars);
-    diffNotice = `\n\n[Diff truncated at ${maxDiffChars} characters. You are in the full checked-out PR worktree — use your read-only file/search tools to inspect remaining changed files: ${input.diff.files.map((f) => f.path).join(', ')}]`;
+    diffNotice = `\n\n[Diff truncated at ${maxDiffChars} characters. You are in the full checked-out workspace — use your read-only file/search tools to inspect remaining changed files: ${input.diff.files.map((f) => f.path).join(', ')}]`;
   }
 
+  const openingLine =
+    perspective === 'self'
+      ? `You are assisting the author performing a read-only **self-review** of ${target.kind === 'local' ? `local workspace changes (snapshot \`${target.headSha}\`)` : `pull request \`${target.owner}/${target.repo}#${target.number}\` at HEAD \`${target.headSha}\``}.`
+      : `You are assisting a reviewer inspecting a pull request in an isolated read-only worktree checked out at HEAD \`${target.headSha}\`.`;
+
   const parts = [
-    `You are assisting a reviewer inspecting a pull request in an isolated read-only worktree checked out at HEAD \`${input.pr.headSha}\`.`,
+    openingLine,
     'Do NOT modify any files and do NOT run shell/terminal commands or tests (execution permissions are disabled; only read-only file/search tools are allowed, even if repo docs mention test commands). Use read-only tools to verify callers, types, and edge cases.',
-    `## Pull Request Metadata\n- Repository: \`${input.pr.owner}/${input.pr.repo}#${input.pr.number}\`\n- Title: ${input.pr.title}\n- Author: @${input.pr.author.login}\n- Branch: \`${input.pr.headRef}\` -> \`${input.pr.baseRef}\`\n- Diff Stats: +${input.pr.additions} -${input.pr.deletions} across ${input.pr.changedFiles} files`,
-    input.pr.body.trim()
-      ? `## PR Description\n${input.pr.body.trim()}`
-      : '',
-    formatLinkedIssuesSection(input.pr.linkedIssues),
+    formatTargetMetadataSection(target),
+    target.body?.trim() ? `## PR Description\n${target.body.trim()}` : '',
+    formatLinkedIssuesSection(target.linkedIssues),
     input.rules.combinedPromptSection,
     threadsSection,
     `## Current Active Draft Comments\n${draftsList}`,
     `## Unified Diff\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``,
     `## Reviewer Question\n${input.question.trim()}`,
     [
-      'Answer clearly and concisely in plain prose after inspecting the relevant code in this read-only worktree.',
+      'Answer clearly and concisely in plain prose after inspecting the relevant code in this read-only workspace.',
       'ONLY if the reviewer asked for a review/verdict or asked to add, update, or remove draft comments, append a trailing fenced block reflecting the complete updated review state (keeping valid prior comments):',
       '```json:review_action_plan',
       '{ "verdict": "LGTM | LGTM with Nits | Needs Work", "risk": "Low | Medium | High", "summary": "...", "draft_comments": [...], "resolve_thread_ids": [...] }',

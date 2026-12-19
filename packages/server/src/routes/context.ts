@@ -5,6 +5,7 @@ import type { ReviewRunner } from '../core/review-runner.js';
 import { assertValidPrNumber, assertValidSlug } from '../forge/github.js';
 import type { ForgeProvider } from '../forge/provider.js';
 import type { HarnessRegistry } from '../harness/driver.js';
+import type { LocalGitSource } from '../local/git.js';
 import type { ReviewHubStore } from '../store/db.js';
 
 export interface ActiveJob {
@@ -24,6 +25,9 @@ export interface RouteContext {
   runner: ReviewRunner;
   deltaVerifier: DeltaVerifier;
   activeJobs: Map<string, ActiveJob>;
+  localGit: LocalGitSource;
+  initialLocalPaths: string[];
+  localWorkspacePaths: Map<string, string>;
   broadcast: (event: StreamEvent | Record<string, unknown>) => void;
 }
 

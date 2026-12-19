@@ -7,6 +7,7 @@ import {
 } from '../lib/diff-quotes.js';
 
 interface ChatPaneProps {
+  targetKind?: 'pr' | 'local';
   isChatRunning: boolean;
   disabled?: boolean;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
@@ -28,6 +29,7 @@ function formatCompactQuoteLocation(q: DiffQuote): string {
 }
 
 export const ChatPane: React.FC<ChatPaneProps> = ({
+  targetKind = 'pr',
   isChatRunning,
   disabled = false,
   inputRef,
@@ -239,7 +241,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             onChange={(e) => setQuestion(e.target.value)}
             rows={1}
             disabled={inputDisabled}
-            placeholder="Ask AI about this PR… (Enter to send)"
+            placeholder={
+              targetKind === 'local'
+                ? 'Ask AI about these local changes… (Enter to send)'
+                : 'Ask AI about this PR… (Enter to send)'
+            }
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.currentTarget.blur();

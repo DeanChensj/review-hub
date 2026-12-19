@@ -28,7 +28,7 @@ packages/
 │   ├── types.ts                # Zod schemas & TS types (PRs, Diffs, Drafts, ActionPlan, StreamEvent, CrossCheck, PrecisionStats)
 │   └── demo-fixtures.ts        # Shared multi-repo demo dataset & `#1/#2` quote-aware reply generator
 ├── server/src/
-│   ├── cli.ts                  # CLI entrypoint (`serve [--demo]`, `doctor`, `inbox`, `pr`, `verify`, `stats`, `--version`)
+│   ├── cli.ts                  # CLI entrypoint (`serve [--demo]`, `local`, `doctor`, `inbox`, `pr`, `verify`, `stats`, `--version`)
 │   ├── cli-utils.ts            # Cross-platform browser launcher (`open` on macOS, `xdg-open` on Linux)
 │   ├── version.ts              # Package version reader
 │   ├── config.ts               # `~/.review-hub/config.json` loader & defaults
@@ -37,9 +37,12 @@ packages/
 │   │   ├── context.ts          # Shared RouteContext, HttpError, JSON helpers, tracked job runner
 │   │   ├── health.ts           # `/api/health`, `/api/stats/precision`
 │   │   ├── inbox.ts            # `/api/inbox`, watched-repos, resolve-pr, batch-review
-│   │   ├── prs.ts              # `/api/prs/:owner/:repo/:number` + star/review/chat/crosscheck/verify-fixes/publish
+│   │   ├── local.ts            # `/api/local/targets`, `/api/local/repos`, local review/chat/crosscheck/verify-fixes
+│   │   ├── prs.ts              # `/api/prs/:owner/:repo/:number` + capabilities/star/review/chat/crosscheck/verify-fixes/publish
 │   │   ├── sessions.ts         # `/api/sessions/:id/followup`, `/cancel`, `/api/jobs/:id/cancel`
 │   │   └── drafts.ts           # Draft comment CRUD (`/api/prs/.../drafts`, `/api/drafts/:id`)
+│   ├── local/
+│   │   └── git.ts              # LocalGitSource (`git worktree list`, `branch`/`uncommitted`/`staged` diff + untracked patches)
 │   ├── demo/
 │   │   └── demo-runtime.ts     # Offline DemoForgeProvider, DemoWorktreeManager, simulated HarnessRegistry, seeded temp SQLite
 │   ├── forge/
@@ -71,13 +74,14 @@ packages/
     │   ├── conversation.ts     # Conversation turn grouping, numbering, & pending deduplication helper
     │   ├── diff.ts             # Intraline diff helpers & file tree builder
     │   ├── diff-quotes.ts      # `#1/#2` numbered diff quote helpers & prompt composer
+    │   ├── fix-prompt.ts       # High-signal Markdown Fix Prompt generator for self-review handoff
     │   ├── markdown.ts         # Safe Markdown renderer helpers (XSS-guarded URLs)
     │   ├── report.ts           # Walkthrough header normalization
     │   └── tool-trace.ts       # Collapsible 1-line tool/permission trace formatter
     └── components/
-        ├── ReviewInbox.tsx     # Triaged PR queue shell
-        ├── inbox/              # `InboxControls`, `InboxPrCard`, `WatchedReposPanel`
-        ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, Run Review / Verify Fixes / Compare popover
+        ├── ReviewInbox.tsx     # Unified PR & pinned Local workspace queue shell
+        ├── inbox/              # `InboxControls`, `InboxLocalCard`, `InboxPrCard`, `WatchedReposPanel`
+        ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, Local context pill, Run Review / Verify Fixes / Compare popover
         ├── ModelSelector.tsx   # Lazy-loaded native model select with L2 Custom model fallback
         ├── ReviewReportView.tsx# Verdict/risk/Delta cards, Cross-Check consensus, single tool trace, Action Plan
         ├── SplitView.tsx       # Diff viewport container
@@ -86,7 +90,7 @@ packages/
         ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, `Quote`, `nit:` toggle, delete
         ├── ConversationView.tsx# Full-height contextual PR conversation tab grouped by Turn with streaming output
         ├── ChatPane.tsx        # Single persistent bottom AI composer bar + `#1/#2` Quote Tray
-        ├── PrivateStickyBar.tsx# Explicit local-to-GitHub action bar
+        ├── PrivateStickyBar.tsx# Capability-driven bar (`Copy Fix Prompt` for local/self, Pending/Publish for PRs)
         ├── PublishModal.tsx    # Confirm Pending or Publish/Approve + AI-suggested thread resolution
         ├── PrecisionStatsPanel.tsx # 100% local per-harness acceptance telemetry modal
         ├── ShortcutsModal.tsx  # Keyboard shortcuts overlay
@@ -178,12 +182,20 @@ All agent integrations implement `HarnessDriver` (`startSession` + optional `sen
 - **Zero External Telemetry**: All draft outcomes are stored exclusively in local SQLite (`precision_events`).
 - Tracks `kept_verbatim`, `edited`, and `dropped` counts per `harnessId` when drafts are modified, disabled, deleted, or published, loaded on demand via `GET /api/stats/precision`, `review-hub stats`, and the in-app **Precision Stats** modal in `SettingsMenu`.
 
+### Local Self-Review (`local/git.ts`, `routes/local.ts`)
+- Treats local git repos and linked worktrees (`git worktree list --porcelain`) as peer review targets driven by `ReviewCapabilities` (`canPublishToForge`, `canResolveThreads`, `canRefreshDiff`, `canApprove`, `defaultPerspective`).
+- Uses 3-tier progressive loading: **L1** (`GET /api/local/targets` runs concurrent lightweight `git status -z` + `git diff --numstat` without reading untracked file bodies or generating full patches), **L2** (`GET /api/local/targets/:workspaceId` computes the full unified diff, synthetic untracked patches, and deterministic `snapshotId`), and **L3** (`GET /api/local/targets/:workspaceId/refs` lazily lists base ref candidates when the Toolbar context popover opens).
+- Defaults to `Branch` (`mergeBase...WORKTREE` combining commits + staged + unstaged + untracked files) on feature branches with commits ahead, or `Uncommitted` (`HEAD -> WORKTREE`) on the default branch (`staged` available via CLI `--staged`).
+- Computes deterministic `snapshotId = sha256(mode + baseSha + headSha + rawDiff)` so existing SQLite `pr_state`, Cross-Check, `#1/#2` diff quotes, follow-up Q&A (`review_sessions.workspace_path`), Delta `Verify Fixes`, and precision stats all work identically without GitHub auth.
+- Runs agents strictly read-only on the local workspace directory and replaces publish actions with **`Copy Fix Prompt`** (also shown on your own GitHub PRs, where self-`APPROVE` is disabled).
+
 ---
 
 ## 5. CLI Reference
 
 ```bash
-review-hub serve [--port 4317] [--no-open]   # Start localhost daemon + cockpit UI (auto-opens browser on macOS & Linux)
+review-hub serve [--port 4317] [--no-open]   # Start localhost daemon + cockpit UI (auto-discovers git cwd)
+review-hub local [path] [--branch|--uncommitted|--staged] [--base <ref>] [--cli] [--harness <id>] [--model <id>]
 review-hub doctor                            # Verify gh auth, node:sqlite, harnesses, and local review skills/agent MDs
 review-hub inbox [--limit <n>]               # List open GitHub PR review requests in terminal
 review-hub pr <url|owner/repo#num> [opts]    # Run single-PR review (--harness, --model)

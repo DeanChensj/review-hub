@@ -9,7 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
-import type { InboxPullRequest } from '../lib/api.js';
+import type { InboxLocalTarget, InboxPullRequest } from '../lib/api.js';
 import {
   filterInboxPrs,
   groupInboxPrs,
@@ -20,12 +20,14 @@ import {
   sortInboxPrs,
 } from '../lib/inbox-view.js';
 import { InboxControls } from './inbox/InboxControls.js';
+import { InboxLocalCard } from './inbox/InboxLocalCard.js';
 import { InboxPrCard } from './inbox/InboxPrCard.js';
 
 export type InboxFilter = InboxStatusFilter;
 
 interface ReviewInboxProps {
   prs: InboxPullRequest[];
+  localTargets?: InboxLocalTarget[];
   selectedPrId: string | null;
   loading: boolean;
   batchRunning: boolean;
@@ -35,6 +37,10 @@ interface ReviewInboxProps {
   onAddWatchedRepo: (ref: string) => Promise<void>;
   onRemoveWatchedRepo: (slug: string) => Promise<void>;
   onSelectPr: (pr: InboxPullRequest) => void;
+  onSelectLocalTarget?: (target: InboxLocalTarget) => void;
+  onToggleLocalStar?: (target: InboxLocalTarget, starred: boolean) => void;
+  onAddLocalRepo?: (path: string) => Promise<void>;
+  onRemoveLocalRepo?: (target: InboxLocalTarget) => Promise<void>;
   onRefresh: () => void;
   onToggleStar: (pr: InboxPullRequest, starred: boolean) => void;
   onOpenPrRef: (ref: string) => Promise<void>;
@@ -57,9 +63,12 @@ const FILTERS: InboxFilter[] = [
   'Starred',
 ];
 
-function classifyRef(input: string): 'pr' | 'repo' | null {
+const LOCAL_PATH_PATTERN = /^(?:\/|~\/|\.\.?\/|[A-Za-z]:[\\/])/;
+
+function classifyRef(input: string): 'pr' | 'repo' | 'local' | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
+  if (LOCAL_PATH_PATTERN.test(trimmed)) return 'local';
   if (PR_REF_PATTERN.test(trimmed)) return 'pr';
   if (REPO_REF_PATTERN.test(trimmed)) return 'repo';
   return null;
@@ -116,6 +125,7 @@ function writeStored(key: string, value: string): void {
 
 export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   prs,
+  localTargets = [],
   selectedPrId,
   loading,
   batchRunning,
@@ -125,6 +135,10 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   onAddWatchedRepo,
   onRemoveWatchedRepo,
   onSelectPr,
+  onSelectLocalTarget,
+  onToggleLocalStar,
+  onAddLocalRepo,
+  onRemoveLocalRepo,
   onRefresh,
   onToggleStar,
   onOpenPrRef,
@@ -230,6 +244,27 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
     return sortInboxPrs(matched, sortBy);
   }, [prs, search, filter, effectiveRepoFilter, hideDrafts, sortBy]);
 
+  const filteredLocalTargets = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return localTargets.filter((target) => {
+      if (q) {
+        const hay =
+          `${target.repoName} ${target.branch} ${target.baseRef} ${target.repoPath}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (filter === 'Starred') {
+        return Boolean(target.localState?.starred);
+      }
+      if (filter === 'Unreviewed') {
+        return !target.localState?.latestVerdict;
+      }
+      if (filter !== 'All') {
+        return target.localState?.latestVerdict === filter;
+      }
+      return true;
+    });
+  }, [localTargets, search, filter]);
+
   const groups = useMemo(
     () => groupInboxPrs(filteredSorted, groupBy),
     [filteredSorted, groupBy],
@@ -307,7 +342,9 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
     setResolvingRef(true);
     setRefError(null);
     try {
-      if (kind === 'repo') {
+      if (kind === 'local' && onAddLocalRepo) {
+        await onAddLocalRepo(val);
+      } else if (kind === 'repo') {
         await onAddWatchedRepo(val);
       } else {
         await onOpenPrRef(val);
@@ -333,7 +370,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
             Review Inbox
           </span>
           <span className="rounded-md bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-[var(--rh-muted)]">
-            {prs.length}
+            {prs.length + localTargets.length}
           </span>
         </div>
         <div className="flex items-center gap-0.5">
@@ -398,7 +435,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                   setRefError(null);
                 }
               }}
-              placeholder="owner/repo#123, owner/repo, or URL..."
+              placeholder="PR URL, owner/repo, or local path..."
               className="min-w-0 flex-1 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-2 py-1 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)]"
             />
             <button
@@ -406,7 +443,11 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
               disabled={resolvingRef || !prRefInput.trim()}
               className="rounded-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] disabled:opacity-40"
             >
-              {inputRefKind === 'repo' ? 'Watch' : 'Open'}
+              {inputRefKind === 'repo'
+                ? 'Watch'
+                : inputRefKind === 'local'
+                  ? 'Add'
+                  : 'Open'}
             </button>
             <button
               type="button"
@@ -468,19 +509,74 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
       />
 
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--rh-border)]">
-        {filteredSorted.length === 0 ? (
-          <div className="space-y-2 p-5 text-center text-xs text-[var(--rh-muted)]">
-            <p>{loading ? 'Loading PR inbox...' : 'No matching pull requests.'}</p>
-            {!loading && hasAnyFilter && (
+        {filteredLocalTargets.length > 0 && onSelectLocalTarget && (
+          <div className="divide-y divide-[var(--rh-border)]">
+            <div className="sticky top-0 z-10 flex items-center justify-between gap-1 bg-[var(--rh-surface)]/92 px-2.5 py-1.5 backdrop-blur-md">
               <button
                 type="button"
-                onClick={resetAllFilters}
-                className="rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-hover)]"
+                onClick={() => toggleGroupCollapsed('__local__')}
+                className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
               >
-                Reset filters
+                {collapsedGroups.has('__local__') ? (
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--rh-muted)]" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--rh-muted)]" />
+                )}
+                <span className="truncate font-mono text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--rh-text)]">
+                  Local
+                </span>
+                <span className="shrink-0 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--rh-muted)]">
+                  {filteredLocalTargets.length}
+                </span>
               </button>
-            )}
+            </div>
+            {!collapsedGroups.has('__local__') &&
+              filteredLocalTargets.map((target) => (
+                <InboxLocalCard
+                  key={target.id}
+                  target={target}
+                  selected={target.id === selectedPrId}
+                  onSelect={onSelectLocalTarget}
+                  onToggleStar={
+                    onToggleLocalStar ?? (() => undefined)
+                  }
+                  onRemovePinned={
+                    target.pinned && onRemoveLocalRepo
+                      ? (t) => void onRemoveLocalRepo(t)
+                      : undefined
+                  }
+                />
+              ))}
           </div>
+        )}
+        {filteredSorted.length === 0 ? (
+          filteredLocalTargets.length === 0 ? (
+            <div className="space-y-2 p-5 text-center text-xs text-[var(--rh-muted)]">
+              <p>{loading ? 'Loading PR inbox...' : 'No matching pull requests.'}</p>
+              {!loading && hasAnyFilter && (
+                <button
+                  type="button"
+                  onClick={resetAllFilters}
+                  className="rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-hover)]"
+                >
+                  Reset filters
+                </button>
+              )}
+            </div>
+          ) : (
+            !loading &&
+            hasAnyFilter && (
+              <div className="p-3 text-center">
+                <button
+                  type="button"
+                  onClick={resetAllFilters}
+                  className="rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-hover)]"
+                >
+                  Reset PR filters
+                </button>
+              </div>
+            )
+          )
         ) : (
           groups.map((group) => {
             const isFlat = group.key === '__flat__';

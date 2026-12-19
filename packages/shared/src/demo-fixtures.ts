@@ -462,6 +462,7 @@ export function createDemoDataset(): DemoDataset {
       defaultHarness: 'codex',
       linkedRepos: {},
       watchedRepos: ['acme/payments-api', 'acme/web-checkout'],
+      localRepos: [],
       customAcpHarnesses: [],
       rubricGlobs: ['AGENTS.md', 'CLAUDE.md', '.github/review*.md'],
       discoverLocalContext: false,

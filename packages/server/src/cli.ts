@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
-import { InboxScopeSchema, type LinkedIssue, type PullRequestDetail } from '@review-hub/shared';
+import { InboxScopeSchema, type LinkedIssue, type LocalDiffMode, type PullRequestDetail } from '@review-hub/shared';
 import { loadConfig } from './config.js';
 import { DeltaVerifier } from './core/delta.js';
 import { ReviewRunner } from './core/review-runner.js';
@@ -8,6 +8,7 @@ import { discoverLocalReviewContext } from './core/rules.js';
 import { WorktreeManager } from './core/worktree.js';
 import { GitHubForgeProvider } from './forge/github.js';
 import { createDefaultHarnessRegistry } from './harness/registry.js';
+import { LocalGitSource } from './local/git.js';
 import { getBrowserOpenCommand } from './cli-utils.js';
 import { createDemoRuntime } from './demo/demo-runtime.js';
 import { ReviewHubServer } from './server.js';
@@ -21,6 +22,7 @@ function printUsage(): void {
       '',
       'Usage:',
       '  review-hub [serve] [--port <n>] [--no-open] [--demo]',
+      '  review-hub local [path] [--base <ref>] [--branch|--uncommitted|--staged] [--cli] [--harness <id>] [--model <id>] [--port <n>] [--no-open]',
       '  review-hub doctor',
       '  review-hub inbox [--limit <n>] [--scope <all|requested|my_repos|authored>]',
       '  review-hub pr <url|owner/repo#num> [--harness <id>] [--model <id>]',
@@ -395,7 +397,130 @@ async function runStats(): Promise<number> {
   }
 }
 
-async function runServe(args: string[]): Promise<number> {
+async function runLocal(args: string[]): Promise<number> {
+  const targetPathArg = extractPositionalArgs(
+    args,
+    new Set(['--base', '--harness', '--model', '--port']),
+  )[0];
+  const baseRef = getFlagValue(args, '--base');
+  const harnessId = getFlagValue(args, '--harness');
+  const model = getFlagValue(args, '--model');
+  const cliMode = args.includes('--cli');
+
+  let mode: LocalDiffMode | undefined;
+  if (args.includes('--staged')) mode = 'staged';
+  else if (args.includes('--uncommitted')) mode = 'uncommitted';
+  else if (args.includes('--branch')) mode = 'branch';
+
+  const localGit = new LocalGitSource();
+  let repoRoot: string;
+  try {
+    repoRoot = await localGit.resolveGitRepoRoot(targetPathArg ?? process.cwd());
+  } catch (err) {
+    console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
+
+  let inspected;
+  try {
+    inspected = await localGit.inspectWorktree(repoRoot, { mode, baseRef });
+  } catch (err) {
+    console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
+
+  if (!cliMode) {
+    return runServe(args, {
+      initialLocalPaths: [repoRoot],
+      openUrlSuffix: `/?local=${encodeURIComponent(inspected.target.workspaceId)}`,
+    });
+  }
+
+  if (inspected.diff.files.length === 0) {
+    console.log(
+      `No local changes detected in ${inspected.target.repoName} (${inspected.target.branch}, mode=${inspected.target.diffMode}).`,
+    );
+    return 0;
+  }
+
+  const config = await loadConfig();
+  const forge = new GitHubForgeProvider();
+  const store = new ReviewHubStore();
+  const worktrees = new WorktreeManager({
+    getAuthToken: () => forge.getToken().catch(() => null),
+  });
+  const harnesses = createDefaultHarnessRegistry(config);
+  const runner = new ReviewRunner({
+    forge,
+    store,
+    worktrees,
+    harnesses,
+    config,
+  });
+
+  try {
+    const res = await runner.reviewLocalTarget({
+      target: inspected.target,
+      diff: inspected.diff,
+      harnessId,
+      model,
+      onEvent: (ev) => {
+        if (ev.type === 'session_started') {
+          process.stderr.write(
+            `[review-hub] Started ${ev.harnessId} local self-review session ${ev.sessionId} for ${inspected.target.repoName} (${inspected.target.branch})\n`,
+          );
+        } else if (ev.type === 'tool_call') {
+          process.stderr.write(
+            `[tool] ${ev.toolName}${ev.inputSummary ? ` (${ev.inputSummary})` : ''}\n`,
+          );
+        } else if (ev.type === 'permission_request') {
+          process.stderr.write(
+            `[perm] ${ev.granted ? 'ALLOWED' : 'DENIED'} ${ev.toolName}${ev.reason ? ` — ${ev.reason}` : ''}\n`,
+          );
+        }
+      },
+    });
+
+    console.log(
+      `\nLocal Self-Review: ${res.target.repoName} (${res.target.branch}, mode=${res.target.diffMode}, base=${res.target.baseRef})`,
+    );
+    console.log(`Workspace: ${res.worktreePath}`);
+    console.log(
+      `Context Discovered: ${
+        res.rules.files
+          .map((f) => `${f.relativePath} [${f.source} ${f.kind}]`)
+          .join(', ') || 'none'
+      }`,
+    );
+    console.log(`Session ID: ${res.session.id} (harness=${res.session.harnessId})`);
+
+    if (res.actionPlan) {
+      console.log(`Verdict: ${res.actionPlan.verdict} | Risk: ${res.actionPlan.risk}`);
+      console.log(`Summary: ${res.actionPlan.summary}`);
+      console.log(`\nLocal Draft Comments (${res.drafts.length}):`);
+      for (const d of res.drafts) {
+        console.log(`  - [${d.severity}] ${d.file}:${d.line} (${d.side}): ${d.body}`);
+      }
+    } else {
+      console.log('Verdict: (no structured action plan parsed)');
+    }
+
+    if (res.warnings.length > 0) {
+      console.log(`\nWarnings: ${res.warnings.join('; ')}`);
+    }
+
+    console.log('\n--- Walkthrough ---\n');
+    console.log(res.session.walkthroughMarkdown);
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+async function runServe(
+  args: string[],
+  opts: { initialLocalPaths?: string[]; openUrlSuffix?: string } = {},
+): Promise<number> {
   const portRaw = getFlagValue(args, '--port');
   const port = portRaw ? Number(portRaw) : 4317;
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -427,6 +552,18 @@ async function runServe(args: string[]): Promise<number> {
     const worktrees = new WorktreeManager({
       getAuthToken: () => forge.getToken().catch(() => null),
     });
+    let initialLocalPaths = opts.initialLocalPaths;
+    if (!initialLocalPaths) {
+      const localGit = new LocalGitSource({
+        excludeDirPrefixes: [worktrees.worktreesDir],
+      });
+      try {
+        const cwdRoot = await localGit.resolveGitRepoRoot(process.cwd());
+        initialLocalPaths = [cwdRoot];
+      } catch {
+        initialLocalPaths = [];
+      }
+    }
     const harnesses = createDefaultHarnessRegistry(config);
     server = new ReviewHubServer({
       forge,
@@ -435,6 +572,7 @@ async function runServe(args: string[]): Promise<number> {
       harnesses,
       config,
       port,
+      initialLocalPaths,
     });
     cleanupResources = async () => {
       store.close();
@@ -442,7 +580,8 @@ async function runServe(args: string[]): Promise<number> {
   }
 
   const info = await server.start();
-  console.log(`Review Hub Cockpit running at ${info.url}`);
+  const launchUrl = `${info.url}${opts.openUrlSuffix ?? ''}`;
+  console.log(`Review Hub Cockpit running at ${launchUrl}`);
   if (demoMode) {
     console.log('Demo Mode (zero GitHub writes, simulated AI streams, temp SQLite).');
   } else {
@@ -451,7 +590,7 @@ async function runServe(args: string[]): Promise<number> {
 
   const openCmd = getBrowserOpenCommand(process.platform);
   if (!noOpen && openCmd) {
-    execFile(openCmd, [info.url], () => undefined);
+    execFile(openCmd, [launchUrl], () => undefined);
   }
 
   await new Promise<void>((resolve) => {
@@ -491,6 +630,9 @@ async function main(): Promise<void> {
   }
 
   switch (cmd) {
+    case 'local':
+      process.exitCode = await runLocal(rest);
+      return;
     case 'doctor':
       process.exitCode = await runDoctor();
       return;

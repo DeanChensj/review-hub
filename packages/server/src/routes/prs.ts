@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { makePrId, PublishReviewRequestSchema } from '@review-hub/shared';
+import {
+  makePrId,
+  PublishReviewRequestSchema,
+  type ReviewCapabilities,
+} from '@review-hub/shared';
 import { z } from 'zod';
 import { computeDeltaStatus } from '../core/delta.js';
 import type { DraftThreadInput } from '../forge/provider.js';
@@ -66,10 +70,23 @@ export async function handlePrRoutes(
     );
 
     const pr = await ctx.forge.getPullRequest(owner, repo, number);
-    const [diff, threads] = await Promise.all([
+    const [diff, threads, auth] = await Promise.all([
       ctx.forge.getPullRequestDiff(owner, repo, number, pr.baseSha, pr.headSha),
       ctx.forge.listReviewThreads(owner, repo, number),
+      ctx.forge.checkAuth().catch(() => null),
     ]);
+    const isAuthoredByMe = Boolean(
+      auth?.username &&
+        pr.author.login &&
+        auth.username.toLowerCase() === pr.author.login.toLowerCase(),
+    );
+    const capabilities: ReviewCapabilities = {
+      canPublishToForge: true,
+      canResolveThreads: true,
+      canRefreshDiff: false,
+      canApprove: !isAuthoredByMe,
+      defaultPerspective: isAuthoredByMe ? 'self' : 'peer',
+    };
 
     const localState = ctx.store.getPrState(pr.id);
     const sessions = ctx.store.listSessionsByPr(pr.id);
@@ -101,6 +118,7 @@ export async function handlePrRoutes(
       drafts,
       deltaInfo,
       suggestedResolveThreadIds,
+      capabilities,
     });
     return true;
   }
@@ -136,6 +154,16 @@ export async function handlePrRoutes(
 
   if (action === 'review') {
     const body = TriggerReviewSchema.parse(await readJsonBody(req));
+    const [pr, auth] = await Promise.all([
+      ctx.forge.getPullRequest(owner, repo, number).catch(() => null),
+      ctx.forge.checkAuth().catch(() => null),
+    ]);
+    const isAuthoredByMe = Boolean(
+      pr &&
+        auth?.username &&
+        pr.author.login &&
+        auth.username.toLowerCase() === pr.author.login.toLowerCase(),
+    );
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
     ctx.activeJobs.set(jobId, { controller, prId });
@@ -147,6 +175,7 @@ export async function handlePrRoutes(
         number,
         harnessId: body.harnessId,
         model: body.model,
+        perspective: isAuthoredByMe ? 'self' : 'peer',
         signal: controller.signal,
         onEvent,
       });

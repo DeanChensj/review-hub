@@ -11,10 +11,12 @@ import { ReviewRunner } from './core/review-runner.js';
 import { WorktreeManager } from './core/worktree.js';
 import { ForgeProvider } from './forge/provider.js';
 import { HarnessRegistry } from './harness/driver.js';
+import { LocalGitSource } from './local/git.js';
 import { ActiveJob, HttpError, RouteContext, sendJson } from './routes/context.js';
 import { handleDraftRoutes } from './routes/drafts.js';
 import { handleHealthRoutes } from './routes/health.js';
 import { handleInboxRoutes } from './routes/inbox.js';
+import { handleLocalRoutes } from './routes/local.js';
 import { handlePrRoutes } from './routes/prs.js';
 import { handleSessionRoutes } from './routes/sessions.js';
 import { ReviewHubStore } from './store/db.js';
@@ -35,6 +37,7 @@ export interface ReviewHubServerOptions {
   staticDir?: string;
   devOrigin?: string;
   demoMode?: boolean;
+  initialLocalPaths?: string[];
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -84,6 +87,9 @@ export class ReviewHubServer {
   private readonly configHomeDir?: string;
   private readonly runner: ReviewRunner;
   private readonly deltaVerifier: DeltaVerifier;
+  private readonly localGit: LocalGitSource;
+  private readonly initialLocalPaths: string[];
+  private readonly localWorkspacePaths = new Map<string, string>();
   private readonly requestedPort: number;
   private readonly token: string;
   private readonly staticDir: string;
@@ -108,6 +114,11 @@ export class ReviewHubServer {
     this.staticDir = path.resolve(opts.staticDir ?? defaultStaticDir());
     this.devOrigin = opts.devOrigin;
     this.demoMode = opts.demoMode ?? false;
+    this.initialLocalPaths = opts.initialLocalPaths ?? [];
+    this.localGit = new LocalGitSource({
+      homeDir: this.configHomeDir,
+      excludeDirPrefixes: [this.worktrees.worktreesDir],
+    });
     this.runner = new ReviewRunner({
       forge: this.forge,
       store: this.store,
@@ -224,6 +235,9 @@ export class ReviewHubServer {
       runner: this.runner,
       deltaVerifier: this.deltaVerifier,
       activeJobs: this.activeJobs,
+      localGit: this.localGit,
+      initialLocalPaths: this.initialLocalPaths,
+      localWorkspacePaths: this.localWorkspacePaths,
       broadcast: (event) => this.broadcast(event),
     };
   }
@@ -331,6 +345,7 @@ export class ReviewHubServer {
     const ctx = this.routeContext;
     if (await handleHealthRoutes(ctx, method, pathname, urlObj, res)) return;
     if (await handleInboxRoutes(ctx, method, pathname, urlObj, req, res)) return;
+    if (await handleLocalRoutes(ctx, method, pathname, urlObj, req, res)) return;
     if (await handleDraftRoutes(ctx, method, pathname, req, res)) return;
     if (await handlePrRoutes(ctx, method, pathname, req, res)) return;
     if (await handleSessionRoutes(ctx, method, pathname, req, res)) return;
