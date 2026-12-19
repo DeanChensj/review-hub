@@ -1,4 +1,5 @@
 import {
+  appendFollowUpToWalkthrough,
   CommentSeverity,
   CommentSide,
   CrossCheckFinding,
@@ -715,19 +716,28 @@ export class ReviewRunner {
     }
 
     const parsed = parseReviewActionPlan(fullText);
-    const answerMarkdown = parsed.walkthroughMarkdown || fullText;
+    const answerMarkdown =
+      parsed.walkthroughMarkdown || parsed.actionPlan?.summary || fullText;
     this.store.appendSessionMessage(existing.id, 'assistant', answerMarkdown);
 
     const updatedActionPlan = parsed.actionPlan ?? existing.actionPlan;
     const combinedTrace = [...(existing.toolTrace ?? []), ...followUpTrace];
-    // Preserve Turn 1's walkthrough while appending Q&A context if desired, or keep Turn 1's walkthrough intact.
+    const nextWalkthrough =
+      existing.mode !== 'chat' || parsed.actionPlan !== null
+        ? appendFollowUpToWalkthrough(
+            existing.walkthroughMarkdown,
+            opts.question,
+            answerMarkdown,
+          )
+        : existing.walkthroughMarkdown;
+    // Preserve Turn 1's walkthrough while incorporating follow-up findings into the review report.
     const updatedSession =
       this.store.updateSession(existing.id, {
         status: 'completed',
         verdict: updatedActionPlan?.verdict ?? existing.verdict,
         risk: updatedActionPlan?.risk ?? existing.risk,
         summary: updatedActionPlan?.summary ?? existing.summary,
-        walkthroughMarkdown: existing.walkthroughMarkdown,
+        walkthroughMarkdown: nextWalkthrough,
         actionPlan: updatedActionPlan,
         toolTrace: combinedTrace,
       }) ?? existing;

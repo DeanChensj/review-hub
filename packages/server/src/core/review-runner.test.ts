@@ -215,8 +215,17 @@ describe('ReviewRunner', () => {
     expect(turn2.answerMarkdown).toBe('Checked callers: line 1 is fine as-is.');
     expect(turn2.actionPlan?.verdict).toBe('LGTM');
     expect(turn2.drafts).toHaveLength(0);
-    // Turn 1 walkthrough is preserved across follow-up
-    expect(turn2.session.walkthroughMarkdown).toBe('Turn 1 summary & walkthrough.');
+    // Turn 1 walkthrough is preserved and follow-up answer updates the review report
+    expect(turn2.session.walkthroughMarkdown).toContain(
+      'Turn 1 summary & walkthrough.',
+    );
+    expect(turn2.session.walkthroughMarkdown).toContain('## Follow-up Updates');
+    expect(turn2.session.walkthroughMarkdown).toContain(
+      '### Is explicit type really needed?',
+    );
+    expect(turn2.session.walkthroughMarkdown).toContain(
+      'Checked callers: line 1 is fine as-is.',
+    );
     expect(store.getPrState('github:acme/demo#1')?.latestVerdict).toBe('LGTM');
   });
 
@@ -376,6 +385,14 @@ describe('ReviewRunner', () => {
     expect(turn2.answerMarkdown).toBe(
       'No callers pass null here; the existing review still holds.',
     );
+    expect(turn2.session.walkthroughMarkdown).toContain('Turn 1 walkthrough.');
+    expect(turn2.session.walkthroughMarkdown).toContain('## Follow-up Updates');
+    expect(turn2.session.walkthroughMarkdown).toContain(
+      '### Can callers pass null?',
+    );
+    expect(turn2.session.walkthroughMarkdown).toContain(
+      'No callers pass null here; the existing review still holds.',
+    );
     expect(turn2.session.actionPlan).toEqual(turn1.actionPlan);
     expect(turn2.drafts).toHaveLength(1);
     expect(turn2.drafts[0]?.body).toBe('nit: add explicit type');
@@ -387,6 +404,167 @@ describe('ReviewRunner', () => {
       role: 'assistant',
       content: 'No callers pass null here; the existing review still holds.',
     });
+  });
+
+  it('uses actionPlan summary instead of raw JSON when follow-up returns only an action plan block', async () => {
+    const mockDriver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.5.17' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: 'ext-json-only' };
+        yield {
+          type: 'text_delta',
+          delta: [
+            'Turn 1 walkthrough.',
+            '',
+            '```json:review_action_plan',
+            JSON.stringify({
+              verdict: 'LGTM with Nits',
+              risk: 'Low',
+              summary: 'Initial summary.',
+              draft_comments: [],
+              resolve_thread_ids: [],
+            }),
+            '```',
+          ].join('\n'),
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(opts): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: opts.sessionId };
+        yield {
+          type: 'text_delta',
+          delta: [
+            '```json:review_action_plan',
+            JSON.stringify({
+              verdict: 'LGTM',
+              risk: 'Low',
+              summary: 'Verified safe after checking callers.',
+              draft_comments: [],
+              resolve_thread_ids: [],
+            }),
+            '```',
+          ].join('\n'),
+        };
+        yield { type: 'done', fullText: '' };
+      },
+    };
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(mockDriver);
+
+    const mockForge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'dev', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'JSON-only follow-up PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/json-only',
+          baseSha: headSha,
+          headSha,
+          additions: 1,
+          deletions: 0,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'NONE',
+          createdAt: '2026-12-17T00:00:00Z',
+          updatedAt: '2026-12-17T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_JSON',
+          commitsCount: 1,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: headSha,
+          headSha,
+          rawDiff: 'diff --git a/index.ts b/index.ts\n+export const x = 1;',
+          files: [
+            {
+              path: 'index.ts',
+              status: 'modified',
+              additions: 1,
+              deletions: 0,
+              patch: '@@ -1 +1 @@\n+export const x = 1;',
+              isBinary: false,
+            },
+          ],
+        };
+      },
+      async getCommitRangeDiff() {
+        throw new Error('not needed');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('not needed');
+      },
+      async publishReview() {
+        throw new Error('not needed');
+      },
+      async resolveReviewThread() {
+        throw new Error('not needed');
+      },
+      parsePrUrl() {
+        return { owner: 'acme', repo: 'demo', number: 5, host: 'github.com' };
+      },
+    };
+
+    const runner = new ReviewRunner({
+      forge: mockForge,
+      store,
+      worktrees: new WorktreeManager({
+        homeDir: path.join(tmpRoot, 'rh-home-json-only'),
+      }),
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/demo': localRepo },
+        watchedRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: ['AGENTS.md'],
+        discoverLocalContext: false,
+      },
+    });
+
+    const turn1 = await runner.reviewPullRequest({
+      owner: 'acme',
+      repo: 'demo',
+      number: 5,
+    });
+    const turn2 = await runner.sendFollowUp({
+      sessionId: turn1.session.id,
+      question: 'Confirm verdict?',
+    });
+
+    expect(turn2.answerMarkdown).toBe('Verified safe after checking callers.');
+    expect(turn2.session.walkthroughMarkdown).toContain(
+      'Verified safe after checking callers.',
+    );
+    expect(turn2.session.walkthroughMarkdown).not.toContain(
+      'json:review_action_plan',
+    );
   });
 
   it('marks Turn 1 session failed on stream exception and preserves Turn 1 status if follow-up fails', async () => {

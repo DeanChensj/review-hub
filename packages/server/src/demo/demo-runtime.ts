@@ -286,6 +286,8 @@ class DemoHarnessDriver implements HarnessDriver {
 
   private isChatPrompt(prompt: string): boolean {
     return (
+      prompt.includes('Reviewer follow-up question:') ||
+      prompt.includes('## Reviewer Question') ||
       prompt.includes('User question:') ||
       prompt.includes('### #') ||
       prompt.includes('direct question')

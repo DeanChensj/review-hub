@@ -635,6 +635,9 @@ export function useReviewHub() {
               setPendingChatQuestion(null);
               setPendingChatAnswer(null);
             }
+            if (isMatchingSession && wasChat && ev.session.mode !== 'chat') {
+              showToast('Review report updated with follow-up');
+            }
             const completedPrId = curPr.prId;
             void loadBundleForRef(curPr).finally(() => {
               if (
