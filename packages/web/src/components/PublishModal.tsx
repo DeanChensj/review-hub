@@ -223,10 +223,10 @@ export const PublishModal: React.FC<PublishModalProps> = ({
             ? 'Save Private GitHub Pending Review'
             : 'Publish GitHub Review'
         }
-        className="rh-popover-in w-full max-w-lg rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-5 shadow-[var(--rh-shadow-modal)]"
+        className="rh-popover-in flex max-h-[90vh] w-full max-w-lg flex-col rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-5 shadow-[var(--rh-shadow-modal)]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[var(--rh-border)] pb-3">
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--rh-border)] pb-3">
           <div className="flex items-center gap-2 text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
             {mode === 'pending' ? (
               <>
@@ -250,7 +250,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
           </button>
         </div>
 
-        <div className="mt-3.5 space-y-3.5 text-xs">
+        <div className="mt-3.5 min-h-0 flex-1 space-y-3.5 overflow-y-auto pr-1 text-xs">
           <div className="text-[var(--rh-muted)]">
             Target PR: <strong className="text-[var(--rh-text)]">{prTitle}</strong>
           </div>
@@ -542,7 +542,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
           )}
         </div>
 
-        <div className="mt-4 flex justify-end gap-2 border-t border-[var(--rh-border)] pt-3.5">
+        <div className="mt-4 flex shrink-0 justify-end gap-2 border-t border-[var(--rh-border)] pt-3.5">
           <button
             type="button"
             onClick={onClose}
@@ -552,7 +552,11 @@ export const PublishModal: React.FC<PublishModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={submitting || (requiresBlockingAck && !ackBlockingApprove)}
+            disabled={
+              submitting ||
+              snappingId !== null ||
+              (requiresBlockingAck && !ackBlockingApprove)
+            }
             onClick={() => void handleConfirm()}
             className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition active:translate-y-[0.5px] disabled:opacity-40 ${
               mode === 'publish'

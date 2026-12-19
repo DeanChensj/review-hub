@@ -213,28 +213,34 @@ export class ReviewHubServer {
   }
 
   private async runWorktreeGc(): Promise<void> {
-    if (this.demoMode || this.worktreeGcIntervalMs === 0) {
+    if (this.demoMode || this.worktreeGcIntervalMs <= 0) {
       return;
     }
-    const protectedPaths = new Set<string>();
-    for (const job of this.activeJobs.values()) {
-      const parsed = parsePrId(job.prId);
-      if (!parsed) continue;
-      protectedPaths.add(
-        path.resolve(
-          this.worktrees.getWorktreePath(
-            parsed.owner,
-            parsed.repo,
-            parsed.number,
+    const getActiveWorktreePaths = (): Set<string> => {
+      const paths = new Set<string>();
+      for (const job of this.activeJobs.values()) {
+        const parsed = parsePrId(job.prId);
+        if (!parsed) continue;
+        paths.add(
+          path.resolve(
+            this.worktrees.getWorktreePath(
+              parsed.owner,
+              parsed.repo,
+              parsed.number,
+            ),
           ),
-        ),
-      );
-    }
+        );
+      }
+      return paths;
+    };
+    const protectedPaths = getActiveWorktreePaths();
     await this.worktrees
       .gcWorktrees({
         maxAgeMs: this.worktreeGcMaxAgeMs,
         maxCount: this.worktreeGcMaxCount,
         protectedPaths,
+        isProtectedPath: (wtPath) =>
+          getActiveWorktreePaths().has(path.resolve(wtPath)),
       })
       .catch(() => undefined);
   }

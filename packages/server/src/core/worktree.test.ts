@@ -198,6 +198,54 @@ describe('WorktreeManager', () => {
     );
   });
 
+  it('re-checks isProtectedPath right before removal to avoid async GC races', async () => {
+    const originRepo = path.join(tmpRoot, 'origin-source-race');
+    const { c1, c2 } = await initRepoWithCommits(originRepo);
+    const bareRemote = path.join(tmpRoot, 'remote-race.git');
+    await execFile('git', ['clone', '--bare', originRepo, bareRemote]);
+
+    const manager = new WorktreeManager({ homeDir });
+    const wt1 = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'demo',
+      prNumber: 1,
+      headSha: c1,
+      remoteUrl: bareRemote,
+    });
+    const wt2 = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'demo',
+      prNumber: 2,
+      headSha: c2,
+      remoteUrl: bareRemote,
+    });
+
+    const now = Date.now();
+    await fs.utimes(wt1.worktreePath, new Date(now - 900_000), new Date(now - 900_000));
+    await fs.utimes(wt2.worktreePath, new Date(now - 900_000), new Date(now - 900_000));
+
+    let wt1BecameActive = false;
+    const origList = manager.listWorktrees.bind(manager);
+    manager.listWorktrees = async () => {
+      const items = await origList();
+      // Simulate a job starting for wt1 while listWorktrees() was running.
+      wt1BecameActive = true;
+      return items;
+    };
+
+    const gc = await manager.gcWorktrees({
+      maxAgeMs: 100_000,
+      nowMs: now,
+      isProtectedPath: (p) =>
+        wt1BecameActive && path.resolve(p) === path.resolve(wt1.worktreePath),
+    });
+
+    expect(gc.removedPaths).toEqual([wt2.worktreePath]);
+    expect(gc.keptCount).toBe(1);
+    const remaining = await manager.listWorktrees();
+    expect(remaining.map((w) => w.path)).toEqual([wt1.worktreePath]);
+  });
+
   it('reports cache source after removal and skips auth token lookup for non-HTTP remotes', async () => {
     const originRepo = path.join(tmpRoot, 'origin-source-2');
     const { c1 } = await initRepoWithCommits(originRepo);

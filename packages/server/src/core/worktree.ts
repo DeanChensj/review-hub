@@ -50,6 +50,7 @@ export interface GcWorktreesOptions {
   maxCount?: number;
   nowMs?: number;
   protectedPaths?: ReadonlySet<string>;
+  isProtectedPath?: (worktreePath: string) => boolean;
 }
 
 export interface GcWorktreesResult {
@@ -473,8 +474,13 @@ export class WorktreeManager {
     const protectedResolved = new Set(
       Array.from(opts.protectedPaths ?? [], (p) => path.resolve(p)),
     );
-    const isProtected = (item: ManagedWorktreeInfo): boolean =>
-      protectedResolved.has(path.resolve(item.path));
+    const isProtected = (item: ManagedWorktreeInfo): boolean => {
+      const resolved = path.resolve(item.path);
+      return (
+        protectedResolved.has(resolved) ||
+        Boolean(opts.isProtectedPath?.(resolved))
+      );
+    };
 
     const all = await this.listWorktrees();
     const toRemove = new Set<ManagedWorktreeInfo>();
@@ -500,6 +506,10 @@ export class WorktreeManager {
 
     const removedPaths: string[] = [];
     for (const item of toRemove) {
+      // Re-check live protection right before deletion to close the async listWorktrees() race window.
+      if (isProtected(item)) {
+        continue;
+      }
       const removed = await this.removePrWorktree(
         item.owner,
         item.repo,

@@ -137,6 +137,10 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     line: number;
     side: CommentSide;
   } | null>(null);
+  const [snappingDraftId, setSnappingDraftId] = useState<string | null>(null);
+  const [snapErrorByDraftId, setSnapErrorByDraftId] = useState<
+    Record<string, string>
+  >({});
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lastJumpSeqRef = useRef<number>(-1);
@@ -335,6 +339,27 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
       setComposerTarget(null);
     },
     [onCreateDraft],
+  );
+
+  const handleSnapOutOfHunkDraft = useCallback(
+    async (draft: DraftComment, nextLine: number, nextSide: CommentSide) => {
+      setSnappingDraftId(draft.id);
+      setSnapErrorByDraftId((prev) => {
+        if (!(draft.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[draft.id];
+        return next;
+      });
+      try {
+        await onUpdateDraft(draft.id, { line: nextLine, side: nextSide });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setSnapErrorByDraftId((prev) => ({ ...prev, [draft.id]: msg }));
+      } finally {
+        setSnappingDraftId((cur) => (cur === draft.id ? null : cur));
+      }
+    },
+    [onUpdateDraft],
   );
 
   const handleQuoteDraft = useCallback(
@@ -633,26 +658,37 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                   {outOfHunkDrafts.map((d) => {
                     const placement = draftPlacements.get(d.id);
                     const snapLine = placement?.nearestLine;
+                    const snapError = snapErrorByDraftId[d.id];
+                    const isSnapping = snappingDraftId === d.id;
                     return (
                       <div key={`ooh-${d.id}`}>
                         {snapLine !== undefined && (
-                          <div className="mb-1 flex justify-end">
+                          <div className="mb-1 flex flex-wrap items-center justify-end gap-2">
+                            {snapError && (
+                              <span className="text-[10.5px] text-rose-600 dark:text-rose-400">
+                                Failed to snap: {snapError}
+                              </span>
+                            )}
                             <button
                               type="button"
+                              disabled={isSnapping}
                               title={
                                 placement?.nearestLineContent?.trim()
                                   ? `L${snapLine}: ${placement.nearestLineContent.trim()}`
                                   : `Snap to line ${snapLine}`
                               }
                               onClick={() =>
-                                void onUpdateDraft(d.id, {
-                                  line: snapLine,
-                                  side: placement?.nearestSide ?? d.side,
-                                })
+                                void handleSnapOutOfHunkDraft(
+                                  d,
+                                  snapLine,
+                                  placement?.nearestSide ?? d.side,
+                                )
                               }
-                              className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-medium text-amber-800 transition hover:bg-amber-500/20 dark:text-amber-200"
+                              className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-medium text-amber-800 transition hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-200"
                             >
-                              Snap L{d.line} → L{snapLine}
+                              {isSnapping
+                                ? 'Snapping...'
+                                : `Snap L${d.line} → L${snapLine}`}
                             </button>
                           </div>
                         )}

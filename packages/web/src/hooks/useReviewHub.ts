@@ -1381,13 +1381,11 @@ export function useReviewHub() {
         bundle.pr.number,
         { body, draftIds },
       );
-      const degradedSuffix =
+      const commentSummary =
         result.degradedCommentCount && result.degradedCommentCount > 0
-          ? ` (${result.degradedCommentCount} outside diff merged into review body)`
-          : '';
-      showToast(
-        `Saved GitHub PENDING review (${result.publishedCommentCount} comment(s))${degradedSuffix}`,
-      );
+          ? `${result.publishedCommentCount} inline + ${result.degradedCommentCount} merged into review body`
+          : `${result.publishedCommentCount} comment(s)`;
+      showToast(`Saved GitHub PENDING review (${commentSummary})`);
     },
     [bundle, showToast],
   );
@@ -1407,13 +1405,11 @@ export function useReviewHub() {
         input,
       );
       setBundle((prev) => (prev ? { ...prev, drafts: nextDrafts } : prev));
-      const degradedSuffix =
+      const commentSummary =
         result.degradedCommentCount && result.degradedCommentCount > 0
-          ? ` (${result.degradedCommentCount} outside diff merged into review body)`
-          : '';
-      showToast(
-        `Published GitHub review (${result.state}, ${result.publishedCommentCount} comment(s))${degradedSuffix}`,
-      );
+          ? `${result.publishedCommentCount} inline + ${result.degradedCommentCount} merged into review body`
+          : `${result.publishedCommentCount} comment(s)`;
+      showToast(`Published GitHub review (${result.state}, ${commentSummary})`);
       if (input.resolveThreadIds.length > 0) {
         void loadBundleForRef({
           kind: 'pr',
