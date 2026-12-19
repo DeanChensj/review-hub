@@ -1,6 +1,14 @@
+import type { InboxScope } from '@review-hub/shared';
 import { X } from 'lucide-react';
 import React from 'react';
 import type { InboxGroupBy, InboxSortBy } from '../../lib/inbox-view.js';
+
+const SCOPE_LABELS: Record<InboxScope, string> = {
+  all: 'All',
+  requested: 'Requested',
+  my_repos: 'My Repos',
+  authored: 'My PRs',
+};
 
 const SORT_LABELS: Record<InboxSortBy, string> = {
   updated: 'Updated',
@@ -12,12 +20,14 @@ const SORT_LABELS: Record<InboxSortBy, string> = {
 interface WatchedReposPanelProps {
   watchedRepos: string[];
   hasCustomView: boolean;
+  scope: InboxScope;
   effectiveRepoFilter: string | null;
   repoLabelBySlug: Map<string, string>;
   hideDrafts: boolean;
   sortBy: InboxSortBy;
   groupBy: InboxGroupBy;
   onRemoveWatchedRepo: (slug: string) => Promise<void>;
+  onResetScope: () => void;
   onClearRepoFilter: () => void;
   onClearHideDrafts: () => void;
   onResetSort: () => void;
@@ -27,12 +37,14 @@ interface WatchedReposPanelProps {
 export const WatchedReposPanel: React.FC<WatchedReposPanelProps> = ({
   watchedRepos,
   hasCustomView,
+  scope,
   effectiveRepoFilter,
   repoLabelBySlug,
   hideDrafts,
   sortBy,
   groupBy,
   onRemoveWatchedRepo,
+  onResetScope,
   onClearRepoFilter,
   onClearHideDrafts,
   onResetSort,
@@ -63,6 +75,19 @@ export const WatchedReposPanel: React.FC<WatchedReposPanelProps> = ({
           </button>
         </span>
       ))}
+      {scope !== 'all' && (
+        <span className="inline-flex items-center gap-1 rounded border border-[var(--rh-accent)]/40 bg-[var(--rh-accent)]/10 px-1.5 py-0.5 text-[10px] text-[var(--rh-accent)]">
+          <span>Scope: {SCOPE_LABELS[scope]}</span>
+          <button
+            type="button"
+            onClick={onResetScope}
+            aria-label="Reset scope to All"
+            className="rounded hover:opacity-75"
+          >
+            <X className="h-2.5 w-2.5" />
+          </button>
+        </span>
+      )}
       {effectiveRepoFilter && (
         <span className="inline-flex items-center gap-1 rounded border border-[var(--rh-accent)]/40 bg-[var(--rh-accent)]/10 px-1.5 py-0.5 text-[10px] text-[var(--rh-accent)]">
           <span className="max-w-[150px] truncate" title={effectiveRepoFilter}>

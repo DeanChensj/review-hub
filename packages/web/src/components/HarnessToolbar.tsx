@@ -15,6 +15,7 @@ import {
   GitBranch,
   GitCompareArrows,
   Loader2,
+  MessageSquare,
   Play,
   RefreshCw,
   Square,
@@ -23,13 +24,15 @@ import {
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ModelSelector } from './ModelSelector.js';
 
-export type StageTab = 'report' | 'files';
+export type StageTab = 'report' | 'files' | 'conversation';
 
 interface HarnessToolbarProps {
   activeTab: StageTab;
   onSelectTab: (tab: StageTab) => void;
   changedFilesCount: number;
   draftCount: number;
+  showConversationTab: boolean;
+  conversationCount: number;
   verdict: ReviewVerdict | null;
   harnesses: HarnessInfo[];
   selectedHarnessId: string;
@@ -79,6 +82,8 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   onSelectTab,
   changedFilesCount,
   draftCount,
+  showConversationTab,
+  conversationCount,
   verdict,
   harnesses,
   selectedHarnessId,
@@ -111,6 +116,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [localMenuOpen, setLocalMenuOpen] = useState(false);
+  const [unavailableOpen, setUnavailableOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [pickedHarnesses, setPickedHarnesses] = useState<string[]>([]);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -120,12 +126,17 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
     () => harnesses.filter((h) => h.available),
     [harnesses],
   );
+  const unavailableHarnesses = useMemo(
+    () => harnesses.filter((h) => !h.available),
+    [harnesses],
+  );
   const selectedHarnessAvailable = harnesses.some(
     (h) => h.id === selectedHarnessId && h.available,
   );
 
   useEffect(() => {
     if (!menuOpen) {
+      setUnavailableOpen(false);
       setCompareOpen(false);
       setPickedHarnesses([]);
     }
@@ -208,27 +219,30 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
     : `Run review with ${selectedHarnessId}`;
 
   return (
-    <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3">
-      {/* 2 Clean Main Stage Tabs: Report / Files (N) */}
-      <nav className="flex h-full items-center gap-1" aria-label="Review stage tabs">
+    <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-2.5 sm:px-3">
+      {/* 3 Clean Main Stage Tabs: Report / Files (N) / Conversation */}
+      <nav
+        className="flex h-full min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        aria-label="Review stage tabs"
+      >
         <button
           type="button"
           onClick={() => onSelectTab('report')}
-          className={`relative inline-flex h-full items-center gap-1.5 px-2.5 text-xs font-medium transition ${
+          className={`relative inline-flex h-full shrink-0 items-center gap-1 whitespace-nowrap px-2 text-xs font-medium transition sm:gap-1.5 lg:px-2.5 ${
             activeTab === 'report'
               ? 'text-[var(--rh-text)] after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-t after:bg-[var(--rh-accent)]'
               : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
           }`}
         >
           <FileText
-            className={`h-3.5 w-3.5 ${
+            className={`h-3.5 w-3.5 shrink-0 ${
               activeTab === 'report' ? 'text-[var(--rh-accent)]' : ''
             }`}
           />
           <span>Report</span>
           {verdict && (
             <span
-              className={`h-1.5 w-1.5 rounded-full ${verdictDotClass(verdict)}`}
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${verdictDotClass(verdict)}`}
               title={verdict}
             />
           )}
@@ -237,28 +251,63 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
         <button
           type="button"
           onClick={() => onSelectTab('files')}
-          className={`relative inline-flex h-full items-center gap-1.5 px-2.5 text-xs font-medium transition ${
+          className={`relative inline-flex h-full shrink-0 items-center gap-1 whitespace-nowrap px-2 text-xs font-medium transition sm:gap-1.5 lg:px-2.5 ${
             activeTab === 'files'
               ? 'text-[var(--rh-text)] after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-t after:bg-[var(--rh-accent)]'
               : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
           }`}
         >
           <FileCode2
-            className={`h-3.5 w-3.5 ${
+            className={`h-3.5 w-3.5 shrink-0 ${
               activeTab === 'files' ? 'text-[var(--rh-accent)]' : ''
             }`}
           />
           <span className="tabular-nums">Files ({changedFilesCount})</span>
           {draftCount > 0 && (
-            <span className="rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--rh-accent)]">
+            <span className="shrink-0 rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--rh-accent)]">
               {draftCount}
             </span>
           )}
         </button>
+
+        {showConversationTab && (
+          <button
+            type="button"
+            onClick={() => onSelectTab('conversation')}
+            className={`relative inline-flex h-full shrink-0 items-center gap-1 whitespace-nowrap px-2 text-xs font-medium transition sm:gap-1.5 lg:px-2.5 ${
+              activeTab === 'conversation'
+                ? 'text-[var(--rh-text)] after:absolute after:inset-x-1 after:bottom-0 after:h-[2px] after:rounded-t after:bg-[var(--rh-accent)]'
+                : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
+            }`}
+          >
+            {isChatRunning ? (
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--rh-accent)]" />
+            ) : (
+              <MessageSquare
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  activeTab === 'conversation' ? 'text-[var(--rh-accent)]' : ''
+                }`}
+              />
+            )}
+            <span>Conversation</span>
+            {conversationCount > 0 && (
+              <span
+                title={`${conversationCount} ${conversationCount === 1 ? 'turn' : 'turns'}`}
+                className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                  activeTab === 'conversation' || isChatRunning
+                    ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
+                    : 'bg-[var(--rh-surface-2)] text-[var(--rh-muted)]'
+                }`}
+              >
+                {conversationCount}
+              </span>
+            )}
+          </button>
+        )}
       </nav>
 
       {/* Split Button [▷ Run Review ▾] + Optional Local Context Pill */}
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
         {localTarget && (
           <div className="flex min-w-0 items-center gap-1">
             <div className="relative min-w-0" ref={localPopoverRef}>
@@ -421,7 +470,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
             type="button"
             onClick={() => void onVerifyFixes()}
             title={`Incrementally verify commits since ${lastReviewedSha ? lastReviewedSha.slice(0, 7) : 'last review'}`}
-            className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/12 px-2.5 py-1 text-xs font-medium text-sky-700 transition hover:bg-sky-500/20 active:translate-y-[0.5px] dark:text-sky-300"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-sky-500/35 bg-sky-500/12 px-2 py-1 text-xs font-medium text-sky-700 transition hover:bg-sky-500/20 active:translate-y-[0.5px] sm:px-2.5 dark:text-sky-300"
           >
             Verify Fixes
           </button>
@@ -431,20 +480,20 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
           <button
             type="button"
             onClick={() => void onCancelReview()}
-            className="inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition hover:bg-rose-700 active:translate-y-[0.5px]"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-rose-600 px-2 py-1 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition hover:bg-rose-700 active:translate-y-[0.5px] sm:px-2.5"
           >
-            <Square className="h-3 w-3" />
+            <Square className="h-3 w-3 shrink-0" />
             {isChatRunning ? 'Stop' : 'Stop Review'}
           </button>
         ) : (
-          <div className="relative inline-flex" ref={popoverRef}>
+          <div className="relative inline-flex shrink-0" ref={popoverRef}>
             <button
               type="button"
               title={runReviewTitle}
               onClick={() => void onRunReview()}
-              className="inline-flex items-center gap-1.5 rounded-l-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-l-md bg-[var(--rh-btn-primary-bg)] px-2 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px] sm:px-2.5"
             >
-              <Play className="h-3 w-3" />
+              <Play className="h-3 w-3 shrink-0" />
               <span>Run Review</span>
             </button>
             <button
@@ -471,44 +520,92 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                     <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
                       Engine
                     </div>
-                    <div className="space-y-1">
-                      {harnesses.map((h) => {
-                        const active = h.id === selectedHarnessId;
-                        return (
-                          <button
-                            key={h.id}
-                            type="button"
-                            disabled={!h.available}
-                            onClick={() => onSelectHarnessId(h.id)}
-                            className={`flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left transition ${
-                              !h.available
-                                ? 'cursor-not-allowed border-[var(--rh-border)] opacity-45'
-                                : active
+                    {availableHarnesses.length > 0 ? (
+                      <div className="space-y-1">
+                        {availableHarnesses.map((h) => {
+                          const active = h.id === selectedHarnessId;
+                          return (
+                            <button
+                              key={h.id}
+                              type="button"
+                              onClick={() => onSelectHarnessId(h.id)}
+                              className={`flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left transition ${
+                                active
                                   ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-text)]'
                                   : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
-                            }`}
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <span
-                                className={`h-2 w-2 shrink-0 rounded-full ${
-                                  !h.available
-                                    ? 'bg-[var(--rh-muted)]'
-                                    : active
-                                      ? 'bg-[var(--rh-accent)]'
-                                      : 'bg-emerald-500/80'
-                                }`}
-                              />
-                              <span className="font-mono text-[11px] font-medium">
-                                {h.id}
+                              }`}
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                <span
+                                  className={`h-2 w-2 shrink-0 rounded-full ${
+                                    active ? 'bg-[var(--rh-accent)]' : 'bg-emerald-500/80'
+                                  }`}
+                                />
+                                <span className="font-mono text-[11px] font-medium">
+                                  {h.id}
+                                </span>
                               </span>
-                            </span>
-                            <span className="truncate pl-2 font-mono text-[10px] text-[var(--rh-muted)]">
-                              {h.available ? h.version ?? h.label : h.reason ?? 'unavailable'}
-                            </span>
+                              <span className="truncate pl-2 font-mono text-[10px] text-[var(--rh-muted)]">
+                                {h.version ?? h.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="rounded-md border border-dashed border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-2 text-[11px] text-[var(--rh-muted)]">
+                        No agent CLIs detected. Run <code>review-hub doctor</code>.
+                      </div>
+                    )}
+
+                    {unavailableHarnesses.length > 0 && (() => {
+                      const hasNeedsAuth = unavailableHarnesses.some(
+                        (h) => h.authenticated === false,
+                      );
+                      const count = unavailableHarnesses.length;
+                      const ids = unavailableHarnesses.map((h) => h.id).join(', ');
+                      const summaryText = hasNeedsAuth
+                        ? `${count} ${count === 1 ? 'CLI' : 'CLIs'} unavailable (${ids})`
+                        : `${count} ${count === 1 ? 'CLI' : 'CLIs'} not installed (${ids})`;
+                      return (
+                        <div className="mt-1.5">
+                          <button
+                            type="button"
+                            aria-expanded={unavailableOpen}
+                            onClick={() => setUnavailableOpen((o) => !o)}
+                            title={summaryText}
+                            className="flex w-full items-center justify-between gap-1.5 rounded px-1 py-0.5 text-[10.5px] text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-2)] hover:text-[var(--rh-text-secondary)]"
+                          >
+                            <span className="min-w-0 truncate">{summaryText}</span>
+                            {unavailableOpen ? (
+                              <ChevronDown className="h-3 w-3 shrink-0" />
+                            ) : (
+                              <ChevronRight className="h-3 w-3 shrink-0" />
+                            )}
                           </button>
-                        );
-                      })}
-                    </div>
+                          {unavailableOpen && (
+                            <div className="mt-1 space-y-0.5 rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)]/70 px-2 py-1.5">
+                              {unavailableHarnesses.map((h) => {
+                                const statusLabel =
+                                  h.authenticated === false
+                                    ? 'not signed in'
+                                    : 'not installed';
+                                return (
+                                  <div
+                                    key={h.id}
+                                    title={h.reason ?? statusLabel}
+                                    className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--rh-muted)]"
+                                  >
+                                    <span className="font-mono">{h.id}</span>
+                                    <span className="shrink-0">{statusLabel}</span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <ModelSelector
@@ -562,21 +659,16 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                       </p>
 
                       <div className="space-y-1">
-                        {harnesses.map((h) => {
+                        {availableHarnesses.map((h) => {
                           const checked = pickedHarnesses.includes(h.id);
                           return (
                             <label
                               key={h.id}
-                              className={`flex items-center justify-between rounded-md border px-2.5 py-1 transition ${
-                                h.available
-                                  ? 'cursor-pointer border-[var(--rh-border)] bg-[var(--rh-bg)] hover:border-[var(--rh-border-strong)]'
-                                  : 'cursor-not-allowed border-[var(--rh-border)] opacity-45'
-                              }`}
+                              className="flex cursor-pointer items-center justify-between rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1 transition hover:border-[var(--rh-border-strong)]"
                             >
                               <span className="flex items-center gap-2">
                                 <input
                                   type="checkbox"
-                                  disabled={!h.available}
                                   checked={checked}
                                   onChange={() => togglePicked(h.id)}
                                   className="h-3.5 w-3.5 accent-[var(--rh-accent)]"
@@ -586,7 +678,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                                 </span>
                               </span>
                               <span className="truncate pl-2 text-[10px] text-[var(--rh-muted)]">
-                                {h.available ? h.label : h.reason ?? 'unavailable'}
+                                {h.label}
                               </span>
                             </label>
                           );

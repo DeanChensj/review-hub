@@ -1,5 +1,8 @@
 import type {
+  CommentSeverity,
+  CommentSide,
   CrossCheckResult,
+  DiffFile,
   DraftComment,
   LinkedIssue,
   LocalWorkspaceTarget,
@@ -19,6 +22,7 @@ import {
   GitCompareArrows,
   ListChecks,
   Play,
+  Plus,
   ShieldAlert,
   Sparkles,
   Trash2,
@@ -37,6 +41,7 @@ interface ReviewReportViewProps {
   theme: 'light' | 'dark';
   pr?: PullRequestDetail | null;
   localTarget?: LocalWorkspaceTarget | null;
+  files?: DiffFile[];
   session: ReviewSession | null;
   localState: PrLocalState | null;
   drafts: DraftComment[];
@@ -55,6 +60,13 @@ interface ReviewReportViewProps {
   crossCheckResult: CrossCheckResult | null;
   onJumpToDraft: (draft: DraftComment) => void;
   onJumpToFiles: () => void;
+  onCreateDraft?: (input: {
+    file: string;
+    line: number;
+    side: CommentSide;
+    severity: CommentSeverity;
+    body: string;
+  }) => Promise<void>;
   onUpdateDraft: (
     draftId: string,
     patch: Partial<Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity'>>,
@@ -147,6 +159,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   theme,
   pr = null,
   localTarget = null,
+  files = [],
   session,
   localState,
   drafts,
@@ -161,19 +174,72 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   crossCheckResult,
   onJumpToDraft,
   onJumpToFiles,
+  onCreateDraft,
   onUpdateDraft,
   onDeleteDraft,
 }) => {
   const [traceOpen, setTraceOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [expandedIssueKey, setExpandedIssueKey] = useState<string | null>(null);
+  const [addDraftOpen, setAddDraftOpen] = useState(false);
+  const [newDraftFile, setNewDraftFile] = useState('');
+  const [newDraftLine, setNewDraftLine] = useState('1');
+  const [newDraftSide, setNewDraftSide] = useState<CommentSide>('RIGHT');
+  const [newDraftSeverity, setNewDraftSeverity] =
+    useState<CommentSeverity>('nit');
+  const [newDraftBody, setNewDraftBody] = useState('');
+  const [savingNewDraft, setSavingNewDraft] = useState(false);
+  const [newDraftError, setNewDraftError] = useState<string | null>(null);
   const anyRunning = isRunning || crossCheckRunning;
 
   useEffect(() => {
     setExpandedIssueKey(null);
     setContextOpen(false);
     setTraceOpen(false);
+    setAddDraftOpen(false);
+    setNewDraftFile('');
+    setNewDraftLine('1');
+    setNewDraftSide('RIGHT');
+    setNewDraftSeverity('nit');
+    setNewDraftBody('');
+    setNewDraftError(null);
   }, [pr?.id, localTarget?.id]);
+
+  const effectiveDraftFile = newDraftFile || files[0]?.path || '';
+
+  const resetNewDraftForm = () => {
+    setNewDraftFile('');
+    setNewDraftLine('1');
+    setNewDraftSide('RIGHT');
+    setNewDraftSeverity('nit');
+    setNewDraftBody('');
+    setNewDraftError(null);
+    setAddDraftOpen(false);
+  };
+
+  const handleSubmitNewDraft = async () => {
+    if (!onCreateDraft) return;
+    const trimmedFile = effectiveDraftFile.trim();
+    const trimmedBody = newDraftBody.trim();
+    const parsedLine = Math.max(1, Math.floor(Number(newDraftLine) || 1));
+    if (!trimmedFile || !trimmedBody) return;
+    setSavingNewDraft(true);
+    setNewDraftError(null);
+    try {
+      await onCreateDraft({
+        file: trimmedFile,
+        line: parsedLine,
+        side: newDraftSide,
+        severity: newDraftSeverity,
+        body: trimmedBody,
+      });
+      resetNewDraftForm();
+    } catch (err) {
+      setNewDraftError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingNewDraft(false);
+    }
+  };
 
   const linkedIssues = pr?.linkedIssues ?? [];
   const contextSources = session?.contextSources ?? [];
@@ -664,20 +730,164 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
               </span>
             </div>
 
-            {drafts.length > 0 && (
-              <button
-                type="button"
-                onClick={() => void handleToggleAll(!allEnabled)}
-                className="rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--rh-accent)] transition hover:bg-[var(--rh-accent-soft)]"
-              >
-                {allEnabled ? 'Unselect all' : 'Select all'}
-              </button>
-            )}
+            <div className="flex items-center gap-1.5">
+              {drafts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleAll(!allEnabled)}
+                  className="rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--rh-accent)] transition hover:bg-[var(--rh-accent-soft)]"
+                >
+                  {allEnabled ? 'Unselect all' : 'Select all'}
+                </button>
+              )}
+              {onCreateDraft && (
+                <button
+                  type="button"
+                  onClick={() => setAddDraftOpen((o) => !o)}
+                  aria-expanded={addDraftOpen}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                    addDraftOpen
+                      ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
+                      : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
+                  }`}
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Add Draft</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          {addDraftOpen && onCreateDraft && (
+            <div className="border-b border-[var(--rh-border)] bg-[var(--rh-surface-2)]/45 px-5 py-3 text-xs">
+              <div>
+                {files.length > 0 ? (
+                  <select
+                    value={effectiveDraftFile}
+                    onChange={(e) => setNewDraftFile(e.target.value)}
+                    aria-label="Draft file"
+                    className="w-full min-w-0 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] px-2 py-1 font-mono text-[11px] text-[var(--rh-text)] focus:border-[var(--rh-accent)]"
+                  >
+                    {files.map((f) => (
+                      <option key={f.path} value={f.path}>
+                        {f.path}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={newDraftFile}
+                    onChange={(e) => setNewDraftFile(e.target.value)}
+                    placeholder="path/to/file.ts"
+                    aria-label="Draft file"
+                    className="w-full min-w-0 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] px-2 py-1 font-mono text-[11px] text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)]"
+                  />
+                )}
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <label className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--rh-muted)]">
+                  <span>Line</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={newDraftLine}
+                    onChange={(e) => setNewDraftLine(e.target.value)}
+                    aria-label="Draft line number"
+                    className="w-20 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] px-2 py-1 font-mono text-[11px] tabular-nums text-[var(--rh-text)] focus:border-[var(--rh-accent)]"
+                  />
+                </label>
+                <div className="inline-flex shrink-0 rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] p-0.5">
+                  {(['RIGHT', 'LEFT'] as const).map((sideOpt) => (
+                    <button
+                      key={sideOpt}
+                      type="button"
+                      onClick={() => setNewDraftSide(sideOpt)}
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-medium transition ${
+                        newDraftSide === sideOpt
+                          ? 'bg-[var(--rh-surface-2)] text-[var(--rh-text)]'
+                          : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
+                      }`}
+                    >
+                      {sideOpt}
+                    </button>
+                  ))}
+                </div>
+                <div className="inline-flex shrink-0 rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] p-0.5">
+                  {(['blocking', 'nit', 'style'] as const).map((opt) => {
+                    const active = newDraftSeverity === opt;
+                    const activeCls =
+                      opt === 'blocking'
+                        ? 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
+                        : opt === 'style'
+                          ? 'bg-sky-500/15 text-sky-700 dark:text-sky-400'
+                          : 'bg-amber-500/15 text-amber-700 dark:text-amber-400';
+                    return (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => setNewDraftSeverity(opt)}
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide transition ${
+                          active
+                            ? activeCls
+                            : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <textarea
+                value={newDraftBody}
+                onChange={(e) => setNewDraftBody(e.target.value)}
+                rows={2}
+                autoFocus
+                placeholder="Write a private draft comment… (Cmd/Ctrl+Enter to save)"
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleSubmitNewDraft();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    resetNewDraftForm();
+                  }
+                }}
+                className="mt-2 w-full rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] p-2 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)]"
+              />
+              {newDraftError && (
+                <div className="mt-2 rounded-md border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-600 dark:text-rose-400">
+                  {newDraftError}
+                </div>
+              )}
+              <div className="mt-2 flex justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={resetNewDraftForm}
+                  className="rounded-md border border-[var(--rh-border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--rh-text-secondary)] transition hover:bg-[var(--rh-surface-hover)]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    savingNewDraft ||
+                    !effectiveDraftFile.trim() ||
+                    !newDraftBody.trim()
+                  }
+                  onClick={() => void handleSubmitNewDraft()}
+                  className="rounded-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] disabled:opacity-40"
+                >
+                  Add Draft
+                </button>
+              </div>
+            </div>
+          )}
 
           {drafts.length === 0 ? (
             <div className="px-5 py-4 text-xs text-[var(--rh-muted)]">
-              No local draft comments yet. Run AI review or click <code>+</code> on any diff line in Files.
+              No local draft comments yet. Run AI review, click line numbers in Files to quote to AI, or click <strong>+ Add Draft</strong> above.
             </div>
           ) : (
             <div className="divide-y divide-[var(--rh-border)]">

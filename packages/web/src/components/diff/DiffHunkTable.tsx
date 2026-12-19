@@ -1,5 +1,4 @@
 import type { CommentSide } from '@review-hub/shared';
-import { Plus } from 'lucide-react';
 import React from 'react';
 import type { ParsedDiffLine, SplitDiffRow, WordSegment } from '../../lib/diff.js';
 import { DiffQuote, isLineQuoted } from '../../lib/diff-quotes.js';
@@ -42,7 +41,6 @@ interface DiffHunkTableProps {
     hunkLines: readonly ParsedDiffLine[],
     hIdx: number,
   ) => void;
-  onOpenComposer: (target: { file: string; line: number; side: CommentSide }) => void;
   renderAttachmentRow: (
     key: string,
     colSpan: number,
@@ -81,7 +79,6 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
   quotes,
   canQuote,
   onLineNumberClick,
-  onOpenComposer,
   renderAttachmentRow,
 }) => (
   <div className="border-t border-[var(--rh-border)] first:border-t-0">
@@ -90,7 +87,7 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
     </div>
     <div className="overflow-x-auto">
       {viewMode === 'unified' ? (
-        <table className="w-full border-collapse font-mono text-[12px] leading-5">
+        <table className="min-w-full border-collapse font-mono text-[12px] leading-5">
           <tbody>
             {hunkLines.map((line: ParsedDiffLine, lIdx: number) => {
               const targetLine = line.rightLine ?? line.leftLine;
@@ -156,32 +153,14 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                     >
                       {line.rightLine ?? ''}
                     </td>
-                    <td className="w-6 min-w-[1.5rem] text-center align-middle">
-                      {targetLine !== null && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onOpenComposer({
-                              file: filePath,
-                              line: targetLine,
-                              side: targetSide,
-                            })
-                          }
-                          title="Add private draft on this line"
-                          className="hidden rounded bg-[var(--rh-btn-primary-bg)] p-0.5 text-[var(--rh-btn-primary-text)] group-hover:inline-flex"
-                        >
-                          <Plus className="h-2.5 w-2.5" />
-                        </button>
-                      )}
-                    </td>
-                    <td className="whitespace-pre px-2 py-0.5 align-top">
+                    <td className="whitespace-pre px-2.5 py-0.5 align-top">
                       <span className="select-none opacity-60">{prefix}</span>
                       {line.content}
                     </td>
                   </tr>
                   {renderAttachmentRow(
                     `att-${lIdx}`,
-                    4,
+                    3,
                     filePath,
                     line.leftLine,
                     line.type !== 'del' ? line.rightLine : null,
@@ -195,10 +174,8 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
         <table className="w-full table-fixed border-collapse font-mono text-[12px] leading-5">
           <colgroup>
             <col className="w-10" />
-            <col className="w-5" />
             <col className="w-1/2" />
             <col className="w-10" />
-            <col className="w-5" />
             <col className="w-1/2" />
           </colgroup>
           <tbody>
@@ -253,26 +230,6 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                       {leftLineNum ?? ''}
                     </td>
                     <td
-                      className={`text-center align-middle transition-colors ${leftBgClass}`}
-                    >
-                      {leftLineNum !== null && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onOpenComposer({
-                              file: filePath,
-                              line: leftLineNum,
-                              side: 'LEFT',
-                            })
-                          }
-                          title="Add draft on LEFT line"
-                          className="hidden rounded bg-[var(--rh-btn-primary-bg)] p-0.5 text-[var(--rh-btn-primary-text)] group-hover:inline-flex"
-                        >
-                          <Plus className="h-2.5 w-2.5" />
-                        </button>
-                      )}
-                    </td>
-                    <td
                       className={`whitespace-pre-wrap [overflow-wrap:anywhere] border-r border-[var(--rh-border)] px-2 py-0.5 align-top transition-colors ${leftBgClass}`}
                     >
                       {row.left
@@ -320,26 +277,6 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                       {rightLineNum ?? ''}
                     </td>
                     <td
-                      className={`text-center align-middle transition-colors ${rightBgClass}`}
-                    >
-                      {rightLineNum !== null && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onOpenComposer({
-                              file: filePath,
-                              line: rightLineNum,
-                              side: 'RIGHT',
-                            })
-                          }
-                          title="Add draft on RIGHT line"
-                          className="hidden rounded bg-[var(--rh-btn-primary-bg)] p-0.5 text-[var(--rh-btn-primary-text)] group-hover:inline-flex"
-                        >
-                          <Plus className="h-2.5 w-2.5" />
-                        </button>
-                      )}
-                    </td>
-                    <td
                       className={`whitespace-pre-wrap [overflow-wrap:anywhere] px-2 py-0.5 align-top transition-colors ${rightBgClass}`}
                     >
                       {row.right
@@ -353,7 +290,7 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                   </tr>
                   {renderAttachmentRow(
                     `att-${rIdx}`,
-                    6,
+                    4,
                     filePath,
                     leftLineNum,
                     rightLineNum,

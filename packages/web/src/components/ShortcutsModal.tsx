@@ -6,12 +6,12 @@ interface ShortcutsModalProps {
 
 const SHORTCUTS: Array<{ label: string; keys: string[] }> = [
   { label: 'Next / Prev PR', keys: ['j', 'k'] },
-  { label: 'Switch Tabs (Report / Files)', keys: ['1', '2'] },
+  { label: 'Switch Tabs (Report / Files / Conversation)', keys: ['1', '2', '3'] },
   { label: 'Focus AI Chat Bar', keys: ['c'] },
   { label: 'Star Deep Dive', keys: ['s'] },
   { label: 'Focus Diff', keys: ['d'] },
   { label: 'Save draft / Send chat', keys: ['⌘ / Ctrl + ↵'] },
-  { label: 'Close modal / chat panel', keys: ['Esc'] },
+  { label: 'Close modal', keys: ['Esc'] },
 ];
 
 export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ onClose }) => (

@@ -1,5 +1,12 @@
+import type { DiffFile } from '@review-hub/shared';
 import { describe, expect, it } from 'vitest';
-import { buildSplitRows, computeWordDiff, parsePatchHunks } from './diff.js';
+import {
+  buildSplitRows,
+  computeDefaultCollapsedFiles,
+  computeWordDiff,
+  parsePatchHunks,
+  sortDiffFilesByDrafts,
+} from './diff.js';
 
 describe('web diff utilities', () => {
   it('parses unified patch hunks with accurate left/right line numbers', () => {
@@ -49,5 +56,64 @@ describe('web diff utilities', () => {
 
     const same = computeWordDiff('abc', 'abc');
     expect(same.left).toEqual([{ text: 'abc', changed: false }]);
+  });
+
+  it('sorts drafted files first stably and computes default collapsed state', () => {
+    const makeFile = (path: string): DiffFile => ({
+      path,
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+      patch: '',
+      isBinary: false,
+    });
+
+    const files = [
+      makeFile('a.ts'),
+      makeFile('b.ts'),
+      makeFile('c.ts'),
+      makeFile('d.ts'),
+      makeFile('e.ts'),
+    ];
+    const drafts = new Map<string, number>([
+      ['d.ts', 2],
+      ['b.ts', 1],
+    ]);
+
+    const sorted = sortDiffFilesByDrafts(files, drafts);
+    expect(sorted.map((f) => f.path)).toEqual([
+      'b.ts',
+      'd.ts',
+      'a.ts',
+      'c.ts',
+      'e.ts',
+    ]);
+
+    // With drafts: drafted expanded, others collapsed
+    expect(computeDefaultCollapsedFiles(sorted, drafts)).toEqual({
+      'b.ts': false,
+      'd.ts': false,
+      'a.ts': true,
+      'c.ts': true,
+      'e.ts': true,
+    });
+
+    // Without drafts & <= 4 files: all expanded
+    const fourFiles = files.slice(0, 4);
+    expect(computeDefaultCollapsedFiles(fourFiles, new Map())).toEqual({
+      'a.ts': false,
+      'b.ts': false,
+      'c.ts': false,
+      'd.ts': false,
+    });
+
+    // Without drafts & > 4 files: only first expanded
+    expect(computeDefaultCollapsedFiles(files, new Map())).toEqual({
+      'a.ts': false,
+      'b.ts': true,
+      'c.ts': true,
+      'd.ts': true,
+      'e.ts': true,
+    });
   });
 });

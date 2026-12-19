@@ -10,7 +10,6 @@ import type {
   ReviewCapabilities,
 } from '@review-hub/shared';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { LiveActivityItem } from '../components/ChatPane.js';
 import type { DiffJumpTarget } from '../components/DiffViewer.js';
 import type { StageTab } from '../components/HarnessToolbar.js';
 import type { ThemePreference } from '../components/SettingsMenu.js';
@@ -54,6 +53,10 @@ import {
   triggerVerifyFixes,
   updateDraft,
 } from '../lib/api.js';
+import {
+  deriveConversationState,
+  LiveActivityItem,
+} from '../lib/conversation.js';
 import {
   addOrReplaceQuote,
   DiffQuote,
@@ -176,7 +179,6 @@ export function useReviewHub() {
 
   const [activeTab, setActiveTab] = useState<StageTab>('report');
   const [filesTabVisitSeq, setFilesTabVisitSeq] = useState(0);
-  const [chatExpanded, setChatExpanded] = useState(false);
   const [diffQuotes, setDiffQuotes] = useState<DiffQuote[]>([]);
   const [diffJumpTarget, setDiffJumpTarget] = useState<DiffJumpTarget | null>(null);
 
@@ -538,7 +540,6 @@ export function useReviewHub() {
     isChatRunningRef.current = false;
     setPendingChatQuestion(null);
     setPendingChatAnswer(null);
-    setChatExpanded(false);
     setCrossCheckRunning(false);
     setCrossCheckProgress({});
     setCrossCheckResult(null);
@@ -622,8 +623,9 @@ export function useReviewHub() {
               const remaining = prev.sessions.filter((s) => s.id !== ev.session.id);
               return { ...prev, sessions: [ev.session, ...remaining] };
             });
-            if (isMatchingSession && wasChat && finishedText) {
-              setPendingChatAnswer(finishedText);
+            const fallbackAnswer = finishedText || ev.session.summary?.trim() || '';
+            if (isMatchingSession && wasChat && fallbackAnswer) {
+              setPendingChatAnswer(fallbackAnswer);
             } else {
               setPendingChatQuestion(null);
               setPendingChatAnswer(null);
@@ -750,14 +752,44 @@ export function useReviewHub() {
   const activeSession = bundle?.sessions[0] ?? null;
   const reportSession =
     bundle?.sessions.find((s) => s.mode !== 'chat') ?? activeSession;
-  const activeMessages = activeSession
-    ? (bundle?.messagesBySession[activeSession.id] ?? [])
-    : [];
+  const activeMessages = useMemo(
+    () =>
+      activeSession ? (bundle?.messagesBySession[activeSession.id] ?? []) : [],
+    [activeSession, bundle?.messagesBySession],
+  );
+  const conversationState = useMemo(
+    () =>
+      deriveConversationState({
+        session: activeSession,
+        messages: activeMessages,
+        isChatRunning,
+        pendingQuestion: pendingChatQuestion,
+        pendingAnswer: pendingChatAnswer,
+      }),
+    [
+      activeSession,
+      activeMessages,
+      isChatRunning,
+      pendingChatQuestion,
+      pendingChatAnswer,
+    ],
+  );
+  const conversationTurnCount = conversationState.turnCount;
+  const hasConversation = conversationState.hasContent;
+
+  useEffect(() => {
+    if (activeTab === 'conversation' && !bundleLoading && !hasConversation) {
+      setActiveTab('report');
+    }
+  }, [activeTab, bundleLoading, hasConversation]);
+
+  const effectiveActiveTab: StageTab =
+    activeTab === 'conversation' && !hasConversation ? 'report' : activeTab;
 
   const handleSendChat = useCallback(
     async (q: string) => {
       if (!selectedRef) return;
-      setChatExpanded(true);
+      switchTab('conversation');
       setIsChatRunning(true);
       isChatRunningRef.current = true;
       setPendingChatQuestion(q);
@@ -812,6 +844,7 @@ export function useReviewHub() {
       selectedHarnessId,
       selectedModel,
       selectedModelByHarness,
+      switchTab,
       showToast,
     ],
   );
@@ -844,7 +877,6 @@ export function useReviewHub() {
         setPublishMode(null);
         setShowShortcuts(false);
         setShowPrecisionStats(false);
-        setChatExpanded(false);
         return;
       }
       if (isEditableElement(e.target) || e.metaKey || e.ctrlKey || e.altKey) {
@@ -896,7 +928,6 @@ export function useReviewHub() {
           const next = !prev;
           if (next) {
             switchTab('files');
-            setChatExpanded(false);
           }
           return next;
         });
@@ -909,6 +940,11 @@ export function useReviewHub() {
       } else if (e.key === '2') {
         e.preventDefault();
         switchTab('files');
+      } else if (e.key === '3') {
+        if (hasConversation) {
+          e.preventDefault();
+          switchTab('conversation');
+        }
       } else if (e.key === '?') {
         e.preventDefault();
         setShowShortcuts((prev) => !prev);
@@ -920,6 +956,7 @@ export function useReviewHub() {
     inbox,
     localTargets,
     selectedRef,
+    hasConversation,
     handleToggleStar,
     handleToggleLocalStar,
     switchTab,
@@ -963,6 +1000,7 @@ export function useReviewHub() {
 
   const handleRunReview = useCallback(async () => {
     if (!selectedRef) return;
+    switchTab('report');
     setIsReviewRunning(true);
     setPendingChatAnswer(null);
     setCrossCheckResult(null);
@@ -994,10 +1032,11 @@ export function useReviewHub() {
       setRunningJobId(null);
       showToast(err instanceof Error ? err.message : String(err));
     }
-  }, [selectedRef, selectedHarnessId, selectedModel, showToast]);
+  }, [selectedRef, selectedHarnessId, selectedModel, switchTab, showToast]);
 
   const handleVerifyFixes = useCallback(async () => {
     if (!selectedRef) return;
+    switchTab('report');
     setIsReviewRunning(true);
     setPendingChatAnswer(null);
     setCrossCheckResult(null);
@@ -1034,11 +1073,12 @@ export function useReviewHub() {
       setRunningJobId(null);
       showToast(err instanceof Error ? err.message : String(err));
     }
-  }, [selectedRef, selectedHarnessId, selectedModel, showToast]);
+  }, [selectedRef, selectedHarnessId, selectedModel, switchTab, showToast]);
 
   const handleRunCrossCheck = useCallback(
     async (harnessIds: string[]) => {
       if (!selectedRef) return;
+      switchTab('report');
       setCrossCheckRunning(true);
       setCrossCheckResult(null);
       setCrossCheckProgress(
@@ -1082,7 +1122,7 @@ export function useReviewHub() {
         showToast(err instanceof Error ? err.message : String(err));
       }
     },
-    [selectedRef, selectedModelByHarness, showToast],
+    [selectedRef, selectedModelByHarness, switchTab, showToast],
   );
 
   const handleOpenPrRef = useCallback(async (ref: string) => {
@@ -1413,11 +1453,9 @@ export function useReviewHub() {
     setFocusDiff,
     showShortcuts,
     setShowShortcuts,
-    activeTab,
+    activeTab: effectiveActiveTab,
     switchTab,
     filesTabVisitSeq,
-    chatExpanded,
-    setChatExpanded,
     diffQuotes,
     handleAddDiffQuote,
     handleUpdateQuoteQuestion,
@@ -1443,10 +1481,13 @@ export function useReviewHub() {
     crossCheckProgress,
     crossCheckResult,
     streamingText,
+    liveActivity,
     combinedTraceItems,
     activeSession,
     reportSession,
     activeMessages,
+    conversationTurnCount,
+    hasConversation,
     drafts,
     enabledDraftCount,
     capabilities,

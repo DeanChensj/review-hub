@@ -1,13 +1,16 @@
 import {
+  CheckCircle2,
   ExternalLink,
   GitBranch,
   GitPullRequest,
   Maximize2,
   Minimize2,
   PanelLeftOpen,
+  Send,
   WifiOff,
 } from 'lucide-react';
 import { ChatPane } from './components/ChatPane.js';
+import { ConversationView } from './components/ConversationView.js';
 import { HarnessToolbar } from './components/HarnessToolbar.js';
 import { PrecisionStatsPanel } from './components/PrecisionStatsPanel.js';
 import { PrivateStickyBar } from './components/PrivateStickyBar.js';
@@ -30,6 +33,15 @@ export function App() {
     : prBundle
       ? prBundle.pr.id
       : null;
+  const isLgtmApprove =
+    hub.enabledDraftCount === 0 &&
+    hub.verdict === 'LGTM' &&
+    hub.capabilities.canApprove;
+  const defaultPublishAction = isLgtmApprove
+    ? 'APPROVE'
+    : hub.verdict === 'Needs Work'
+      ? 'REQUEST_CHANGES'
+      : 'COMMENT';
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--rh-bg)] text-[var(--rh-text)]">
@@ -135,7 +147,6 @@ export function App() {
                 const next = !f;
                 if (next) {
                   hub.switchTab('files');
-                  hub.setChatExpanded(false);
                 }
                 return next;
               })
@@ -192,7 +203,7 @@ export function App() {
         </div>
       )}
 
-      {/* Main 2-Column Layout: Collapsible Inbox + 2-Tab Right Stage */}
+      {/* Main 2-Column Layout: Collapsible Inbox + 3-Tab Right Stage */}
       <main className="flex min-h-0 flex-1 overflow-hidden">
         {hub.sidebarOpen && !hub.focusDiff && (
           <ReviewInbox
@@ -243,6 +254,8 @@ export function App() {
               onSelectTab={hub.switchTab}
               changedFilesCount={hub.bundle.diff.files.length}
               draftCount={hub.drafts.length}
+              showConversationTab={hub.hasConversation}
+              conversationCount={hub.conversationTurnCount}
               verdict={hub.verdict}
               harnesses={hub.harnesses}
               selectedHarnessId={hub.selectedHarnessId}
@@ -284,6 +297,7 @@ export function App() {
                   theme={hub.resolvedTheme}
                   pr={prBundle?.pr ?? null}
                   localTarget={localBundle?.target ?? null}
+                  files={hub.bundle.diff.files}
                   session={hub.reportSession}
                   localState={hub.bundle.localState}
                   drafts={hub.drafts}
@@ -298,6 +312,7 @@ export function App() {
                   crossCheckResult={hub.crossCheckResult}
                   onJumpToDraft={hub.handleJumpToDraftFromReport}
                   onJumpToFiles={() => hub.switchTab('files')}
+                  onCreateDraft={hub.handleCreateDraft}
                   onUpdateDraft={hub.handleUpdateDraft}
                   onDeleteDraft={hub.handleDeleteDraft}
                 />
@@ -314,44 +329,70 @@ export function App() {
                   jumpTarget={hub.diffJumpTarget}
                   autoScrollKey={`${activeBundleId}:${hub.filesTabVisitSeq}`}
                   onAddQuote={hub.handleAddDiffQuote}
-                  onCreateDraft={hub.handleCreateDraft}
                   onUpdateDraft={hub.handleUpdateDraft}
                   onDeleteDraft={hub.handleDeleteDraft}
+                />
+              )}
+
+              {hub.activeTab === 'conversation' && hub.hasConversation && (
+                <ConversationView
+                  theme={hub.resolvedTheme}
+                  session={hub.activeSession}
+                  messages={hub.activeMessages}
+                  isChatRunning={hub.isChatRunning}
+                  pendingQuestion={hub.pendingChatQuestion}
+                  pendingAnswer={hub.pendingChatAnswer}
+                  streamingText={hub.streamingText}
+                  liveActivity={hub.liveActivity}
                 />
               )}
             </div>
 
             <ChatPane
-              theme={hub.resolvedTheme}
               targetKind={localBundle ? 'local' : 'pr'}
-              session={hub.activeSession}
-              messages={hub.activeMessages}
               isChatRunning={hub.isChatRunning}
               disabled={hub.isReviewRunning || hub.crossCheckRunning}
-              pendingQuestion={hub.pendingChatQuestion}
-              pendingAnswer={hub.pendingChatAnswer}
-              expanded={hub.chatExpanded}
-              onToggleExpanded={() => hub.setChatExpanded((e) => !e)}
-              onCollapse={() => hub.setChatExpanded(false)}
               inputRef={hub.chatInputRef}
-              showEngineBadge={hub.showEngineBadges}
-              streamingText={hub.streamingText}
               quotes={hub.diffQuotes}
               onUpdateQuoteQuestion={hub.handleUpdateQuoteQuestion}
               onRemoveQuote={hub.handleRemoveQuote}
               onClearQuotes={hub.handleClearQuotes}
+              inlineAction={
+                !localBundle && hub.drafts.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => hub.setPublishMode('publish')}
+                    className="inline-flex h-[32px] shrink-0 items-center gap-1.5 rounded-md bg-[var(--rh-btn-publish-bg)] px-3 text-xs font-medium text-[var(--rh-btn-publish-text)] transition hover:bg-[var(--rh-btn-publish-hover)] active:translate-y-[0.5px]"
+                  >
+                    {isLgtmApprove ? (
+                      <>
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Approve PR
+                      </>
+                    ) : (
+                      <>
+                        <Send className="h-3 w-3" />
+                        Publish Review
+                      </>
+                    )}
+                  </button>
+                ) : undefined
+              }
               onSendMessage={hub.handleSendChat}
               onCancel={hub.handleCancelActive}
             />
 
-            <PrivateStickyBar
-              enabledCount={hub.enabledDraftCount}
-              totalCount={hub.drafts.length}
-              capabilities={hub.capabilities}
-              onSavePending={() => hub.setPublishMode('pending')}
-              onPublish={() => hub.setPublishMode('publish')}
-              onCopyFixPrompt={() => void hub.handleCopyFixPrompt()}
-            />
+            {hub.drafts.length > 0 && (
+              <PrivateStickyBar
+                enabledCount={hub.enabledDraftCount}
+                totalCount={hub.drafts.length}
+                verdict={hub.verdict}
+                capabilities={hub.capabilities}
+                onSavePending={() => hub.setPublishMode('pending')}
+                onPublish={() => hub.setPublishMode('publish')}
+                onCopyFixPrompt={() => void hub.handleCopyFixPrompt()}
+              />
+            )}
           </div>
         ) : (
           <div className="flex flex-1 items-center justify-center p-6">
@@ -397,6 +438,7 @@ export function App() {
           suggestedResolveThreadIds={prBundle.suggestedResolveThreadIds}
           defaultBody={hub.reportSession?.summary ?? hub.activeSession?.summary ?? ''}
           canApprove={hub.capabilities.canApprove}
+          defaultAction={defaultPublishAction}
           onClose={() => hub.setPublishMode(null)}
           onConfirmPending={hub.handleConfirmPending}
           onConfirmPublish={hub.handleConfirmPublish}
@@ -412,7 +454,7 @@ export function App() {
       )}
 
       {hub.toast && (
-        <div className="rh-popover-in fixed bottom-28 right-4 z-50 max-w-sm rounded-lg border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] px-3.5 py-2 text-xs text-[var(--rh-text)] shadow-[var(--rh-shadow-popover)]">
+        <div className="rh-popover-in fixed bottom-16 right-4 z-50 max-w-sm rounded-lg border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] px-3.5 py-2 text-xs text-[var(--rh-text)] shadow-[var(--rh-shadow-popover)]">
           {hub.toast}
         </div>
       )}

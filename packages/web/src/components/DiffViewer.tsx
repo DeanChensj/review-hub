@@ -1,5 +1,4 @@
 import type {
-  CommentSeverity,
   CommentSide,
   DiffFile,
   DraftComment,
@@ -7,10 +6,15 @@ import type {
 } from '@review-hub/shared';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { buildSplitRows, ParsedDiffLine, parsePatchHunks } from '../lib/diff.js';
+import {
+  buildSplitRows,
+  computeDefaultCollapsedFiles,
+  ParsedDiffLine,
+  parsePatchHunks,
+  sortDiffFilesByDrafts,
+} from '../lib/diff.js';
 import type { DiffQuote, DiffQuoteInput } from '../lib/diff-quotes.js';
 import { DiffHunkTable } from './diff/DiffHunkTable.js';
-import { ComposerTarget, DiffInlineComposer } from './diff/DiffInlineComposer.js';
 import { DiffThreadBox } from './diff/DiffThreadBox.js';
 import { DiffToolbar } from './diff/DiffToolbar.js';
 import { InlineDraftStrip } from './InlineDraftStrip.js';
@@ -33,13 +37,6 @@ interface DiffViewerProps {
   autoScrollKey?: string;
   onActiveFileChange?: (filePath: string) => void;
   onAddQuote?: (input: DiffQuoteInput) => void;
-  onCreateDraft: (input: {
-    file: string;
-    line: number;
-    side: CommentSide;
-    severity: CommentSeverity;
-    body: string;
-  }) => Promise<void>;
   onUpdateDraft: (
     draftId: string,
     patch: Partial<Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity'>>,
@@ -109,14 +106,14 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   autoScrollKey,
   onActiveFileChange,
   onAddQuote,
-  onCreateDraft,
   onUpdateDraft,
   onDeleteDraft,
 }) => {
-  const [preferredMode, setPreferredMode] = useState<'split' | 'unified'>('split');
+  const [preferredMode, setPreferredMode] = useState<'split' | 'unified'>('unified');
   const [containerWidth, setContainerWidth] = useState(0);
-  const [collapsedFiles, setCollapsedFiles] = useState<Record<string, boolean>>({});
-  const [composer, setComposer] = useState<ComposerTarget | null>(null);
+  const [collapsedOverrides, setCollapsedOverrides] = useState<
+    Record<string, boolean>
+  >({});
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
 
@@ -173,9 +170,47 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     return map;
   }, [threads]);
 
+  const draftCountByFile = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const d of drafts) counts.set(d.file, (counts.get(d.file) ?? 0) + 1);
+    return counts;
+  }, [drafts]);
+
+  const sortedFiles = useMemo(
+    () => sortDiffFilesByDrafts(files, draftCountByFile),
+    [files, draftCountByFile],
+  );
+
+  const defaultCollapsed = useMemo(
+    () => computeDefaultCollapsedFiles(sortedFiles, draftCountByFile),
+    [sortedFiles, draftCountByFile],
+  );
+
+  const isFileCollapsed = useCallback(
+    (path: string) => collapsedOverrides[path] ?? defaultCollapsed[path] ?? false,
+    [collapsedOverrides, defaultCollapsed],
+  );
+
+  const hasCollapsedFiles = useMemo(
+    () => sortedFiles.some((f) => isFileCollapsed(f.path)),
+    [sortedFiles, isFileCollapsed],
+  );
+
+  const handleExpandAll = useCallback(() => {
+    const next: Record<string, boolean> = {};
+    for (const f of sortedFiles) next[f.path] = false;
+    setCollapsedOverrides(next);
+  }, [sortedFiles]);
+
+  const handleCollapseAll = useCallback(() => {
+    const next: Record<string, boolean> = {};
+    for (const f of sortedFiles) next[f.path] = true;
+    setCollapsedOverrides(next);
+  }, [sortedFiles]);
+
   const parsedFiles = useMemo(
     () =>
-      files.map((file) => {
+      sortedFiles.map((file) => {
         const hunks = file.isBinary ? [] : parsePatchHunks(file.patch);
         const renderedKeys = new Set<string>();
         const splitHunks = hunks.map((hunk) => {
@@ -196,7 +231,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
         );
         return { file, hunks: splitHunks, outOfHunkDrafts };
       }),
-    [files, drafts],
+    [sortedFiles, drafts],
   );
 
   const snippetByKey = useMemo(() => {
@@ -269,14 +304,17 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     [onAddQuote, snippetByKey],
   );
 
-  const filePathSet = useMemo(() => new Set(files.map((f) => f.path)), [files]);
+  const filePathSet = useMemo(
+    () => new Set(sortedFiles.map((f) => f.path)),
+    [sortedFiles],
+  );
   const unmatchedFileDrafts = useMemo(
     () => drafts.filter((d) => !filePathSet.has(d.file)),
     [drafts, filePathSet],
   );
 
   const orderedDrafts = useMemo(() => {
-    const fileOrder = new Map(files.map((f, idx) => [f.path, idx]));
+    const fileOrder = new Map(sortedFiles.map((f, idx) => [f.path, idx]));
     return [...drafts].sort((a, b) => {
       const fa = fileOrder.get(a.file) ?? Number.MAX_SAFE_INTEGER;
       const fb = fileOrder.get(b.file) ?? Number.MAX_SAFE_INTEGER;
@@ -285,7 +323,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
       if (a.side !== b.side) return a.side === 'LEFT' ? -1 : 1;
       return a.createdAt.localeCompare(b.createdAt);
     });
-  }, [drafts, files]);
+  }, [drafts, sortedFiles]);
 
   const scrollToElementById = useCallback(
     (elementId: string, block: ScrollLogicalPosition = 'center') => {
@@ -302,16 +340,10 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     [],
   );
 
-  const draftCountByFile = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const d of drafts) counts.set(d.file, (counts.get(d.file) ?? 0) + 1);
-    return counts;
-  }, [drafts]);
-
   const jumpToDraft = useCallback(
     (draft: DraftComment) => {
-      setCollapsedFiles((prev) =>
-        prev[draft.file] ? { ...prev, [draft.file]: false } : prev,
+      setCollapsedOverrides((prev) =>
+        prev[draft.file] === false ? prev : { ...prev, [draft.file]: false },
       );
       setActiveDraftId(draft.id);
       setActiveFilePath(draft.file);
@@ -323,8 +355,8 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
 
   const jumpToFile = useCallback(
     (filePath: string) => {
-      setCollapsedFiles((prev) =>
-        prev[filePath] ? { ...prev, [filePath]: false } : prev,
+      setCollapsedOverrides((prev) =>
+        prev[filePath] === false ? prev : { ...prev, [filePath]: false },
       );
       setActiveFilePath(filePath);
       onActiveFileChange?.(filePath);
@@ -352,8 +384,10 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
       }
     }
     if (jumpTarget.file && jumpTarget.line !== undefined && jumpTarget.side) {
-      setCollapsedFiles((prev) =>
-        prev[jumpTarget.file!] ? { ...prev, [jumpTarget.file!]: false } : prev,
+      setCollapsedOverrides((prev) =>
+        prev[jumpTarget.file!] === false
+          ? prev
+          : { ...prev, [jumpTarget.file!]: false },
       );
       setActiveFilePath(jumpTarget.file);
       onActiveFileChange?.(jumpTarget.file);
@@ -432,24 +466,6 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
           />,
         ),
       );
-      if (
-        composer &&
-        composer.file === filePath &&
-        composer.line === line &&
-        composer.side === side
-      ) {
-        items.push(
-          <DiffInlineComposer
-            key={`composer-${side}`}
-            target={composer}
-            onCancel={() => setComposer(null)}
-            onSubmit={async (severity, body) => {
-              await onCreateDraft({ ...composer, severity, body });
-              setComposer(null);
-            }}
-          />,
-        );
-      }
     }
     if (items.length === 0) return null;
     return (
@@ -471,10 +487,13 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   return (
     <div ref={rootRef} className="flex flex-col">
       <DiffToolbar
-        files={files}
+        files={sortedFiles}
         draftCountByFile={draftCountByFile}
         activeFilePath={activeFilePath}
         onJumpToFile={jumpToFile}
+        hasCollapsedFiles={hasCollapsedFiles}
+        onExpandAll={handleExpandAll}
+        onCollapseAll={handleCollapseAll}
         orderedDraftCount={orderedDrafts.length}
         activeDraftIndex={activeDraftIndex}
         onStepDraft={stepDraft}
@@ -485,7 +504,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
 
       <div className="space-y-3 p-3.5">
         {parsedFiles.map(({ file, hunks, outOfHunkDrafts }) => {
-          const collapsed = !!collapsedFiles[file.path];
+          const collapsed = isFileCollapsed(file.path);
           const badge = statusBadge(file.status);
           const fileDraftCount = draftCountByFile.get(file.path) ?? 0;
 
@@ -498,12 +517,14 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  setCollapsedFiles((prev) => ({
+                  setCollapsedOverrides((prev) => ({
                     ...prev,
-                    [file.path]: !prev[file.path],
+                    [file.path]: !isFileCollapsed(file.path),
                   }))
                 }
-                className="flex w-full items-center justify-between border-b border-[var(--rh-border)] bg-[var(--rh-surface-2)]/55 px-3 py-2 text-left transition hover:bg-[var(--rh-surface-2)]"
+                className={`flex w-full items-center justify-between bg-[var(--rh-surface-2)]/55 px-3 py-2 text-left transition hover:bg-[var(--rh-surface-2)] ${
+                  collapsed ? '' : 'border-b border-[var(--rh-border)]'
+                }`}
               >
                 <div className="flex min-w-0 items-center gap-2">
                   {collapsed ? (
@@ -580,7 +601,6 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                     quotes={quotes}
                     canQuote={Boolean(onAddQuote)}
                     onLineNumberClick={handleLineNumberClick}
-                    onOpenComposer={setComposer}
                     renderAttachmentRow={renderAttachmentRow}
                   />
                 ))}

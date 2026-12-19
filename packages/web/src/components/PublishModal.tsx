@@ -14,6 +14,7 @@ interface PublishModalProps {
   suggestedResolveThreadIds?: string[];
   defaultBody?: string;
   canApprove?: boolean;
+  defaultAction?: Exclude<PublishReviewAction, 'PENDING'>;
   onConfirmPending: (body: string, draftIds: string[]) => Promise<void>;
   onConfirmPublish: (input: {
     action: Exclude<PublishReviewAction, 'PENDING'>;
@@ -32,6 +33,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   suggestedResolveThreadIds = [],
   defaultBody = '',
   canApprove = true,
+  defaultAction = 'COMMENT',
   onConfirmPending,
   onConfirmPublish,
   onClose,
@@ -40,8 +42,9 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   const unresolvedThreads = threads.filter((t) => !t.isResolved);
   const suggestedSet = new Set(suggestedResolveThreadIds);
 
-  const [action, setAction] =
-    useState<Exclude<PublishReviewAction, 'PENDING'>>('COMMENT');
+  const [action, setAction] = useState<Exclude<PublishReviewAction, 'PENDING'>>(
+    !canApprove && defaultAction === 'APPROVE' ? 'COMMENT' : defaultAction,
+  );
   const [body, setBody] = useState(defaultBody);
   const [resolveIds, setResolveIds] = useState<string[]>(() =>
     unresolvedThreads.filter((t) => suggestedSet.has(t.id)).map((t) => t.id),
@@ -270,7 +273,11 @@ export const PublishModal: React.FC<PublishModalProps> = ({
               ? 'Syncing...'
               : mode === 'pending'
                 ? 'Confirm Save Pending'
-                : 'Confirm Publish'}
+                : action === 'APPROVE'
+                  ? 'Confirm Approve'
+                  : action === 'REQUEST_CHANGES'
+                    ? 'Confirm Request Changes'
+                    : 'Confirm Publish'}
           </button>
         </div>
       </div>
