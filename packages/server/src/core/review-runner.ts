@@ -77,6 +77,7 @@ export interface RunPrReviewOptions {
   harnessId?: string;
   model?: string;
   perspective?: ReviewPerspective;
+  focus?: string;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
   mode?: ReviewSessionMode;
@@ -89,6 +90,7 @@ export interface RunLocalReviewOptions {
   diff: PullRequestDiff;
   harnessId?: string;
   model?: string;
+  focus?: string;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
   mode?: ReviewSessionMode;
@@ -104,6 +106,7 @@ export interface CrossCheckPullRequestOptions {
   model?: string;
   models?: Record<string, string>;
   perspective?: ReviewPerspective;
+  focus?: string;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
 }
@@ -114,6 +117,7 @@ export interface CrossCheckLocalTargetOptions {
   harnessIds: string[];
   model?: string;
   models?: Record<string, string>;
+  focus?: string;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
 }
@@ -420,6 +424,7 @@ export class ReviewRunner {
     opts: {
       harnessId?: string;
       model?: string;
+      focus?: string;
       signal?: AbortSignal;
       onEvent?: (event: StreamEvent) => void;
       mode?: ReviewSessionMode;
@@ -433,6 +438,7 @@ export class ReviewRunner {
     const prompt = buildInitialReviewPrompt({
       target,
       perspective,
+      focus: opts.focus,
       diff,
       threads,
       rules,
@@ -789,6 +795,7 @@ export class ReviewRunner {
       harnessIds: string[];
       model?: string;
       models?: Record<string, string>;
+      focus?: string;
       signal?: AbortSignal;
       onEvent?: (event: StreamEvent) => void;
     },
@@ -816,6 +823,7 @@ export class ReviewRunner {
           const result = await this.runReviewContext(preparedContext, {
             harnessId,
             model: opts.models?.[harnessId] ?? opts.model,
+            focus: opts.focus,
             signal: opts.signal,
             mode: 'crosscheck',
             skipDraftSync: true,

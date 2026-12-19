@@ -30,6 +30,7 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import { sanitizeUrl } from '../lib/markdown.js';
@@ -61,6 +62,8 @@ interface ReviewReportViewProps {
     headSha: string;
   } | null;
   onRunReview?: () => Promise<void>;
+  reviewFocus?: string;
+  onChangeReviewFocus?: (value: string) => void;
   onVerifyFixes?: () => Promise<void>;
   onRetryWithHarness?: (
     harnessId: string,
@@ -182,6 +185,8 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   lastJobError = null,
   deltaInfo = null,
   onRunReview,
+  reviewFocus = '',
+  onChangeReviewFocus,
   onVerifyFixes,
   onRetryWithHarness,
   streamingText,
@@ -801,14 +806,45 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                     : 'Runs your selected agent in an isolated read-only git worktree. Findings stay private in local SQLite until you publish.'}
               </p>
               {onRunReview && !(localTarget && localTarget.changedFiles === 0) && (
-                <button
-                  type="button"
-                  onClick={() => void onRunReview()}
-                  className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-[var(--rh-btn-primary-bg)] px-3.5 py-1.5 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
-                >
-                  <Play className="h-3 w-3" />
-                  <span>Run Review</span>
-                </button>
+                <div className="mx-auto mt-4 flex max-w-md flex-col items-center gap-2.5">
+                  {onChangeReviewFocus && (
+                    <div className="relative w-full">
+                      <input
+                        type="text"
+                        value={reviewFocus}
+                        maxLength={2000}
+                        onChange={(e) => onChangeReviewFocus(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            void onRunReview();
+                          }
+                        }}
+                        placeholder="Optional focus (e.g. concurrency, migrations, skip test nits)..."
+                        aria-label="Optional pre-review focus instructions"
+                        className="w-full rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-3 py-1.5 pr-7 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)] focus:outline-none"
+                      />
+                      {reviewFocus && (
+                        <button
+                          type="button"
+                          onClick={() => onChangeReviewFocus('')}
+                          aria-label="Clear review focus"
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void onRunReview()}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--rh-btn-primary-bg)] px-3.5 py-1.5 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
+                  >
+                    <Play className="h-3 w-3" />
+                    <span>Run Review</span>
+                  </button>
+                </div>
               )}
             </section>
           )

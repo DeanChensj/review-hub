@@ -30,6 +30,7 @@ const StarPrSchema = z.object({
 const TriggerReviewSchema = z.object({
   harnessId: z.string().optional(),
   model: z.string().optional(),
+  focus: z.string().trim().max(2000).optional(),
 });
 
 const VerifyFixesSchema = z.object({
@@ -45,6 +46,7 @@ const CrossCheckSchema = z.object({
   harnessIds: z.array(z.string().min(1)).min(2).max(4),
   model: z.string().optional(),
   models: z.record(z.string(), z.string().trim().min(1)).optional(),
+  focus: z.string().trim().max(2000).optional(),
 });
 
 const ChatPrSchema = z.object({
@@ -195,6 +197,7 @@ export async function handlePrRoutes(
         number,
         harnessId: body.harnessId,
         model: body.model,
+        focus: body.focus || undefined,
         perspective: isAuthoredByMe ? 'self' : 'peer',
         signal: controller.signal,
         onEvent,
@@ -252,6 +255,7 @@ export async function handlePrRoutes(
         harnessIds: body.harnessIds,
         model: body.model,
         models: body.models,
+        focus: body.focus || undefined,
         signal: controller.signal,
         onEvent,
       });

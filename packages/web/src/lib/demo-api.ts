@@ -295,7 +295,7 @@ export async function demoTriggerPrReview(
   owner: string,
   repo: string,
   number: number,
-  input: { harnessId?: string },
+  input: { harnessId?: string; focus?: string },
   opts?: { markVerified?: boolean },
 ): Promise<{ started: boolean; jobId: string; prId: string }> {
   const fixture = findPr(owner, repo, number);
@@ -402,7 +402,7 @@ export async function demoTriggerCrossCheck(
   owner: string,
   repo: string,
   number: number,
-  input: { harnessIds: string[] },
+  input: { harnessIds: string[]; focus?: string },
 ): Promise<{ started: boolean; jobId: string; prId: string; harnessIds: string[] }> {
   const fixture = findPr(owner, repo, number);
   if (!fixture) {

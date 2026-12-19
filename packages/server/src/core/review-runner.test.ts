@@ -199,10 +199,13 @@ describe('ReviewRunner', () => {
       owner: 'acme',
       repo: 'demo',
       number: 1,
+      focus: 'Prioritize auth checks and null handling.',
     });
 
     expect(turn1.rules.files.map((f) => f.relativePath)).toEqual(['AGENTS.md']);
     expect(prompts[0]).toContain('Always check error handling.');
+    expect(prompts[0]).toContain('## Reviewer Focus Instructions');
+    expect(prompts[0]).toContain('Prioritize auth checks and null handling.');
     expect(turn1.actionPlan?.verdict).toBe('LGTM with Nits');
     expect(turn1.drafts).toHaveLength(1);
     expect(turn1.session.walkthroughMarkdown).toBe('Turn 1 summary & walkthrough.');

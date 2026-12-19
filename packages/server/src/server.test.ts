@@ -1332,4 +1332,16 @@ describe('ReviewHubServer', () => {
       await new Promise((r) => setTimeout(r, 25));
     }
   });
+
+  it('rejects overly long pre-review focus strings with 400', async () => {
+    const res = await fetch(`${baseUrl}/api/prs/acme/app/7/review`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ focus: 'x'.repeat(2001) }),
+    });
+    expect(res.status).toBe(400);
+  });
 });

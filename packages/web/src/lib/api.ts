@@ -260,7 +260,13 @@ export function setLocalTargetStarred(
 
 export function triggerLocalReview(
   workspaceId: string,
-  input: { mode?: LocalDiffMode; base?: string; harnessId?: string; model?: string },
+  input: {
+    mode?: LocalDiffMode;
+    base?: string;
+    harnessId?: string;
+    model?: string;
+    focus?: string;
+  },
 ): Promise<{ started: boolean; jobId: string; prId: string }> {
   if (isStaticDemoMode()) return demoApi.demoTriggerLocalReview();
   return apiRequest(
@@ -300,6 +306,7 @@ export function triggerLocalCrossCheck(
     harnessIds: string[];
     model?: string;
     models?: Record<string, string>;
+    focus?: string;
   },
 ): Promise<{ started: boolean; jobId: string; prId: string; harnessIds: string[] }> {
   if (isStaticDemoMode()) return demoApi.demoTriggerLocalCrossCheck();
@@ -430,7 +437,7 @@ export function triggerPrReview(
   owner: string,
   repo: string,
   number: number,
-  input: { harnessId?: string; model?: string },
+  input: { harnessId?: string; model?: string; focus?: string },
 ): Promise<{ started: boolean; jobId: string; prId: string }> {
   if (isStaticDemoMode()) return demoApi.demoTriggerPrReview(owner, repo, number, input);
   return apiRequest(
@@ -479,6 +486,7 @@ export function triggerCrossCheck(
     harnessIds: string[];
     model?: string;
     models?: Record<string, string>;
+    focus?: string;
   },
 ): Promise<{ started: boolean; jobId: string; prId: string; harnessIds: string[] }> {
   if (isStaticDemoMode()) return demoApi.demoTriggerCrossCheck(owner, repo, number, input);

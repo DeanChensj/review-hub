@@ -60,7 +60,11 @@ import {
   DiffQuote,
   DiffQuoteInput,
 } from '../lib/diff-quotes.js';
-import { buildFixPrompt } from '../lib/fix-prompt.js';
+import {
+  buildFixPrompt,
+  countFixPromptItems,
+  selectUnresolvedThreads,
+} from '../lib/fix-prompt.js';
 import { findNextNeedsReviewPr } from '../lib/inbox-view.js';
 import {
   applyBatchProgressEvent,
@@ -300,6 +304,13 @@ export function useReviewHub() {
 
   const [publishMode, setPublishMode] = useState<'pending' | 'publish' | null>(null);
   const [showPrecisionStats, setShowPrecisionStats] = useState(false);
+  const [includeThreadsInFixPrompt, setIncludeThreadsInFixPrompt] =
+    useState(true);
+  const [reviewFocusByPrId, setReviewFocusByPrId] = useState<
+    Record<string, string>
+  >({});
+  const reviewFocusByPrIdRef = useRef(reviewFocusByPrId);
+  reviewFocusByPrIdRef.current = reviewFocusByPrId;
   const [toast, setToast] = useState<string | null>(null);
 
   const selectedRefCurrent = useRef(selectedRef);
@@ -1411,6 +1422,22 @@ export function useReviewHub() {
     return isReviewRunning ? liveActivity : [];
   }, [reportSession, isReviewRunning, isChatRunning, runningSessionId, liveActivity]);
 
+  const handleChangeReviewFocus = useCallback((value: string) => {
+    const cur = selectedRefCurrent.current;
+    if (!cur) return;
+    setReviewFocusByPrId((prev) => ({ ...prev, [cur.prId]: value }));
+  }, []);
+
+  const reviewFocus = selectedRef ? (reviewFocusByPrId[selectedRef.prId] ?? '') : '';
+
+  const unresolvedThreadCount = useMemo(
+    () =>
+      bundle && !isLocalBundle(bundle)
+        ? selectUnresolvedThreads(bundle.threads).length
+        : 0,
+    [bundle],
+  );
+
   const runReviewForHarness = useCallback(
     async (harnessId: string, mode: 'review' | 'verify' = 'review') => {
       const target = selectedRef;
@@ -1458,6 +1485,8 @@ export function useReviewHub() {
               : 'Started incremental fix verification',
           );
         } else {
+          const focus =
+            reviewFocusByPrIdRef.current[targetPrId]?.trim() || undefined;
           const started =
             target.kind === 'local'
               ? await triggerLocalReview(target.workspaceId, {
@@ -1465,6 +1494,7 @@ export function useReviewHub() {
                   base: target.baseRef,
                   harnessId,
                   model,
+                  ...(focus ? { focus } : {}),
                 })
               : await triggerPrReview(
                   target.owner,
@@ -1473,6 +1503,7 @@ export function useReviewHub() {
                   {
                     harnessId,
                     model,
+                    ...(focus ? { focus } : {}),
                   },
                 );
           patchPrJob(targetPrId, (prev) =>
@@ -1539,6 +1570,8 @@ export function useReviewHub() {
             perHarnessModels[id] = m;
           }
         }
+        const focus =
+          reviewFocusByPrIdRef.current[targetPrId]?.trim() || undefined;
         const started =
           target.kind === 'local'
             ? await triggerLocalCrossCheck(target.workspaceId, {
@@ -1548,6 +1581,7 @@ export function useReviewHub() {
                 ...(Object.keys(perHarnessModels).length > 0
                   ? { models: perHarnessModels }
                   : {}),
+                ...(focus ? { focus } : {}),
               })
             : await triggerCrossCheck(
                 target.owner,
@@ -1558,6 +1592,7 @@ export function useReviewHub() {
                   ...(Object.keys(perHarnessModels).length > 0
                     ? { models: perHarnessModels }
                     : {}),
+                  ...(focus ? { focus } : {}),
                 },
               );
         patchPrJob(targetPrId, (prev) =>
@@ -1896,7 +1931,10 @@ export function useReviewHub() {
 
   const handleCopyFixPrompt = useCallback(async () => {
     if (!bundle) return;
-    const prompt = isLocalBundle(bundle)
+    const isLocal = isLocalBundle(bundle);
+    const includedThreads =
+      !isLocal && includeThreadsInFixPrompt ? bundle.threads : [];
+    const prompt = isLocal
       ? buildFixPrompt({
           title: `${bundle.target.repoName} (${bundle.target.branch})`,
           contextLine: `${bundle.target.diffMode} diff vs ${bundle.target.baseRef}`,
@@ -1906,19 +1944,26 @@ export function useReviewHub() {
           title: `${bundle.pr.owner}/${bundle.pr.repo}#${bundle.pr.number} — ${bundle.pr.title}`,
           contextLine: `${bundle.pr.headRef} -> ${bundle.pr.baseRef}`,
           drafts: bundle.drafts,
+          threads: includedThreads,
         });
     if (!prompt) {
-      showToast('No enabled findings to copy');
+      showToast('No enabled findings or open GitHub threads to copy');
       return;
     }
     try {
       await navigator.clipboard.writeText(prompt);
-      const count = bundle.drafts.filter((d) => d.enabled).length;
-      showToast(`Copied Fix Prompt (${count} finding${count === 1 ? '' : 's'})`);
+      const counts = countFixPromptItems(bundle.drafts, includedThreads);
+      const label =
+        counts.enabledDraftCount > 0 && counts.unresolvedThreadCount > 0
+          ? `${counts.enabledDraftCount} finding${counts.enabledDraftCount === 1 ? '' : 's'} + ${counts.unresolvedThreadCount} GH thread${counts.unresolvedThreadCount === 1 ? '' : 's'}`
+          : counts.unresolvedThreadCount > 0
+            ? `${counts.unresolvedThreadCount} GH thread${counts.unresolvedThreadCount === 1 ? '' : 's'}`
+            : `${counts.enabledDraftCount} finding${counts.enabledDraftCount === 1 ? '' : 's'}`;
+      showToast(`Copied Fix Prompt (${label})`);
     } catch {
       showToast('Failed to copy Fix Prompt to clipboard');
     }
-  }, [bundle, showToast]);
+  }, [bundle, includeThreadsInFixPrompt, showToast]);
 
   const handleCopyReport = useCallback(async () => {
     if (!bundle) return;
@@ -2066,6 +2111,11 @@ export function useReviewHub() {
     hasConversation,
     drafts,
     enabledDraftCount,
+    unresolvedThreadCount,
+    includeThreadsInFixPrompt,
+    setIncludeThreadsInFixPrompt,
+    reviewFocus,
+    handleChangeReviewFocus,
     capabilities,
     showEngineBadges,
     verdict,

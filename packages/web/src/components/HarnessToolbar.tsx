@@ -55,6 +55,8 @@ interface HarnessToolbarProps {
   lastReviewedSha?: string | null;
   onVerifyFixes?: () => Promise<void>;
   onRunReview: () => Promise<void>;
+  reviewFocus?: string;
+  onChangeReviewFocus?: (value: string) => void;
   onCancelReview: () => Promise<void>;
   onRunCrossCheck: (harnessIds: string[]) => Promise<void>;
   localTarget?: LocalWorkspaceTarget | null;
@@ -109,6 +111,8 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   lastReviewedSha = null,
   onVerifyFixes,
   onRunReview,
+  reviewFocus = '',
+  onChangeReviewFocus,
   onCancelReview,
   onRunCrossCheck,
   localTarget = null,
@@ -234,9 +238,13 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
     if (!selectedModel) return '';
     return models.find((m) => m.id === selectedModel)?.label ?? selectedModel;
   }, [models, selectedModel]);
+  const trimmedFocus = reviewFocus.trim();
+  const focusHint = trimmedFocus
+    ? ` · Focus: ${trimmedFocus.slice(0, 60)}${trimmedFocus.length > 60 ? '...' : ''}`
+    : '';
   const runReviewTitle = selectedModelLabel
-    ? `Run review with ${selectedHarnessId} · ${selectedModelLabel}`
-    : `Run review with ${selectedHarnessId}`;
+    ? `Run review with ${selectedHarnessId} · ${selectedModelLabel}${focusHint}`
+    : `Run review with ${selectedHarnessId}${focusHint}`;
 
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-2.5 sm:px-3">
@@ -551,6 +559,12 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                   ? `${selectedHarnessId} · ${selectedModelLabel}`
                   : selectedHarnessId}
               </span>
+              {trimmedFocus && (
+                <span
+                  title={`Custom review focus active: ${trimmedFocus}`}
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--rh-accent)]"
+                />
+              )}
               <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
             </button>
             <button
@@ -704,6 +718,34 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                     error={modelsError}
                     onRefresh={onRefreshModels}
                   />
+
+                  {onChangeReviewFocus && (
+                    <div>
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
+                          Review Focus (optional)
+                        </span>
+                        {reviewFocus && (
+                          <button
+                            type="button"
+                            onClick={() => onChangeReviewFocus('')}
+                            className="text-[10px] font-medium text-[var(--rh-muted)] transition hover:text-[var(--rh-text)]"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="text"
+                        value={reviewFocus}
+                        maxLength={2000}
+                        onChange={(e) => onChangeReviewFocus(e.target.value)}
+                        placeholder="e.g. concurrency, skip test nits..."
+                        aria-label="Pre-review focus instructions"
+                        className="w-full rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-[11px] text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)] focus:outline-none"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="my-3 border-t border-[var(--rh-border)]" />

@@ -50,6 +50,7 @@ const LocalReviewBodySchema = z.object({
   base: z.string().trim().min(1).optional(),
   harnessId: z.string().optional(),
   model: z.string().optional(),
+  focus: z.string().trim().max(2000).optional(),
 });
 
 const LocalVerifyBodySchema = z.object({
@@ -65,6 +66,7 @@ const LocalCrossCheckBodySchema = z.object({
   harnessIds: z.array(z.string().min(1)).min(2).max(4),
   model: z.string().optional(),
   models: z.record(z.string(), z.string().trim().min(1)).optional(),
+  focus: z.string().trim().max(2000).optional(),
 });
 
 const LocalChatBodySchema = z.object({
@@ -383,6 +385,7 @@ export async function handleLocalRoutes(
         diff,
         harnessId: body.harnessId,
         model: body.model,
+        focus: body.focus || undefined,
         signal: controller.signal,
         onEvent,
       });
@@ -471,6 +474,7 @@ export async function handleLocalRoutes(
         harnessIds: body.harnessIds,
         model: body.model,
         models: body.models,
+        focus: body.focus || undefined,
         signal: controller.signal,
         onEvent,
       });

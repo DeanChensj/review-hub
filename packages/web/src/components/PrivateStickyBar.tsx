@@ -7,6 +7,9 @@ interface PrivateStickyBarProps {
   totalCount: number;
   verdict: ReviewVerdict | null;
   capabilities?: ReviewCapabilities;
+  unresolvedThreadCount?: number;
+  includeThreadsInFixPrompt?: boolean;
+  onToggleIncludeThreadsInFixPrompt?: (include: boolean) => void;
   onSavePending: () => void;
   onPublish: () => void;
   onCopyFixPrompt: () => void;
@@ -25,12 +28,18 @@ export const PrivateStickyBar: React.FC<PrivateStickyBarProps> = ({
   totalCount,
   verdict,
   capabilities = DEFAULT_CAPABILITIES,
+  unresolvedThreadCount = 0,
+  includeThreadsInFixPrompt = true,
+  onToggleIncludeThreadsInFixPrompt,
   onSavePending,
   onPublish,
   onCopyFixPrompt,
 }) => {
   const isLocal = !capabilities.canPublishToForge;
   const isSelfReview = capabilities.defaultPerspective === 'self';
+  const canCopyFixPrompt =
+    enabledCount > 0 ||
+    (isSelfReview && includeThreadsInFixPrompt && unresolvedThreadCount > 0);
   const isLgtmApprove =
     enabledCount === 0 && verdict === 'LGTM' && capabilities.canApprove;
 
@@ -41,9 +50,11 @@ export const PrivateStickyBar: React.FC<PrivateStickyBarProps> = ({
         <span className="truncate font-mono text-[11px] tabular-nums">
           {isLocal
             ? `${enabledCount}/${totalCount} findings · read-only local review`
-            : totalCount > 0
-              ? `${enabledCount}/${totalCount} local drafts · private until published`
-              : '0 local drafts · private until published'}
+            : isSelfReview && unresolvedThreadCount > 0
+              ? `${enabledCount}/${totalCount} local drafts · ${unresolvedThreadCount} open GH thread${unresolvedThreadCount === 1 ? '' : 's'}`
+              : totalCount > 0
+                ? `${enabledCount}/${totalCount} local drafts · private until published`
+                : '0 local drafts · private until published'}
         </span>
       </div>
 
@@ -61,15 +72,40 @@ export const PrivateStickyBar: React.FC<PrivateStickyBarProps> = ({
         ) : (
           <>
             {isSelfReview && (
-              <button
-                type="button"
-                disabled={enabledCount === 0}
-                onClick={onCopyFixPrompt}
-                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-2.5 py-1 text-xs font-medium text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-hover)] active:translate-y-[0.5px] disabled:opacity-40"
-              >
-                <Copy className="h-3 w-3" />
-                Copy Fix Prompt
-              </button>
+              <>
+                {unresolvedThreadCount > 0 && onToggleIncludeThreadsInFixPrompt && (
+                  <label
+                    title="Include unresolved GitHub reviewer threads in copied Fix Prompt"
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium tabular-nums transition ${
+                      includeThreadsInFixPrompt
+                        ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
+                        : 'border-[var(--rh-border)] bg-[var(--rh-surface)] text-[var(--rh-muted)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={includeThreadsInFixPrompt}
+                      onChange={(e) =>
+                        onToggleIncludeThreadsInFixPrompt(e.target.checked)
+                      }
+                      className="h-3 w-3 accent-[var(--rh-accent)]"
+                    />
+                    <span>
+                      +{unresolvedThreadCount} GH thread
+                      {unresolvedThreadCount === 1 ? '' : 's'}
+                    </span>
+                  </label>
+                )}
+                <button
+                  type="button"
+                  disabled={!canCopyFixPrompt}
+                  onClick={onCopyFixPrompt}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-2.5 py-1 text-xs font-medium text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-hover)] active:translate-y-[0.5px] disabled:opacity-40"
+                >
+                  <Copy className="h-3 w-3" />
+                  Copy Fix Prompt
+                </button>
+              </>
             )}
             {enabledCount > 0 && (
               <button
