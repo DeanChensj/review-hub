@@ -31,12 +31,6 @@ export interface RouteContext {
   initialLocalPaths: string[];
   localWorkspacePaths: Map<string, string>;
   broadcast: (event: StreamEvent | Record<string, unknown>) => void;
-  getAutoReviewStatus?: () => {
-    enabled: boolean;
-    runningPrIds: string[];
-    lastRunAt?: string;
-  };
-  onAutoReviewConfigChanged?: (opts?: { runImmediately?: boolean }) => void;
 }
 
 export class HttpError extends Error {

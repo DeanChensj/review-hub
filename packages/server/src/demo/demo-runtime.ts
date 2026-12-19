@@ -11,9 +11,11 @@ import {
   HarnessModelOption,
   makePrId,
   parsePrId,
+  PrReviewState,
   PullRequestDetail,
   PullRequestDiff,
   PullRequestSummary,
+  PublishReviewAction,
   PublishReviewResult,
   ReviewHubConfig,
   ReviewThread,
@@ -43,6 +45,14 @@ import { ReviewHubStore } from '../store/db.js';
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function reviewStateForPublishAction(
+  action: Exclude<PublishReviewAction, 'PENDING'>,
+): PrReviewState {
+  if (action === 'APPROVE') return 'APPROVED';
+  if (action === 'REQUEST_CHANGES') return 'CHANGES_REQUESTED';
+  return 'COMMENTED';
 }
 
 export class DemoForgeProvider implements ForgeProvider {
@@ -173,6 +183,11 @@ export class DemoForgeProvider implements ForgeProvider {
     const resolveIds = input.resolveThreadIds ?? [];
     for (const tid of resolveIds) {
       this.threadResolved.add(tid);
+    }
+    const found = this.findFixture(input.owner, input.repo, input.number);
+    if (found) {
+      found.pr.reviewState = reviewStateForPublishAction(input.action);
+      found.pr.updatedAt = new Date().toISOString();
     }
     return {
       reviewId: `demo-review-${crypto.randomUUID().slice(0, 8)}`,

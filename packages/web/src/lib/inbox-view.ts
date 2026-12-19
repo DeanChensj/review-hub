@@ -6,17 +6,38 @@ import {
   type PrSizeTier,
 } from './format-meta.js';
 
-export type InboxStatusFilter =
-  | 'All'
-  | 'Needs Work'
-  | 'LGTM with Nits'
-  | 'LGTM'
-  | 'Unreviewed'
-  | 'Starred'
-  | 'Dismissed';
+export type PrTurnStatus = 'Needs Review' | 'Waiting' | 'Approved';
+
+export type InboxAiVerdictFilter = ReviewVerdict | 'Unreviewed';
+
+export type InboxStatusFilter = 'All' | PrTurnStatus | 'Starred';
 
 export type InboxGroupBy = 'repo' | 'status' | 'none';
-export type InboxSortBy = 'updated' | 'priority' | 'smallest' | 'largest';
+export type InboxSortBy =
+  | 'updated'
+  | 'priority'
+  | 'ai_verdict'
+  | 'smallest'
+  | 'largest';
+
+/**
+ * Classifies a PR by whose turn it is based on the viewer's GitHub reviewState
+ * and whether new commits landed since the last local review (`hasNewCommits`).
+ */
+export function classifyPrTurnStatus(
+  pr: Pick<InboxPullRequest, 'reviewState' | 'hasNewCommits'>,
+): PrTurnStatus {
+  if (pr.hasNewCommits) {
+    return 'Needs Review';
+  }
+  if (pr.reviewState === 'APPROVED') {
+    return 'Approved';
+  }
+  if (pr.reviewState === 'CHANGES_REQUESTED' || pr.reviewState === 'COMMENTED') {
+    return 'Waiting';
+  }
+  return 'Needs Review';
+}
 
 export interface InboxRepoOption {
   slug: string;
@@ -38,7 +59,7 @@ export interface FilterInboxOptions {
   repoFilter: string | null;
   hideDrafts: boolean;
   sizeFilter?: PrSizeTier | null;
-  showDismissed?: boolean;
+  aiVerdictFilter?: InboxAiVerdictFilter | null;
 }
 
 export interface ParsedInboxSearchQuery {
@@ -159,8 +180,6 @@ function matchesIsFlag(pr: InboxPullRequest, flag: string): boolean {
       return Boolean(pr.hasNewCommits);
     case 'draft':
       return pr.isDraft;
-    case 'dismissed':
-      return Boolean(pr.localState?.dismissed);
     case 'stacked':
       return isStackedBaseRef(pr.baseRef);
     case 'ci-fail':
@@ -169,6 +188,13 @@ function matchesIsFlag(pr: InboxPullRequest, flag: string): boolean {
     case 'ci-pass':
     case 'ci-success':
       return pr.ciStatus === 'SUCCESS';
+    case 'needs-review':
+    case 'needs_review':
+      return classifyPrTurnStatus(pr) === 'Needs Review';
+    case 'waiting':
+      return classifyPrTurnStatus(pr) === 'Waiting';
+    case 'approved':
+      return classifyPrTurnStatus(pr) === 'Approved';
     case 'reviewed':
       return Boolean(pr.localState?.latestVerdict);
     case 'unreviewed':
@@ -284,6 +310,30 @@ function diffSize(pr: InboxPullRequest): number {
   return pr.additions + pr.deletions;
 }
 
+function turnStatusRank(status: PrTurnStatus): number {
+  switch (status) {
+    case 'Needs Review':
+      return 0;
+    case 'Waiting':
+      return 1;
+    case 'Approved':
+      return 2;
+  }
+}
+
+function aiVerdictSortRank(verdict: ReviewVerdict | null | undefined): number {
+  switch (verdict) {
+    case 'Needs Work':
+      return 0;
+    case 'LGTM with Nits':
+      return 1;
+    case 'LGTM':
+      return 3;
+    default:
+      return 2;
+  }
+}
+
 function verdictRank(verdict: ReviewVerdict | null | undefined): number {
   switch (verdict) {
     case 'Needs Work':
@@ -346,34 +396,28 @@ export function filterInboxPrs(
 ): InboxPullRequest[] {
   const query = parseInboxSearchQuery(opts.search);
   const repoLower = opts.repoFilter?.toLowerCase() ?? null;
-  const explicitlyWantsDismissed =
-    opts.statusFilter === 'Dismissed' ||
-    opts.showDismissed === true ||
-    query.isFlags.has('dismissed');
 
   return prs.filter((pr) => {
-    const dismissed = Boolean(pr.localState?.dismissed);
-    if (opts.statusFilter === 'Dismissed') {
-      if (!dismissed) return false;
-    } else if (!explicitlyWantsDismissed && dismissed) {
-      return false;
-    }
-
     if (opts.hideDrafts && pr.isDraft) return false;
     if (repoLower && repoSlugOf(pr).toLowerCase() !== repoLower) return false;
 
     const verdict = pr.localState?.latestVerdict ?? null;
     const starred = pr.localState?.starred ?? false;
+    const turnStatus = classifyPrTurnStatus(pr);
 
     if (opts.statusFilter === 'Starred' && !starred) return false;
-    if (opts.statusFilter === 'Unreviewed' && verdict !== null) return false;
     if (
-      (opts.statusFilter === 'Needs Work' ||
-        opts.statusFilter === 'LGTM with Nits' ||
-        opts.statusFilter === 'LGTM') &&
-      verdict !== opts.statusFilter
+      (opts.statusFilter === 'Needs Review' ||
+        opts.statusFilter === 'Waiting' ||
+        opts.statusFilter === 'Approved') &&
+      turnStatus !== opts.statusFilter
     ) {
       return false;
+    }
+
+    if (opts.aiVerdictFilter) {
+      const normalized = verdict ?? 'Unreviewed';
+      if (normalized !== opts.aiVerdictFilter) return false;
     }
 
     const sizeTier = computePrSize(pr.additions, pr.deletions).tier;
@@ -444,6 +488,11 @@ export function sortInboxPrs(
     } else if (sortBy === 'largest') {
       const diff = diffSize(b) - diffSize(a);
       if (diff !== 0) return diff;
+    } else if (sortBy === 'ai_verdict') {
+      const diff =
+        aiVerdictSortRank(a.localState?.latestVerdict) -
+        aiVerdictSortRank(b.localState?.latestVerdict);
+      if (diff !== 0) return diff;
     } else if (sortBy === 'priority') {
       const starDiff =
         Number(Boolean(b.localState?.starred)) -
@@ -452,6 +501,11 @@ export function sortInboxPrs(
 
       const draftDiff = Number(a.isDraft) - Number(b.isDraft);
       if (draftDiff !== 0) return draftDiff;
+
+      const turnDiff =
+        turnStatusRank(classifyPrTurnStatus(a)) -
+        turnStatusRank(classifyPrTurnStatus(b));
+      if (turnDiff !== 0) return turnDiff;
 
       const rankDiff =
         verdictRank(a.localState?.latestVerdict) -
@@ -471,14 +525,13 @@ const STATUS_BUCKET_ORDER: ReadonlyArray<{
   key: string;
   label: string;
 }> = [
-  { key: 'Needs Work', label: 'Needs Work' },
-  { key: 'Unreviewed', label: 'Unreviewed' },
-  { key: 'LGTM with Nits', label: 'LGTM with Nits' },
-  { key: 'LGTM', label: 'LGTM' },
+  { key: 'Needs Review', label: 'Needs Review' },
+  { key: 'Waiting', label: 'Waiting' },
+  { key: 'Approved', label: 'Approved' },
 ];
 
 /**
- * Groups pre-sorted PRs by repository, review status, or leaves them flat.
+ * Groups pre-sorted PRs by repository, human review turn status, or leaves them flat.
  * Grouping by repo automatically degrades to flat when 0 or 1 repository is present.
  */
 export function groupInboxPrs(
@@ -492,7 +545,7 @@ export function groupInboxPrs(
   if (groupBy === 'status') {
     const buckets = new Map<string, InboxPullRequest[]>();
     for (const pr of sortedPrs) {
-      const key = pr.localState?.latestVerdict ?? 'Unreviewed';
+      const key = classifyPrTurnStatus(pr);
       const list = buckets.get(key);
       if (list) list.push(pr);
       else buckets.set(key, [pr]);

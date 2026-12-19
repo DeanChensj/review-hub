@@ -1,5 +1,4 @@
 import {
-  AutoReviewConfig,
   createDemoDataset,
   DEMO_MODELS_BY_HARNESS,
   DemoDataset,
@@ -11,10 +10,10 @@ import {
   InboxScope,
   makePrId,
   PrLocalState,
+  PrReviewState,
   PublishReviewAction,
   PublishReviewResult,
   PullRequestDetail,
-  ReviewHubConfig,
   ReviewSession,
   SessionMessage,
 } from '@review-hub/shared';
@@ -29,7 +28,6 @@ interface DemoStoreState {
   dataset: DemoDataset;
   watchedRepos: string[];
   stats: HarnessPrecisionStats[];
-  autoReview: AutoReviewConfig;
   listeners: Set<(event: ServerStreamEvent) => void>;
 }
 
@@ -42,13 +40,6 @@ function getState(): DemoStoreState {
       dataset,
       watchedRepos: [...dataset.config.watchedRepos],
       stats: dataset.precisionStats.map((s) => ({ ...s })),
-      autoReview: {
-        enabled: false,
-        verifyOnNewCommits: true,
-        maxConcurrent: 1,
-        maxPerPoll: 3,
-        pollIntervalSeconds: 180,
-      },
       listeners: new Set(),
     };
   }
@@ -142,11 +133,6 @@ export async function demoFetchHealth(): Promise<HealthResponse> {
     config: {
       ...state.dataset.config,
       watchedRepos: [...state.watchedRepos],
-      autoReview: { ...state.autoReview },
-    },
-    autoReviewStatus: {
-      enabled: state.autoReview.enabled,
-      runningPrIds: [],
     },
   };
 }
@@ -271,7 +257,6 @@ export async function demoSetPrStarred(
   fixture.localState = {
     prId: fixture.pr.id,
     starred,
-    dismissed: fixture.localState?.dismissed ?? false,
     lastReviewedSha: fixture.localState?.lastReviewedSha ?? null,
     lastReviewedAt: fixture.localState?.lastReviewedAt ?? null,
     latestVerdict: fixture.localState?.latestVerdict ?? null,
@@ -280,62 +265,6 @@ export async function demoSetPrStarred(
     updatedAt: now,
   };
   return { localState: { ...fixture.localState } };
-}
-
-export async function demoSetPrDismissed(
-  owner: string,
-  repo: string,
-  number: number,
-  dismissed: boolean,
-): Promise<{ localState: PrLocalState }> {
-  const fixture = findPr(owner, repo, number);
-  if (!fixture) {
-    throw new Error(`Demo PR not found: ${owner}/${repo}#${number}`);
-  }
-  const now = new Date().toISOString();
-  fixture.localState = {
-    prId: fixture.pr.id,
-    starred: fixture.localState?.starred ?? false,
-    dismissed,
-    lastReviewedSha: fixture.localState?.lastReviewedSha ?? null,
-    lastReviewedAt: fixture.localState?.lastReviewedAt ?? null,
-    latestVerdict: fixture.localState?.latestVerdict ?? null,
-    latestRisk: fixture.localState?.latestRisk ?? null,
-    latestSummary: fixture.localState?.latestSummary ?? null,
-    updatedAt: now,
-  };
-  return { localState: { ...fixture.localState } };
-}
-
-export async function demoUpdateAutoReviewConfig(
-  patch: Partial<AutoReviewConfig> & { enabled: boolean },
-): Promise<{
-  autoReview: AutoReviewConfig;
-  config: ReviewHubConfig;
-  autoReviewStatus: { enabled: boolean; runningPrIds: string[] };
-}> {
-  const state = getState();
-  state.autoReview = {
-    ...state.autoReview,
-    ...patch,
-  };
-  const status = {
-    enabled: state.autoReview.enabled,
-    runningPrIds: [],
-  };
-  emit({
-    type: 'auto_review_status',
-    ...status,
-  });
-  return {
-    autoReview: { ...state.autoReview },
-    config: {
-      ...state.dataset.config,
-      watchedRepos: [...state.watchedRepos],
-      autoReview: { ...state.autoReview },
-    },
-    autoReviewStatus: status,
-  };
 }
 
 export async function demoTriggerPrReview(
@@ -701,6 +630,25 @@ export async function demoPublishReview(
       t.isResolved = true;
     }
   }
+  const now = new Date().toISOString();
+  const nextReviewState: PrReviewState =
+    input.action === 'APPROVE'
+      ? 'APPROVED'
+      : input.action === 'REQUEST_CHANGES'
+        ? 'CHANGES_REQUESTED'
+        : 'COMMENTED';
+  fixture.pr.reviewState = nextReviewState;
+  fixture.pr.updatedAt = now;
+  fixture.localState = {
+    prId: fixture.pr.id,
+    starred: fixture.localState?.starred ?? false,
+    lastReviewedSha: fixture.pr.headSha,
+    lastReviewedAt: now,
+    latestVerdict: fixture.localState?.latestVerdict ?? null,
+    latestRisk: fixture.localState?.latestRisk ?? null,
+    latestSummary: fixture.localState?.latestSummary ?? null,
+    updatedAt: now,
+  };
   return {
     result: {
       reviewId: `demo-pub-${Date.now()}`,

@@ -23,7 +23,6 @@ interface ReviewInboxProps {
   onToggleLocalStar?: (target: InboxLocalTarget, starred: boolean) => void;
   onRemoveLocalRepo?: (target: InboxLocalTarget) => Promise<void>;
   onToggleStar: (pr: InboxPullRequest, starred: boolean) => void;
-  onToggleDismiss?: (pr: InboxPullRequest, dismissed: boolean) => void;
 }
 
 function readStoredStringArray(key: string): string[] {
@@ -66,7 +65,6 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   onToggleLocalStar,
   onRemoveLocalRepo,
   onToggleStar,
-  onToggleDismiss,
 }) => {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
     () => new Set(readStoredStringArray('rh-inbox-collapsed-groups')),
@@ -176,7 +174,6 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                 stackInfo={stackMap.get(pr.id)}
                 onSelect={onSelectPr}
                 onToggleStar={onToggleStar}
-                onToggleDismiss={onToggleDismiss}
               />
             ));
 

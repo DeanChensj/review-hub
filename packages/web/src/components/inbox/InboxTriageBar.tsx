@@ -13,6 +13,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { InboxPullRequest } from '../../lib/api.js';
 import { PR_SIZE_TIERS, type PrSizeTier } from '../../lib/format-meta.js';
 import type {
+  InboxAiVerdictFilter,
   InboxGroupBy,
   InboxRepoOption,
   InboxSortBy,
@@ -35,6 +36,7 @@ const GROUP_OPTIONS: Array<{ value: InboxGroupBy; label: string }> = [
 const SORT_OPTIONS: Array<{ value: InboxSortBy; label: string }> = [
   { value: 'updated', label: 'Updated' },
   { value: 'priority', label: 'Priority' },
+  { value: 'ai_verdict', label: 'AI Verdict' },
   { value: 'smallest', label: 'Smallest' },
   { value: 'largest', label: 'Largest' },
 ];
@@ -42,28 +44,37 @@ const SORT_OPTIONS: Array<{ value: InboxSortBy; label: string }> = [
 const SORT_LABELS: Record<InboxSortBy, string> = {
   updated: 'Updated',
   priority: 'Priority',
+  ai_verdict: 'AI Verdict',
   smallest: 'Smallest',
   largest: 'Largest',
 };
+
+const AI_VERDICT_OPTIONS: Array<{
+  value: InboxAiVerdictFilter;
+  label: string;
+  shortLabel: string;
+  dotClass: string;
+}> = [
+  { value: 'Needs Work', label: 'Needs Work', shortLabel: 'Needs Work', dotClass: 'bg-rose-500' },
+  { value: 'LGTM with Nits', label: 'LGTM with Nits', shortLabel: 'Nits', dotClass: 'bg-amber-500' },
+  { value: 'LGTM', label: 'LGTM', shortLabel: 'LGTM', dotClass: 'bg-emerald-500' },
+  { value: 'Unreviewed', label: 'Unreviewed', shortLabel: 'Unreviewed', dotClass: 'bg-[var(--rh-muted)]' },
+];
 
 function statusPillMeta(
   f: InboxStatusFilter,
 ): { label: string; dotClass?: string } {
   switch (f) {
+    case 'Needs Review':
+      return { label: 'Needs Review', dotClass: 'bg-orange-500' };
+    case 'Waiting':
+      return { label: 'Waiting', dotClass: 'bg-sky-500' };
+    case 'Approved':
+      return { label: 'Approved', dotClass: 'bg-emerald-500' };
     case 'All':
       return { label: 'All' };
-    case 'Unreviewed':
-      return { label: 'New', dotClass: 'bg-sky-500' };
-    case 'Needs Work':
-      return { label: 'Needs Work', dotClass: 'bg-rose-500' };
-    case 'LGTM with Nits':
-      return { label: 'Nits', dotClass: 'bg-amber-500' };
-    case 'LGTM':
-      return { label: 'LGTM', dotClass: 'bg-emerald-500' };
     case 'Starred':
       return { label: '★' };
-    case 'Dismissed':
-      return { label: 'Hidden', dotClass: 'bg-[var(--rh-muted)]' };
   }
 }
 
@@ -96,6 +107,8 @@ interface InboxTriageBarProps {
   onChangeHideDrafts: (hide: boolean) => void;
   sizeFilter: PrSizeTier | null;
   onChangeSizeFilter: (size: PrSizeTier | null) => void;
+  aiVerdictFilter: InboxAiVerdictFilter | null;
+  onChangeAiVerdictFilter: (v: InboxAiVerdictFilter | null) => void;
   draftCount: number;
   hasCustomView: boolean;
   onResetView: () => void;
@@ -144,6 +157,8 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
   onChangeHideDrafts,
   sizeFilter,
   onChangeSizeFilter,
+  aiVerdictFilter,
+  onChangeAiVerdictFilter,
   draftCount,
   hasCustomView,
   onResetView,
@@ -162,7 +177,9 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
   onClearRefError,
   onSubmitOpenBox,
 }) => {
-  const [openDropdown, setOpenDropdown] = useState<'size' | 'view' | null>(null);
+  const [openDropdown, setOpenDropdown] = useState<'ai' | 'size' | 'view' | null>(
+    null,
+  );
   const actionsRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -203,8 +220,9 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
     (searchRefKind === 'repo' && !searchAlreadyWatched);
 
   return (
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3 py-1.5">
-      {/* Left: Single-line One-Click Status Pills */}
+    <div className="flex shrink-0 flex-col border-b border-[var(--rh-border)] bg-[var(--rh-surface)]">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3 py-1.5">
+        {/* Left: Single-line One-Click Status Pills */}
       <div
         role="group"
         aria-label="Filter PRs by review status"
@@ -352,14 +370,124 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
         )}
 
         <div className="relative shrink-0">
-          {sizeFilter ? (
-            <span className="inline-flex h-[27px] items-center gap-1 rounded-md border border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] px-2 text-[11px] font-medium text-[var(--rh-accent)]">
-              <span>Size: {sizeFilter}</span>
+          {aiVerdictFilter ? (
+            <span className="inline-flex h-[27px] items-center overflow-hidden rounded-md border border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[11px] font-medium text-[var(--rh-accent)]">
               <button
                 type="button"
-                onClick={() => onChangeSizeFilter(null)}
+                onClick={() => {
+                  onToggleOpenBox(false);
+                  setOpenDropdown((cur) => (cur === 'ai' ? null : 'ai'));
+                }}
+                aria-haspopup="listbox"
+                aria-expanded={openDropdown === 'ai'}
+                className="inline-flex h-full items-center gap-1 pl-2 pr-1 transition hover:bg-[var(--rh-accent)]/10"
+              >
+                <span>
+                  Verdict:{' '}
+                  {AI_VERDICT_OPTIONS.find((o) => o.value === aiVerdictFilter)
+                    ?.shortLabel ?? aiVerdictFilter}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeAiVerdictFilter(null);
+                  setOpenDropdown(null);
+                }}
+                aria-label="Clear verdict filter"
+                className="inline-flex h-full items-center pl-0.5 pr-1.5 transition hover:bg-[var(--rh-accent)]/10 hover:opacity-75"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                onToggleOpenBox(false);
+                setOpenDropdown((cur) => (cur === 'ai' ? null : 'ai'));
+              }}
+              aria-haspopup="listbox"
+              aria-expanded={openDropdown === 'ai'}
+              className={`inline-flex h-[27px] items-center gap-1 rounded-md px-2 text-[11px] font-medium transition ${
+                openDropdown === 'ai'
+                  ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
+                  : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
+              }`}
+            >
+              <span>Verdict</span>
+              <ChevronDown className="h-3 w-3 opacity-65" />
+            </button>
+          )}
+          {openDropdown === 'ai' && (
+            <div
+              role="listbox"
+              aria-label="Filter PRs by AI verdict"
+              className="rh-popover-in absolute right-0 top-full z-40 mt-1 w-40 rounded-lg border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-1 text-xs shadow-[var(--rh-shadow-popover)]"
+            >
+              <button
+                type="button"
+                role="option"
+                aria-selected={aiVerdictFilter === null}
+                onClick={() => {
+                  onChangeAiVerdictFilter(null);
+                  setOpenDropdown(null);
+                }}
+                className="flex w-full items-center justify-between rounded-md px-2 py-1 text-left text-[11px] text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+              >
+                <span>Any verdict</span>
+                {aiVerdictFilter === null && (
+                  <Check className="h-3 w-3 text-[var(--rh-accent)]" />
+                )}
+              </button>
+              {AI_VERDICT_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="option"
+                  aria-selected={aiVerdictFilter === opt.value}
+                  onClick={() => {
+                    onChangeAiVerdictFilter(opt.value);
+                    setOpenDropdown(null);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${opt.dotClass}`} />
+                    <span>{opt.label}</span>
+                  </span>
+                  {aiVerdictFilter === opt.value && (
+                    <Check className="h-3 w-3 shrink-0 text-[var(--rh-accent)]" />
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="relative shrink-0">
+          {sizeFilter ? (
+            <span className="inline-flex h-[27px] items-center overflow-hidden rounded-md border border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[11px] font-medium text-[var(--rh-accent)]">
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleOpenBox(false);
+                  setOpenDropdown((cur) => (cur === 'size' ? null : 'size'));
+                }}
+                aria-haspopup="listbox"
+                aria-expanded={openDropdown === 'size'}
+                className="inline-flex h-full items-center gap-1 pl-2 pr-1 transition hover:bg-[var(--rh-accent)]/10"
+              >
+                <span>Size: {sizeFilter}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeSizeFilter(null);
+                  setOpenDropdown(null);
+                }}
                 aria-label="Clear size filter"
-                className="rounded hover:opacity-75"
+                className="inline-flex h-full items-center pl-0.5 pr-1.5 transition hover:bg-[var(--rh-accent)]/10 hover:opacity-75"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -702,6 +830,23 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
           </form>
         )}
       </div>
+      </div>
+      {!openBoxVisible && refError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 border-t border-rose-500/20 bg-rose-500/8 px-3 py-1 text-[11px] text-rose-600 dark:text-rose-400"
+        >
+          <span className="truncate">{refError}</span>
+          <button
+            type="button"
+            onClick={onClearRefError}
+            aria-label="Dismiss error"
+            className="shrink-0 rounded p-0.5 hover:bg-rose-500/15"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
     </div>
   );
 };

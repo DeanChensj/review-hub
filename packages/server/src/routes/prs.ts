@@ -23,10 +23,6 @@ const StarPrSchema = z.object({
   starred: z.boolean(),
 });
 
-const DismissPrSchema = z.object({
-  dismissed: z.boolean(),
-});
-
 const TriggerReviewSchema = z.object({
   harnessId: z.string().optional(),
   model: z.string().optional(),
@@ -130,7 +126,7 @@ export async function handlePrRoutes(
   }
 
   const prActionMatch =
-    /^\/api\/prs\/([^/]+)\/([^/]+)\/(\d+)\/(star|dismiss|review|chat|crosscheck|verify-fixes|pending-review|publish-review)$/.exec(
+    /^\/api\/prs\/([^/]+)\/([^/]+)\/(\d+)\/(star|review|chat|crosscheck|verify-fixes|pending-review|publish-review)$/.exec(
       pathname,
     );
   if (
@@ -154,13 +150,6 @@ export async function handlePrRoutes(
   if (action === 'star') {
     const body = StarPrSchema.parse(await readJsonBody(req));
     const localState = ctx.store.setStarred(prId, body.starred);
-    sendJson(res, 200, { localState });
-    return true;
-  }
-
-  if (action === 'dismiss') {
-    const body = DismissPrSchema.parse(await readJsonBody(req));
-    const localState = ctx.store.setDismissed(prId, body.dismissed);
     sendJson(res, 200, { localState });
     return true;
   }

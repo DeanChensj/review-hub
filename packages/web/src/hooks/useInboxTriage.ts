@@ -3,9 +3,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { InboxLocalTarget, InboxPullRequest } from '../lib/api.js';
 import type { PrSizeTier } from '../lib/format-meta.js';
 import {
+  classifyPrTurnStatus,
   computePrStackMap,
   filterInboxPrs,
   groupInboxPrs,
+  type InboxAiVerdictFilter,
   type InboxGroupBy,
   type InboxSortBy,
   type InboxStatusFilter,
@@ -24,13 +26,11 @@ const REPO_REF_PATTERN =
 const LOCAL_PATH_PATTERN = /^(?:\/|~\/|\.\.?\/|[A-Za-z]:[\\/])/;
 
 const FILTERS: InboxFilter[] = [
+  'Needs Review',
+  'Waiting',
+  'Approved',
   'All',
-  'Unreviewed',
-  'Needs Work',
-  'LGTM with Nits',
-  'LGTM',
   'Starred',
-  'Dismissed',
 ];
 
 function classifyRef(input: string): 'pr' | 'repo' | 'local' | null {
@@ -106,7 +106,7 @@ export function useInboxTriage({
   const [sortBy, setSortBy] = useState<InboxSortBy>(() =>
     readStoredValue(
       'rh-inbox-sort-by',
-      ['updated', 'priority', 'smallest', 'largest'],
+      ['updated', 'priority', 'ai_verdict', 'smallest', 'largest'],
       'updated',
     ),
   );
@@ -114,6 +114,8 @@ export function useInboxTriage({
     readStoredBool('rh-inbox-hide-drafts', false),
   );
   const [sizeFilter, setSizeFilter] = useState<PrSizeTier | null>(null);
+  const [aiVerdictFilter, setAiVerdictFilter] =
+    useState<InboxAiVerdictFilter | null>(null);
   const [repoFilter, setRepoFilter] = useState<string | null>(null);
   const [openBoxVisible, setOpenBoxVisible] = useState(false);
   const [prRefInput, setPrRefInput] = useState('');
@@ -162,44 +164,37 @@ export function useInboxTriage({
         repoFilter: effectiveRepoFilter,
         hideDrafts,
         sizeFilter,
-        showDismissed: false,
+        aiVerdictFilter,
       }),
-    [prs, effectiveRepoFilter, hideDrafts, sizeFilter],
+    [prs, effectiveRepoFilter, hideDrafts, sizeFilter, aiVerdictFilter],
   );
-
-  const dismissedCount = useMemo(() => {
-    const repoLower = effectiveRepoFilter?.toLowerCase() ?? null;
-    return prs.reduce((acc, pr) => {
-      if (repoLower && `${pr.owner}/${pr.repo}`.toLowerCase() !== repoLower) {
-        return acc;
-      }
-      return acc + (pr.localState?.dismissed ? 1 : 0);
-    }, 0);
-  }, [prs, effectiveRepoFilter]);
 
   const filterCounts = useMemo(() => {
     const counts: Record<InboxFilter, number> = {
+      'Needs Review': 0,
+      Waiting: 0,
+      Approved: 0,
       All: basePrsForStatusCounts.length,
-      'Needs Work': 0,
-      'LGTM with Nits': 0,
-      LGTM: 0,
-      Unreviewed: 0,
       Starred: 0,
-      Dismissed: dismissedCount,
     };
     for (const pr of basePrsForStatusCounts) {
-      const verdict = pr.localState?.latestVerdict ?? null;
-      if (verdict === null) counts.Unreviewed += 1;
-      else if (verdict in counts) counts[verdict] += 1;
+      const turnStatus = classifyPrTurnStatus(pr);
+      counts[turnStatus] += 1;
       if (pr.localState?.starred) counts.Starred += 1;
     }
     return counts;
-  }, [basePrsForStatusCounts, dismissedCount]);
+  }, [basePrsForStatusCounts]);
 
   const availableFilters = useMemo(
     () =>
       FILTERS.filter(
-        (f) => f === 'All' || f === filter || filterCounts[f] > 0,
+        (f) =>
+          f === 'Needs Review' ||
+          f === 'Waiting' ||
+          f === 'Approved' ||
+          f === 'All' ||
+          f === filter ||
+          filterCounts[f] > 0,
       ),
     [filter, filterCounts],
   );
@@ -211,9 +206,19 @@ export function useInboxTriage({
       repoFilter: effectiveRepoFilter,
       hideDrafts,
       sizeFilter,
+      aiVerdictFilter,
     });
     return sortInboxPrs(matched, sortBy);
-  }, [prs, search, filter, effectiveRepoFilter, hideDrafts, sizeFilter, sortBy]);
+  }, [
+    prs,
+    search,
+    filter,
+    effectiveRepoFilter,
+    hideDrafts,
+    sizeFilter,
+    aiVerdictFilter,
+    sortBy,
+  ]);
 
   const filteredLocalTargets = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -223,18 +228,31 @@ export function useInboxTriage({
           `${target.repoName} ${target.branch} ${target.baseRef} ${target.repoPath}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
+      if (aiVerdictFilter) {
+        const normalized = target.localState?.latestVerdict ?? 'Unreviewed';
+        if (normalized !== aiVerdictFilter) return false;
+      }
       if (filter === 'Starred') {
         return Boolean(target.localState?.starred);
       }
-      if (filter === 'Unreviewed') {
-        return !target.localState?.latestVerdict;
+      if (filter === 'Waiting') {
+        return false;
       }
-      if (filter !== 'All') {
-        return target.localState?.latestVerdict === filter;
+      if (filter === 'Approved') {
+        return (
+          target.localState?.latestVerdict === 'LGTM' && !target.hasNewChanges
+        );
+      }
+      if (filter === 'Needs Review') {
+        return (
+          !target.localState?.latestVerdict ||
+          target.hasNewChanges ||
+          target.localState.latestVerdict !== 'LGTM'
+        );
       }
       return true;
     });
-  }, [localTargets, search, filter]);
+  }, [localTargets, search, filter, aiVerdictFilter]);
 
   const groups = useMemo(
     () => groupInboxPrs(filteredSorted, groupBy),
@@ -259,7 +277,6 @@ export function useInboxTriage({
     groupBy !== 'repo' ||
     sortBy !== 'updated' ||
     hideDrafts ||
-    sizeFilter !== null ||
     effectiveRepoFilter !== null;
 
   const hasAnyFilter =
@@ -268,6 +285,7 @@ export function useInboxTriage({
     filter !== 'All' ||
     hideDrafts ||
     sizeFilter !== null ||
+    aiVerdictFilter !== null ||
     effectiveRepoFilter !== null;
 
   const resetView = useCallback(() => {
@@ -275,7 +293,6 @@ export function useInboxTriage({
     setGroupBy('repo');
     setSortBy('updated');
     setHideDrafts(false);
-    setSizeFilter(null);
     setRepoFilter(null);
   }, [onChangeScope]);
 
@@ -285,6 +302,7 @@ export function useInboxTriage({
     setFilter('All');
     setHideDrafts(false);
     setSizeFilter(null);
+    setAiVerdictFilter(null);
     setRepoFilter(null);
   }, [onChangeScope]);
 
@@ -353,6 +371,8 @@ export function useInboxTriage({
     setHideDrafts,
     sizeFilter,
     setSizeFilter,
+    aiVerdictFilter,
+    setAiVerdictFilter,
     repoFilter,
     setRepoFilter,
     toggleRepoFilter,

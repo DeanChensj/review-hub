@@ -166,6 +166,80 @@ describe('GitHubForgeProvider', () => {
     expect(prs[0]?.reviewState).toBe('NONE');
   });
 
+  it('maps authored PR reviewState from reviewDecision and other reviewers', async () => {
+    const makeAuthoredNode = (
+      number: number,
+      reviewDecision: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null,
+      reviews: Array<{ state: string; author: { login: string } }>,
+    ) => ({
+      id: `PR_${number}`,
+      number,
+      title: `Authored PR #${number}`,
+      url: `https://github.com/acme/core/pull/${number}`,
+      state: 'OPEN',
+      isDraft: false,
+      reviewDecision,
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-17T00:00:00Z',
+      baseRefName: 'main',
+      headRefName: `feat/${number}`,
+      baseRefOid: 'aaaa111',
+      headRefOid: 'bbbb222',
+      additions: 5,
+      deletions: 1,
+      changedFiles: 1,
+      author: { login: 'me' },
+      repository: { name: 'core', owner: { login: 'acme' } },
+      labels: { nodes: [] },
+      latestReviews: { nodes: reviews },
+      pendingReviews: { nodes: [] },
+      commits: { nodes: [] },
+    });
+
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async () => {
+        return new Response(
+          JSON.stringify({
+            data: {
+              viewer: { login: 'me' },
+              search: {
+                nodes: [
+                  makeAuthoredNode(201, 'APPROVED', []),
+                  makeAuthoredNode(202, 'CHANGES_REQUESTED', []),
+                  makeAuthoredNode(203, 'REVIEW_REQUIRED', [
+                    { state: 'COMMENTED', author: { login: 'teammate' } },
+                  ]),
+                  makeAuthoredNode(204, null, [
+                    { state: 'APPROVED', author: { login: 'teammate' } },
+                  ]),
+                  makeAuthoredNode(205, null, [
+                    { state: 'CHANGES_REQUESTED', author: { login: 'teammate' } },
+                    { state: 'APPROVED', author: { login: 'teammate2' } },
+                  ]),
+                  makeAuthoredNode(206, null, [
+                    { state: 'COMMENTED', author: { login: 'me' } },
+                  ]),
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }),
+    });
+
+    const prs = await provider.listReviewRequests({ scope: 'authored' });
+    expect(prs.map((p) => [p.number, p.reviewState])).toEqual([
+      [201, 'APPROVED'],
+      [202, 'CHANGES_REQUESTED'],
+      [203, 'COMMENTED'],
+      [204, 'APPROVED'],
+      [205, 'CHANGES_REQUESTED'],
+      [206, 'NONE'],
+    ]);
+  });
+
   it('fetches PR diff and commit range diff via REST', async () => {
     const requestedUrls: string[] = [];
     const provider = new GitHubForgeProvider({

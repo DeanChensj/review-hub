@@ -1,12 +1,4 @@
-import {
-  CheckCircle2,
-  CircleDot,
-  Clock,
-  EyeOff,
-  RotateCcw,
-  Star,
-  XCircle,
-} from 'lucide-react';
+import { CheckCircle2, CircleDot, Clock, Star, XCircle } from 'lucide-react';
 import React from 'react';
 import type { InboxPullRequest } from '../../lib/api.js';
 import {
@@ -41,6 +33,19 @@ function verdictBadgeStyle(verdict: string | null | undefined): {
   }
 }
 
+function aiVerdictLabel(verdict: string): string {
+  switch (verdict) {
+    case 'LGTM with Nits':
+      return 'AI: Nits';
+    case 'Needs Work':
+      return 'AI: Needs Work';
+    case 'LGTM':
+      return 'AI: LGTM';
+    default:
+      return `AI: ${verdict}`;
+  }
+}
+
 function CiDot({ status }: { status: InboxPullRequest['ciStatus'] }) {
   if (status === 'SUCCESS') {
     return (
@@ -69,7 +74,6 @@ interface InboxPrCardProps {
   stackInfo?: PrStackInfo;
   onSelect: (pr: InboxPullRequest) => void;
   onToggleStar: (pr: InboxPullRequest, starred: boolean) => void;
-  onToggleDismiss?: (pr: InboxPullRequest, dismissed: boolean) => void;
 }
 
 export const InboxPrCard: React.FC<InboxPrCardProps> = ({
@@ -80,12 +84,10 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
   stackInfo,
   onSelect,
   onToggleStar,
-  onToggleDismiss,
 }) => {
   const verdict = pr.localState?.latestVerdict ?? null;
   const verdictStyle = verdictBadgeStyle(verdict);
   const starred = pr.localState?.starred ?? false;
-  const dismissed = pr.localState?.dismissed ?? false;
   const sizeMeta = computePrSize(pr.additions, pr.deletions);
   const relTime = formatRelativeTime(pr.updatedAt);
   const stacked = Boolean(stackInfo) || isStackedBaseRef(pr.baseRef);
@@ -102,8 +104,6 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
         }
       }}
       className={`group relative cursor-pointer px-3 py-2.5 transition ${
-        dismissed ? 'opacity-65' : ''
-      } ${
         selected
           ? 'bg-[var(--rh-surface-active)] before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:rounded-r before:bg-[var(--rh-accent)]'
           : 'hover:bg-[var(--rh-surface-hover)]'
@@ -158,28 +158,6 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
           {pr.title}
         </div>
         <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
-          {onToggleDismiss && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleDismiss(pr, !dismissed);
-              }}
-              title={
-                dismissed
-                  ? 'Restore to inbox (local only)'
-                  : 'Not Me — hide locally from inbox'
-              }
-              aria-label={dismissed ? 'Restore PR' : 'Hide PR as Not Me'}
-              className="rounded p-0.5 text-[var(--rh-muted)] opacity-0 transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] focus-visible:opacity-100 group-hover:opacity-100"
-            >
-              {dismissed ? (
-                <RotateCcw className="h-3 w-3" />
-              ) : (
-                <EyeOff className="h-3 w-3" />
-              )}
-            </button>
-          )}
           <CiDot status={pr.ciStatus} />
           <button
             type="button"
@@ -220,23 +198,30 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          {pr.hasNewCommits && (
+        <div className="flex shrink-0 items-center gap-1">
+          {pr.hasNewCommits ? (
             <span
               title="New commits pushed since last review"
               className="rounded bg-sky-500/12 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300"
             >
               Delta
             </span>
-          )}
-          {verdictStyle ? (
+          ) : pr.reviewState === 'APPROVED' ? (
+            <span
+              title="Approved on GitHub"
+              className="rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400"
+            >
+              Approved
+            </span>
+          ) : null}
+          {verdictStyle && verdict ? (
             <span
               className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${verdictStyle.pillClass}`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${verdictStyle.dotClass}`}
               />
-              {verdict}
+              {aiVerdictLabel(verdict)}
             </span>
           ) : (
             <span className="text-[10px] text-[var(--rh-muted)]">Unreviewed</span>

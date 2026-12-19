@@ -4,18 +4,8 @@ import type {
   PullRequestDetail,
   ReviewCapabilities,
   ReviewSession,
-  ReviewVerdict,
 } from '@review-hub/shared';
-import {
-  Check,
-  CheckCircle2,
-  ExternalLink,
-  EyeOff,
-  GitBranch,
-  Layers,
-  RotateCcw,
-  Star,
-} from 'lucide-react';
+import { Check, ExternalLink, GitBranch, Layers, Star } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
 import {
   computePrSize,
@@ -29,15 +19,8 @@ interface TargetDetailHeaderProps {
   localState: PrLocalState | null;
   activeSession: ReviewSession | null;
   capabilities: ReviewCapabilities;
-  verdict: ReviewVerdict | null;
-  enabledDraftCount: number;
   isBusy: boolean;
-  autoReviewEnabled: boolean;
-  autoReviewRunningPrIds: string[];
-  onToggleAutoReview: () => void;
   onToggleStar: (starred: boolean) => void;
-  onToggleDismiss?: (dismissed: boolean) => void;
-  onQuickApprove?: () => void;
 }
 
 export const TargetDetailHeader: React.FC<TargetDetailHeaderProps> = ({
@@ -46,15 +29,8 @@ export const TargetDetailHeader: React.FC<TargetDetailHeaderProps> = ({
   localState,
   activeSession,
   capabilities,
-  verdict,
-  enabledDraftCount,
   isBusy,
-  autoReviewEnabled,
-  autoReviewRunningPrIds,
-  onToggleAutoReview,
   onToggleStar,
-  onToggleDismiss,
-  onQuickApprove,
 }) => {
   const [copiedSession, setCopiedSession] = useState(false);
 
@@ -69,11 +45,8 @@ export const TargetDetailHeader: React.FC<TargetDetailHeaderProps> = ({
   );
   const relTime = useMemo(() => formatRelativeTime(updatedAt), [updatedAt]);
   const starred = Boolean(localState?.starred);
-  const dismissed = Boolean(localState?.dismissed);
   const stacked = pr ? isStackedBaseRef(pr.baseRef) : false;
   const shortSessionId = activeSession ? activeSession.id.slice(0, 8) : null;
-  const autoRunningCount = autoReviewRunningPrIds.length;
-  const highlightLgtm = verdict === 'LGTM' && enabledDraftCount === 0;
 
   const handleCopySession = () => {
     if (!activeSession) return;
@@ -87,7 +60,7 @@ export const TargetDetailHeader: React.FC<TargetDetailHeaderProps> = ({
 
   return (
     <div className="shrink-0 bg-[var(--rh-surface)] px-3 pb-1.5 pt-2.5">
-      {/* Row 1: Calm Title + Understated Ghost Actions */}
+      {/* Row 1: Calm Title + Star */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
           <h1
@@ -122,95 +95,19 @@ export const TargetDetailHeader: React.FC<TargetDetailHeaderProps> = ({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => onToggleStar(!starred)}
-            title="Toggle Deep Dive Star (s)"
-            aria-label="Toggle Deep Dive Star"
-            className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
-              starred
-                ? 'text-amber-500 hover:bg-amber-500/12'
-                : 'text-[var(--rh-muted)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
-            }`}
-          >
-            <Star className={`h-3.5 w-3.5 ${starred ? 'fill-amber-400' : ''}`} />
-          </button>
-
-          {pr && onToggleDismiss && (
-            <button
-              type="button"
-              onClick={() => onToggleDismiss(!dismissed)}
-              title={
-                dismissed
-                  ? 'Restore PR to inbox (local only)'
-                  : 'Hide PR from inbox as Not Me (local only)'
-              }
-              className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition ${
-                dismissed
-                  ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
-                  : 'text-[var(--rh-muted)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
-              }`}
-            >
-              {dismissed ? (
-                <>
-                  <RotateCcw className="h-3 w-3" />
-                  <span className="hidden sm:inline">Restore</span>
-                </>
-              ) : (
-                <>
-                  <EyeOff className="h-3 w-3" />
-                  <span className="hidden sm:inline">Not Me</span>
-                </>
-              )}
-            </button>
-          )}
-
-          {pr && capabilities.canApprove && onQuickApprove && (
-            <button
-              type="button"
-              onClick={onQuickApprove}
-              title="Open publish dialog pre-selected to Approve (requires confirmation)"
-              className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition ${
-                highlightLgtm
-                  ? 'bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-300'
-                  : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)] hover:text-emerald-600 dark:hover:text-emerald-400'
-              }`}
-            >
-              <CheckCircle2 className="h-3 w-3" />
-              <span>LGTM</span>
-            </button>
-          )}
-
-          {pr && (
-            <button
-              type="button"
-              onClick={onToggleAutoReview}
-              aria-pressed={autoReviewEnabled}
-              title={
-                autoReviewEnabled
-                  ? `Auto-review ON${autoRunningCount > 0 ? ` (${autoRunningCount} running)` : ''} — runs locally, never writes to GitHub`
-                  : 'Auto-review OFF — click to enable background local reviews'
-              }
-              className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition ${
-                autoReviewEnabled
-                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                  : 'text-[var(--rh-muted)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  autoRunningCount > 0
-                    ? 'animate-pulse bg-emerald-500'
-                    : autoReviewEnabled
-                      ? 'bg-emerald-500'
-                      : 'bg-[var(--rh-muted)]/60'
-                }`}
-              />
-              <span className="hidden md:inline">Auto</span>
-            </button>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={() => onToggleStar(!starred)}
+          title="Toggle Deep Dive Star (s)"
+          aria-label="Toggle Deep Dive Star"
+          className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition ${
+            starred
+              ? 'text-amber-500 hover:bg-amber-500/12'
+              : 'text-[var(--rh-muted)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
+          }`}
+        >
+          <Star className={`h-3.5 w-3.5 ${starred ? 'fill-amber-400' : ''}`} />
+        </button>
       </div>
 
       {/* Row 2: Clean Typographic Metadata Strip (only Size is a pill) */}

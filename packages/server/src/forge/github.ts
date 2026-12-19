@@ -271,6 +271,7 @@ interface GraphQLPullRequestNode {
   url: string;
   state: 'OPEN' | 'CLOSED' | 'MERGED';
   isDraft: boolean;
+  reviewDecision?: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null;
   mergeable?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN' | null;
   createdAt: string;
   updatedAt: string;
@@ -324,6 +325,31 @@ function mapReviewState(
     return 'NONE';
   }
   const viewerLower = viewerLogin.toLowerCase();
+  const isAuthoredByViewer = Boolean(
+    node.author?.login && node.author.login.toLowerCase() === viewerLower,
+  );
+
+  if (isAuthoredByViewer) {
+    if (node.reviewDecision === 'APPROVED') {
+      return 'APPROVED';
+    }
+    if (node.reviewDecision === 'CHANGES_REQUESTED') {
+      return 'CHANGES_REQUESTED';
+    }
+    const otherReviews = (node.latestReviews?.nodes ?? []).filter(
+      (r) => r.author?.login.toLowerCase() !== viewerLower,
+    );
+    if (otherReviews.some((r) => r.state === 'CHANGES_REQUESTED')) {
+      return 'CHANGES_REQUESTED';
+    }
+    if (otherReviews.some((r) => r.state === 'APPROVED')) {
+      return 'APPROVED';
+    }
+    if (otherReviews.some((r) => r.state === 'COMMENTED')) {
+      return 'COMMENTED';
+    }
+    return 'NONE';
+  }
 
   const pending = node.pendingReviews?.nodes ?? [];
   if (pending.some((r) => r.author?.login.toLowerCase() === viewerLower)) {
@@ -387,6 +413,7 @@ const SEARCH_REVIEW_REQUESTS_QUERY = `
           url
           state
           isDraft
+          reviewDecision
           createdAt
           updatedAt
           baseRefName
@@ -456,6 +483,7 @@ const GET_PR_DETAIL_QUERY = `
         url
         state
         isDraft
+        reviewDecision
         mergeable
         createdAt
         updatedAt
