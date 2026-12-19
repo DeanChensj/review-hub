@@ -329,6 +329,12 @@ export function createDemoDataset(): DemoDataset {
       enabled: true,
       source: 'consensus',
       harnessIds: ['codex', 'agy'],
+      harnessMessages: {
+        codex:
+          'Pass nx: true to deps.redis.set(lockKey, "1", { ex: 60, nx: true }). Without NX, two concurrent webhook retries both overwrite the key, receive truthy "OK", and bypass the idempotency lock.',
+        agy:
+          '`redis.set` without `NX` unconditionally overwrites the lock key and returns truthy `"OK"` for both racing webhook retries.',
+      },
       status: 'active',
       createdAt: DEMO_EARLIER,
       updatedAt: DEMO_NOW,

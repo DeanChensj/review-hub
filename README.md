@@ -44,53 +44,35 @@
   <tbody>
     <tr valign="top">
       <td align="center" width="50%">
-        <strong>PR Inbox &amp; AI Report</strong><br />
-        <sub>Filter what needs your review, spot new commits &amp; read the walkthrough</sub>
+        <strong>PR Inbox, Cross-Check &amp; Flow Diagram</strong><br />
+        <sub>Filter your queue, compare Codex + Agy consensus &amp; inspect before/after flows</sub>
       </td>
       <td align="center" width="50%">
-        <strong>Rich Diff &amp; <code>#1/#2</code> Quote to AI</strong><br />
-        <sub>Syntax-highlighted diffs with inline drafts &amp; numbered quotes for chat</sub>
-      </td>
-    </tr>
-    <tr valign="middle">
-      <td align="center" width="50%">
-        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub showing the PR inbox filter bar, search, linked issues, new-commit Delta badge, and AI walkthrough report" />
-      </td>
-      <td align="center" width="50%">
-        <img src="./docs/assets/diff-drafts.png" width="420" alt="Syntax-highlighted diff with an inline Consensus private draft and #1/#2 numbered quote cards above the bottom AI chat bar" />
-      </td>
-    </tr>
-    <tr valign="top">
-      <td align="center" width="50%">
-        <strong>Multi-Engine Cross-Check</strong><br />
-        <sub>Run Codex, Claude, or Agy together so real bugs stand out first</sub>
-      </td>
-      <td align="center" width="50%">
-        <strong>Dedicated PR Chat &amp; Resume</strong><br />
-        <sub>Multi-turn Q&amp;A organized per PR, plus one-click CLI resume</sub>
+        <strong>Rich Diff, Consensus &amp; <code>#1/#2</code> Quote to AI</strong><br />
+        <sub>Syntax-highlighted diffs, agent wording comparison &amp; numbered quotes for chat</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="./docs/assets/crosscheck.png" width="420" alt="Multi-engine Cross-Check view comparing OpenAI Codex and Antigravity findings alongside the Action Plan Checklist" />
+        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub showing the PR inbox filter bar, search, Delta badge, Compare (codex + agy) consensus breakdown, loaded review context, walkthrough, and before/after Mermaid flow diagram" />
       </td>
       <td align="center" width="50%">
-        <img src="./docs/assets/conversation.png" width="420" alt="Dedicated Conversation tab organizing multi-turn Q&A per PR with a one-click Copy resume cmd button" />
+        <img src="./docs/assets/diff-drafts.png" width="420" alt="Syntax-highlighted diff with an inline Consensus private draft comparing codex and agy original wordings, a second blocking draft, and #1/#2 numbered quote cards with a question typed into the bottom AI chat bar" />
       </td>
     </tr>
     <tr valign="top">
       <td align="center" width="50%">
-        <strong>Before / After Flow Diagrams</strong><br />
-        <sub>Auto-generated Mermaid diagrams with fullscreen zoom and pan</sub>
+        <strong>Dedicated PR Chat &amp; CLI Resume</strong><br />
+        <sub>Multi-turn Q&amp;A per PR with expandable terminal resume command &amp; worktree info</sub>
       </td>
       <td align="center" width="50%">
         <strong>Verify Fixes &amp; Safe Publish</strong><br />
-        <sub>Check enabled drafts &amp; AI-verified resolved threads before posting</sub>
+        <sub>Check enabled drafts &amp; AI-verified resolved threads before posting to GitHub</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="./docs/assets/mermaid-lightbox.png" width="420" alt="Fullscreen Before/After Mermaid flow diagram viewer with zoom and pan controls" />
+        <img src="./docs/assets/conversation.png" width="420" alt="Dedicated Conversation tab with expanded session resume command, session ID, read-only worktree path, three Q&A turns, and turn navigation rail" />
       </td>
       <td align="center" width="50%">
         <img src="./docs/assets/delta-publish.png" width="420" alt="Publish GitHub Review confirmation modal listing enabled inline drafts and an AI-verified fixed thread" />
