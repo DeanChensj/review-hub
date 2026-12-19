@@ -1274,6 +1274,13 @@ describe('ReviewHubServer', () => {
       headSha,
     });
 
+    const sseController = new AbortController();
+    const sseRes = await fetch(`${baseUrl}/api/events`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: sseController.signal,
+    });
+    expect(sseRes.status).toBe(200);
+
     const verifyRes = await fetch(`${baseUrl}/api/prs/acme/app/7/verify-fixes`, {
       method: 'POST',
       headers: authHeaders,
@@ -1288,5 +1295,26 @@ describe('ReviewHubServer', () => {
     expect(started.started).toBe(true);
     expect(started.fromSha).toBe(oldSha);
     expect(started.headSha).toBe(headSha);
+
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (!buf.includes('"session_completed"') && !buf.includes('"job_failed"')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+    }
+    sseController.abort();
+    expect(buf).toContain('"session_completed"');
+
+    // Ensure runTrackedJob finishes deleting the active job before afterEach cleans tmpRoot
+    for (let i = 0; i < 40; i++) {
+      const jobsRes = await fetch(`${baseUrl}/api/jobs`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const jobsBody = (await jobsRes.json()) as { jobs: unknown[] };
+      if (jobsBody.jobs.length === 0) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
   });
 });
