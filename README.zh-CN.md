@@ -28,7 +28,6 @@
 <p align="center">
   <a href="https://deanchensj.github.io/review-hub/"><strong>▶ 10 秒在线可点 Demo</strong></a> ·
   <a href="#为什么做-review-hub">为什么用</a> ·
-  <a href="#真实开源-pr-实测案例">真实 PR 实测</a> ·
   <a href="#目前支持什么">支持引擎</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#日常审阅流程">审阅流程</a> ·
@@ -85,25 +84,11 @@
 
 ## 为什么做 Review Hub
 
-- **不再让 AI Bot 在团队 PR 里刷屏** — AI 写的 Walkthrough、行内草稿和追问对话全部只存在本机 SQLite。删掉废话、改成你自己的语气、顺手点一下 `nit:`，在你按下确认前，GitHub 上不会多一个字。
-- **直接用你已经买过的 Agent，不交二次税** — 自动复用本机 `gh` CLI 登录态以及已经装好的 `claude`、`codex`、`agy`（或自定义 ACP CLI），零额外 API 加价、零第三方云账号。
-- **绝不弄脏你当前写代码的目录** — 自动把 PR 精确的 `headSha` 检出到 `~/.review-hub/worktrees/` 下的游离只读 git worktree，同时读入仓库里的 `AGENTS.md`、`CLAUDE.md`、`.github/review*.md` 规则，严格禁止文件写入和危险命令。
-- **两个脑子交叉验毒（Cross-Check）** — 一键让 2 个及以上引擎同时审同一个 PR worktree。两边都抓到的真问题直接合并成 **Consensus（共识）** 草稿，单边脑补也能按引擎一眼分辨。
-- **作者补提交后，只验“到底修没修好”（Delta Verify Fixes）** — 新 commit 一推送进来，收件箱立即亮起 `Delta` 标记；只看 `lastReviewedSha..headSha` 的增量改动和未解决线程，并在发布弹窗里帮你把已修好的线程标上 **AI verified fixed**。
-
----
-
-## 真实开源 PR 实测案例
-
-我们直接在 Review Hub 里对 **[`honojs/hono#5509`](https://github.com/honojs/hono/pull/5509)**（*fix(proxy): process headers inherited from Request inputs*，commit `09c1cae`，2 个文件 `+122/−10`）并发运行了两个本机只读引擎：**OpenAI Codex CLI（`codex`）** 与 **Antigravity CLI（`agy acp`）**。
-
-| 引擎 | 结论 | 风险 | 实际发现 |
-| :--- | :--- | :--- | :--- |
-| **OpenAI Codex** (`codex`) | `LGTM` | Low | 确认继承自 `Request` 的 hop-by-hop 头过滤与严格模式 `Connection` 校验逻辑正确，且保留了显式覆盖与 `raw` 优先级。 |
-| **Antigravity** (`agy acp`) | `LGTM with Nits` | Low | **`src/helper/proxy/index.ts:175`（nit）：** 当调用方同时传入 `raw` 和 `{ headers: undefined }` 时，`preprocessRequestInit(requestInit)` 会把 `raw` 已处理过的 `headers` 覆盖成 `undefined`，导致 `new Request(input, ...)` 重新继承未处理的 `input.headers`，同时 `!raw` 又跳过了 `processRequestHeaders`。 |
-| **Cross-Check 合并结果** | **`LGTM with Nits`** | Low | **0 共识 · 1 单引擎发现** — 在第一个引擎判定 `LGTM` 的情况下，第二个引擎精准抓出一个真实的边界绕过，且零重复噪音。 |
-
-*（全程未向 `honojs/hono` 发送任何评论，所有结果均在临时隔离 SQLite 与只读游离 worktree 中生成。）*
+- **先自己把关，不让 AI 在 PR 里刷屏** — 市面上的 AI Review 机器人总喜欢在团队 PR 里留一堆废话。Review Hub 把 AI 的总结、评论草稿和你的追问都留在本地，删掉没用的、改成自己的语气，等你点确认才会发到 GitHub。
+- **用你手头已有的工具，不用再花冤枉钱** — 只要本机已经装好了 Claude Code、Codex、Antigravity 等工具就能直接用，不用注册第三方账号，也不用额外掏 API 费用。
+- **审别人代码时，不碰你手头正在改的分支** — AI 会在后台单独的只读目录里看完整代码，也会自动参考仓库里的规范文档。你当前写到一半的代码完全不受打扰，AI 也没权限修改任何文件。
+- **多个模型互相印证，少被 AI 误导** — 单个模型难免漏看或瞎挑刺。你可以一键让两三个工具同时审同一个 PR：大家都指出的重点优先看，只有一家提出来的单独标出，真问题还是误报一眼分清。
+- **作者改完再提，直接看“之前的问题修没修好”** — PR 推了新提交后会自动提醒，只重点核对这次新增的改动以及之前没解决的评论，不用每次都把整个 PR 从头翻一遍。
 
 ---
 
