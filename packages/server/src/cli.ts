@@ -430,9 +430,19 @@ async function runLocal(args: string[]): Promise<number> {
   }
 
   if (!cliMode) {
+    let openWorkspaceId: string | null =
+      inspected.diff.files.length > 0 ? inspected.target.workspaceId : null;
+    if (!openWorkspaceId) {
+      const activeTargets = await localGit.discoverTargets({
+        seedPaths: [repoRoot],
+      });
+      openWorkspaceId = activeTargets[0]?.workspaceId ?? null;
+    }
     return runServe(args, {
       initialLocalPaths: [repoRoot],
-      openUrlSuffix: `/?local=${encodeURIComponent(inspected.target.workspaceId)}`,
+      openUrlSuffix: openWorkspaceId
+        ? `/?local=${encodeURIComponent(openWorkspaceId)}`
+        : undefined,
     });
   }
 

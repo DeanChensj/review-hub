@@ -320,11 +320,11 @@ export function useReviewHub() {
       setLocalTargets(res.targets);
       const requestedWorkspaceId = initialLocalParamRef.current;
       if (requestedWorkspaceId) {
+        initialLocalParamRef.current = null;
         const matched = res.targets.find(
           (t) => t.workspaceId === requestedWorkspaceId,
         );
         if (matched) {
-          initialLocalParamRef.current = null;
           setSelectedRef({
             kind: 'local',
             workspaceId: matched.workspaceId,
@@ -405,17 +405,22 @@ export function useReviewHub() {
           setBundle(data);
           if (isLocalBundle(data)) {
             setLocalTargets((prev) =>
-              prev.map((item) =>
-                item.workspaceId === data.target.workspaceId
-                  ? {
-                      ...item,
-                      ...data.target,
-                      localState: data.localState,
-                      activeDraftCount: data.drafts.filter((d) => d.enabled).length,
-                      hasNewChanges: Boolean(data.deltaInfo?.available),
-                    }
-                  : item,
-              ),
+              data.target.changedFiles === 0
+                ? prev.filter(
+                    (item) => item.workspaceId !== data.target.workspaceId,
+                  )
+                : prev.map((item) =>
+                    item.workspaceId === data.target.workspaceId
+                      ? {
+                          ...item,
+                          ...data.target,
+                          localState: data.localState,
+                          activeDraftCount: data.drafts.filter((d) => d.enabled)
+                            .length,
+                          hasNewChanges: Boolean(data.deltaInfo?.available),
+                        }
+                      : item,
+                  ),
             );
           }
         }
@@ -1151,8 +1156,12 @@ export function useReviewHub() {
           workspaceId: matched.workspaceId,
           prId: matched.id,
         });
+        showToast(`Added local repo: ${res.added}`);
+      } else {
+        showToast(
+          `Added local repo: ${res.added} (clean — hidden until changes exist)`,
+        );
       }
-      showToast(`Added local repo: ${res.added}`);
     },
     [showToast],
   );
