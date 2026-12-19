@@ -740,6 +740,13 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                         value={reviewFocus}
                         maxLength={2000}
                         onChange={(e) => onChangeReviewFocus(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            setMenuOpen(false);
+                            void onRunReview();
+                          }
+                        }}
                         placeholder="e.g. concurrency, skip test nits..."
                         aria-label="Pre-review focus instructions"
                         className="w-full rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-[11px] text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)] focus:outline-none"

@@ -61,6 +61,10 @@ export function App() {
     hub.enabledDraftCount === 0 &&
     hub.verdict === 'LGTM' &&
     hub.capabilities.canApprove;
+  const showStickyBar =
+    hub.drafts.length > 0 ||
+    (hub.capabilities.defaultPerspective === 'self' &&
+      hub.unresolvedThreadCount > 0);
   const defaultPublishAction = isLgtmApprove
     ? 'APPROVE'
     : hub.verdict === 'Needs Work'
@@ -568,7 +572,7 @@ export function App() {
               onRemoveQuote={hub.handleRemoveQuote}
               onClearQuotes={hub.handleClearQuotes}
               inlineAction={
-                !localBundle && hub.drafts.length === 0 ? (
+                !localBundle && !showStickyBar ? (
                   <button
                     type="button"
                     onClick={() => hub.setPublishMode('publish')}
@@ -592,9 +596,7 @@ export function App() {
               onCancel={hub.handleCancelActive}
             />
 
-            {(hub.drafts.length > 0 ||
-              (hub.capabilities.defaultPerspective === 'self' &&
-                hub.unresolvedThreadCount > 0)) && (
+            {showStickyBar && (
               <PrivateStickyBar
                 enabledCount={hub.enabledDraftCount}
                 totalCount={hub.drafts.length}

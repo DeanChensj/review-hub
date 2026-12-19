@@ -1425,7 +1425,9 @@ export function useReviewHub() {
   const handleChangeReviewFocus = useCallback((value: string) => {
     const cur = selectedRefCurrent.current;
     if (!cur) return;
-    setReviewFocusByPrId((prev) => ({ ...prev, [cur.prId]: value }));
+    const next = { ...reviewFocusByPrIdRef.current, [cur.prId]: value };
+    reviewFocusByPrIdRef.current = next;
+    setReviewFocusByPrId(next);
   }, []);
 
   const reviewFocus = selectedRef ? (reviewFocusByPrId[selectedRef.prId] ?? '') : '';
