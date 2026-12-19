@@ -82,4 +82,30 @@ describe('syntax highlighter', () => {
 
     expect(runs.some((r) => r.text === 'const' && r.token === 'keyword' && !r.changed)).toBe(true);
   });
+
+  it('handles Rust lifetimes, JS/TS regex literals, and JSDoc continuation lines', () => {
+    const rustLine = "fn foo<'a>(x: &'a str) -> char { 'x' }";
+    const rustTokens = tokenizeCodeLine(rustLine, 'rust');
+    expect(rustTokens.map((t) => t.text).join('')).toBe(rustLine);
+    expect(rustTokens.filter((t) => t.kind === 'type' && t.text === "'a")).toHaveLength(2);
+    expect(rustTokens.some((t) => t.kind === 'string' && t.text === "'x'")).toBe(true);
+    expect(rustTokens.some((t) => t.kind === 'keyword' && t.text === 'char')).toBe(false);
+    expect(rustTokens.some((t) => t.kind === 'plain' && t.text.includes('->'))).toBe(true);
+
+    const regexLine = 'const re = /^https?:\\/\\/["\']/gi; // tail';
+    const regexTokens = tokenizeCodeLine(regexLine, 'ts');
+    expect(regexTokens.map((t) => t.text).join('')).toBe(regexLine);
+    expect(
+      regexTokens.some((t) => t.kind === 'string' && t.text === '/^https?:\\/\\/["\']/gi'),
+    ).toBe(true);
+    expect(regexTokens.some((t) => t.kind === 'comment' && t.text === '// tail')).toBe(true);
+
+    const jsdocLine = ' * @returns user profile';
+    expect(tokenizeCodeLine(jsdocLine, 'ts')).toEqual([
+      { text: jsdocLine, kind: 'comment' },
+    ]);
+    expect(tokenizeCodeLine(' */', 'ts')).toEqual([
+      { text: ' */', kind: 'comment' },
+    ]);
+  });
 });

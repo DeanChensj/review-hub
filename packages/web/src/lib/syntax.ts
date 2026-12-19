@@ -436,6 +436,88 @@ function tokenizeYamlLine(content: string): SyntaxToken[] {
   return tokens;
 }
 
+const REGEX_PREV_KEYWORDS = new Set([
+  'return',
+  'case',
+  'throw',
+  'typeof',
+  'in',
+  'of',
+  'delete',
+  'void',
+  'yield',
+  'await',
+]);
+const REGEX_PREV_CHARS = new Set([
+  '=', '(', '[', ',', ':', ';', '!', '&', '|', '?', '{', '}', '~', '^', '+', '-', '*', '%', '<', '>',
+]);
+
+function canStartRegex(content: string, slashIdx: number, tokens: SyntaxToken[]): boolean {
+  let j = slashIdx - 1;
+  while (j >= 0 && (content[j] === ' ' || content[j] === '\t')) j -= 1;
+  if (j < 0) return true;
+  const prevChar = content[j]!;
+  if (REGEX_PREV_CHARS.has(prevChar)) return true;
+  if (isIdentPart(content.charCodeAt(j))) {
+    let k = j;
+    while (k >= 0 && isIdentPart(content.charCodeAt(k))) k -= 1;
+    const prevWord = content.slice(k + 1, j + 1);
+    const lastTok = tokens[tokens.length - 1];
+    if (REGEX_PREV_KEYWORDS.has(prevWord) && (!lastTok || lastTok.kind !== 'string')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scanRegexLiteral(content: string, start: number): number | null {
+  let i = start + 1;
+  let inCharClass = false;
+  while (i < content.length) {
+    const ch = content[i]!;
+    if (ch === '\\') {
+      if (i + 1 >= content.length) return null;
+      i += 2;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      i += 1;
+      continue;
+    }
+    if (ch === ']') {
+      inCharClass = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && !inCharClass) {
+      let end = i + 1;
+      while (end < content.length && /[dgimsuvy]/.test(content[end]!)) {
+        end += 1;
+      }
+      return end;
+    }
+    i += 1;
+  }
+  return null;
+}
+
+function scanRustCharLiteral(content: string, start: number): number | null {
+  const next = content[start + 1];
+  if (!next) return null;
+  if (next === '\\') {
+    const end = content.indexOf("'", start + 2);
+    if (end > start + 2 && end - start <= 12) {
+      return end + 1;
+    }
+    return null;
+  }
+  if (content[start + 2] === "'") {
+    return start + 3;
+  }
+  return null;
+}
+
 export function tokenizeCodeLine(
   content: string,
   lang: SyntaxLang | null,
@@ -461,6 +543,11 @@ export function tokenizeCodeLine(
   const hasBackticks = lang === 'ts' || lang === 'go' || lang === 'bash';
   const kwSet = lang === 'json' ? LITERAL_KEYWORDS : KEYWORDS[lang];
   const checkTypes = TYPED_LANGS.has(lang);
+
+  // JSDoc / block-comment continuation lines (e.g. ` * @param x` or ` */`)
+  if (hasSlashComments && lang !== 'json' && /^\s*\*(?:\s|\/|$)/.test(content)) {
+    return [{ text: content, kind: 'comment' }];
+  }
 
   let i = 0;
   while (i < content.length) {
@@ -488,6 +575,33 @@ export function tokenizeCodeLine(
       pushToken(tokens, content.slice(i, stop), 'comment');
       i = stop;
       continue;
+    }
+
+    // JS/TS single-line regex literals (e.g. `/^https?:\/\//i` or `/["']/g`)
+    if (lang === 'ts' && ch === '/' && next !== '/' && next !== '*' && canStartRegex(content, i, tokens)) {
+      const regexEnd = scanRegexLiteral(content, i);
+      if (regexEnd !== null) {
+        pushToken(tokens, content.slice(i, regexEnd), 'string');
+        i = regexEnd;
+        continue;
+      }
+    }
+
+    // Rust lifetimes vs char literals
+    if (lang === 'rust' && ch === "'") {
+      const charEnd = scanRustCharLiteral(content, i);
+      if (charEnd !== null) {
+        pushToken(tokens, content.slice(i, charEnd), 'string');
+        i = charEnd;
+        continue;
+      }
+      if (i + 1 < content.length && isIdentStart(content.charCodeAt(i + 1))) {
+        let j = i + 2;
+        while (j < content.length && isIdentPart(content.charCodeAt(j))) j += 1;
+        pushToken(tokens, content.slice(i, j), 'type');
+        i = j;
+        continue;
+      }
     }
 
     // Strings

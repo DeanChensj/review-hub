@@ -355,7 +355,6 @@ export function App() {
             collapsedGroups={triage.collapsedGroups}
             onToggleGroupCollapsed={triage.toggleGroupCollapsed}
             loading={hub.inboxLoading || hub.localTargetsLoading}
-            hasAnyFilter={triage.hasAnyFilter}
             scope={hub.inboxScope}
             search={triage.search}
             statusFilter={triage.filter}

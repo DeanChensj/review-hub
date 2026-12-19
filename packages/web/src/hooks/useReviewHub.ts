@@ -166,6 +166,8 @@ export function useReviewHub() {
   const [inbox, setInbox] = useState<InboxPullRequest[]>([]);
   const [localTargets, setLocalTargets] = useState<InboxLocalTarget[]>([]);
   const [localTargetsLoading, setLocalTargetsLoading] = useState(false);
+  const localTargetsLoadingRef = useRef(localTargetsLoading);
+  localTargetsLoadingRef.current = localTargetsLoading;
   const [localRefsByWorkspace, setLocalRefsByWorkspace] = useState<
     Record<string, string[]>
   >({});
@@ -335,6 +337,7 @@ export function useReviewHub() {
 
   const handleAddDiffQuote = useCallback((input: DiffQuoteInput) => {
     setDiffQuotes((prev) => addOrReplaceQuote(prev, input));
+    chatInputRef.current?.focus({ preventScroll: true });
   }, []);
 
   const handleUpdateQuoteQuestion = useCallback(
@@ -404,7 +407,7 @@ export function useReviewHub() {
     } catch {
       // Passive local discovery failures should not block GitHub PR inbox
     } finally {
-      if (localTargetsRequestIdRef.current === reqId && !opts.silent) {
+      if (localTargetsRequestIdRef.current === reqId) {
         setLocalTargetsLoading(false);
       }
     }
@@ -449,7 +452,7 @@ export function useReviewHub() {
           showToast(err instanceof Error ? err.message : String(err));
         }
       } finally {
-        if (inboxRequestIdRef.current === reqId && !opts.silent) {
+        if (inboxRequestIdRef.current === reqId) {
           setInboxLoading(false);
         }
       }
@@ -642,14 +645,18 @@ export function useReviewHub() {
     const triggerSilentRefresh = () => {
       if (document.visibilityState === 'hidden') return;
       if (isStaticDemoMode() || healthRef.current?.demoMode) return;
-      if (inboxLoadingRef.current) return;
+      if (inboxLoadingRef.current && localTargetsLoadingRef.current) return;
       const now = Date.now();
       if (now - lastAutoRefreshAtRef.current < FOCUS_REFRESH_COOLDOWN_MS) {
         return;
       }
       lastAutoRefreshAtRef.current = now;
-      void loadInbox(undefined, { silent: true });
-      void loadLocalTargets({ silent: true });
+      if (!inboxLoadingRef.current) {
+        void loadInbox(undefined, { silent: true });
+      }
+      if (!localTargetsLoadingRef.current) {
+        void loadLocalTargets({ silent: true });
+      }
     };
     document.addEventListener('visibilitychange', triggerSilentRefresh);
     window.addEventListener('focus', triggerSilentRefresh);

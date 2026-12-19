@@ -10,8 +10,8 @@ describe('mermaid-style', () => {
     const dark = getMermaidThemeConfig('dark');
     expect(light.theme).toBe('base');
     expect(dark.theme).toBe('base');
-    expect(light.themeVariables.darkMode).toBe('false');
-    expect(dark.themeVariables.darkMode).toBe('true');
+    expect(light.themeVariables.darkMode).toBe(false);
+    expect(dark.themeVariables.darkMode).toBe(true);
   });
 
   it('converts Before/After flowcharts to LR with vertical subgraphs and palette styles', () => {
@@ -29,6 +29,7 @@ describe('mermaid-style', () => {
     expect(light.enhanced).toBe(true);
     expect(light.code).toContain('flowchart LR');
     expect(light.code.match(/direction TB/g)).toHaveLength(2);
+    expect(light.code).toContain('Before ~~~ After');
     expect(light.code).toContain('style Before fill:#fff1f2');
     expect(light.code).toContain('style After fill:#ecfdf5');
 
@@ -48,12 +49,14 @@ describe('mermaid-style', () => {
       '  subgraph After["After"]',
       '    C --> D',
       '  end',
+      '  Before ~~~ After',
       '  style Before fill:#eeeeee,stroke:#333333',
     ].join('\n');
 
     const res = enhanceBeforeAfterMermaid(input, 'light');
     expect(res.enhanced).toBe(true);
     expect(res.code.match(/direction TB/g)).toHaveLength(1);
+    expect(res.code.match(/Before ~~~ After/g)).toHaveLength(1);
     expect(res.code).toContain('style Before fill:#eeeeee,stroke:#333333');
     expect(res.code).not.toContain('style Before fill:#fff1f2');
     expect(res.code).toContain('style After fill:#ecfdf5');

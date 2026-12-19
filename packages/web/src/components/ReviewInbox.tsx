@@ -28,7 +28,6 @@ interface ReviewInboxProps {
   collapsedGroups?: Set<string>;
   onToggleGroupCollapsed?: (key: string) => void;
   loading: boolean;
-  hasAnyFilter: boolean;
   scope?: InboxScope;
   search?: string;
   statusFilter?: InboxStatusFilter;
@@ -85,7 +84,6 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   collapsedGroups: externalCollapsedGroups,
   onToggleGroupCollapsed: externalToggleGroupCollapsed,
   loading,
-  hasAnyFilter: _hasAnyFilter,
   scope = 'all',
   search = '',
   statusFilter = 'All',
@@ -263,7 +261,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
             );
           })
         )}
-        {inboxTruncated && !loading && filteredPrCount > 0 && (
+        {inboxTruncated && !loading && (
           <div className="flex flex-col items-center gap-1.5 bg-[var(--rh-surface-2)]/35 px-3 py-2.5 text-center text-[11px] text-[var(--rh-muted)]">
             {inboxLimit < 100 && onLoadMoreInbox ? (
               <>

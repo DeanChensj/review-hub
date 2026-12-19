@@ -54,6 +54,7 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
   const [zoomed, setZoomed] = useState(false);
   const [zoomScale, setZoomScale] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -126,7 +127,12 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
       if (e.key === 'Escape') {
         e.preventDefault();
         setZoomed(false);
-      } else if (e.key === '+' || e.key === '=') {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
+      if (e.key === '+' || e.key === '=') {
         e.preventDefault();
         setZoomScale((s) => clampZoom(s + ZOOM_STEP));
       } else if (e.key === '-') {
@@ -142,15 +148,22 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [zoomed]);
 
+  useEffect(() => {
+    if (!zoomed) return;
+    const el = viewportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.15 : -0.15;
+      setZoomScale((s) => clampZoom(s + delta));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [zoomed]);
+
   const handleResetView = () => {
     setZoomScale(1);
     setPan({ x: 0, y: 0 });
-  };
-
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const delta = e.deltaY < 0 ? 0.15 : -0.15;
-    setZoomScale((s) => clampZoom(s + delta));
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -340,7 +353,7 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
               </div>
             </div>
             <div
-              onWheel={handleWheel}
+              ref={viewportRef}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}

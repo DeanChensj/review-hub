@@ -1,6 +1,6 @@
 export interface MermaidThemeConfig {
   theme: 'base';
-  themeVariables: Record<string, string>;
+  themeVariables: Record<string, string | boolean>;
 }
 
 export function getMermaidThemeConfig(theme: 'light' | 'dark'): MermaidThemeConfig {
@@ -11,7 +11,7 @@ export function getMermaidThemeConfig(theme: 'light' | 'dark'): MermaidThemeConf
     return {
       theme: 'base',
       themeVariables: {
-        darkMode: 'true',
+        darkMode: true,
         background: 'transparent',
         fontFamily,
         fontSize: '13px',
@@ -39,7 +39,7 @@ export function getMermaidThemeConfig(theme: 'light' | 'dark'): MermaidThemeConf
   return {
     theme: 'base',
     themeVariables: {
-      darkMode: 'false',
+      darkMode: false,
       background: 'transparent',
       fontFamily,
       fontSize: '13px',
@@ -205,17 +205,25 @@ export function enhanceBeforeAfterMermaid(
       ? 'fill:#0e2e24,stroke:#34d399,stroke-width:1.5px,color:#a7f3d0'
       : 'fill:#ecfdf5,stroke:#059669,stroke-width:1.5px,color:#065f46';
 
-  const styleLines: string[] = [];
+  const esc = (id: string) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const existingLinkRe = new RegExp(
+    `(?:\\b${esc(beforeSg.id)}\\b[^\\n]*(?:~~~|-->|---|-.->|==>)[^\\n]*\\b${esc(afterSg.id)}\\b)|(?:\\b${esc(afterSg.id)}\\b[^\\n]*(?:~~~|-->|---|-.->|==>)[^\\n]*\\b${esc(beforeSg.id)}\\b)`,
+  );
+
+  const trailingLines: string[] = [];
+  if (!existingLinkRe.test(code)) {
+    trailingLines.push(`  ${beforeSg.id} ~~~ ${afterSg.id}`);
+  }
   if (!escapeStyleIdRegex(beforeSg.id).test(code)) {
-    styleLines.push(`  style ${beforeSg.id} ${beforePalette}`);
+    trailingLines.push(`  style ${beforeSg.id} ${beforePalette}`);
   }
   if (!escapeStyleIdRegex(afterSg.id).test(code)) {
-    styleLines.push(`  style ${afterSg.id} ${afterPalette}`);
+    trailingLines.push(`  style ${afterSg.id} ${afterPalette}`);
   }
 
   const enhancedCode =
-    styleLines.length > 0
-      ? `${nextLines.join('\n').trimEnd()}\n${styleLines.join('\n')}`
+    trailingLines.length > 0
+      ? `${nextLines.join('\n').trimEnd()}\n${trailingLines.join('\n')}`
       : nextLines.join('\n');
 
   return {

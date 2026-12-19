@@ -100,7 +100,7 @@ packages/
         ├── RichMarkdown.tsx    # Safe Markdown + themed Mermaid diagram cards (Before/After side-by-side palette) with Expand zoom/pan lightbox, Source & Copy toolbar
         ├── SplitView.tsx       # Diff viewport container
         ├── DiffViewer.tsx      # Unified & Split diff orchestrator (persisted view mode via `rh-diff-view-mode`), `#1/#2` line quoting & out-of-hunk snap
-        ├── diff/               # `DiffToolbar`, `DiffHunkTable` (Unified/Split intraline word-diff, lightweight syntax highlighting, hover `+`), `DiffThreadBox`, `InlineDraftComposer`
+        ├── diff/               # `DiffToolbar`, `DiffHunkTable` (Unified/Split intraline word-diff, lightweight syntax highlighting, hover dual-icon `Ask AI` quote + private draft comment), `DiffThreadBox`, `InlineDraftComposer`
         ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, collapsible multi-agent original compare/switch (`harnessMessages`), `Quote`, `nit:` toggle, delete
         ├── ConversationView.tsx# Full-height contextual PR conversation tab grouped by Turn, `ConversationTurnRail`, Compact Split resume copy, & harness lock
         ├── ChatPane.tsx        # Single persistent bottom AI composer bar with thread-locked harness badge & `#1/#2` Quote Tray
