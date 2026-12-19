@@ -125,15 +125,16 @@ async function refreshLocalWorkspaceIndex(
   ctx: RouteContext,
 ): Promise<LocalWorkspaceTarget[]> {
   const seedPaths = [...ctx.initialLocalPaths, ...ctx.config.localRepos];
-  const targets = await ctx.localGit.discoverTargets({
+  const allTargets = await ctx.localGit.discoverTargets({
     seedPaths,
     pinnedPaths: ctx.config.localRepos,
+    includeClean: true,
   });
   ctx.localWorkspacePaths.clear();
-  for (const target of targets) {
+  for (const target of allTargets) {
     ctx.localWorkspacePaths.set(target.workspaceId, target.repoPath);
   }
-  return targets;
+  return allTargets.filter((target) => target.changedFiles > 0);
 }
 
 function enrichLocalTargets(

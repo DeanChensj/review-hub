@@ -880,11 +880,25 @@ describe('ReviewHubServer', () => {
     });
     expect(addRes.status).toBe(200);
     const added = (await addRes.json()) as {
+      added: string;
       workspaceId: string;
+      localRepos: string[];
       targets: Array<{ workspaceId: string; changedFiles: number; pinned: boolean }>;
     };
     expect(added.workspaceId).toMatch(/^[0-9a-f]{12}$/);
-    expect(added.targets.some((t) => t.workspaceId === added.workspaceId && t.pinned)).toBe(true);
+    expect(added.targets.some((t) => t.workspaceId === added.workspaceId)).toBe(false);
+    expect(added.localRepos).toContain(added.added);
+
+    // Clean workspaces remain directly inspectable without 404
+    const cleanBundleRes = await fetch(
+      `${baseUrl}/api/local/targets/${added.workspaceId}`,
+      { headers: authHeaders },
+    );
+    expect(cleanBundleRes.status).toBe(200);
+    const cleanBundle = (await cleanBundleRes.json()) as {
+      diff: { files: Array<{ path: string }> };
+    };
+    expect(cleanBundle.diff.files).toEqual([]);
 
     // Create a local edit so there is a diff to review
     await fs.writeFile(
@@ -897,11 +911,18 @@ describe('ReviewHubServer', () => {
     });
     expect(listRes.status).toBe(200);
     const listJson = (await listRes.json()) as {
-      targets: Array<{ workspaceId: string; changedFiles: number; id: string; snapshotId: string }>;
+      targets: Array<{
+        workspaceId: string;
+        changedFiles: number;
+        id: string;
+        snapshotId: string;
+        pinned: boolean;
+      }>;
     };
     const localTarget = listJson.targets.find((t) => t.workspaceId === added.workspaceId);
     expect(localTarget?.changedFiles).toBe(1);
     expect(localTarget?.snapshotId).toBe('');
+    expect(localTarget?.pinned).toBe(true);
 
     // L3 base ref candidates endpoint
     const refsRes = await fetch(

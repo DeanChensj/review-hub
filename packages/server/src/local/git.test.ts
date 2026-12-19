@@ -166,6 +166,7 @@ describe('LocalGitSource', () => {
   it('discovers active linked git worktrees automatically and excludes configured prefixes', async () => {
     const repoDir = await initTempRepo(tmpRoot, 'multi-repo');
     const wtActive = path.join(tmpRoot, 'wt-active');
+    const wtCleanBranch = path.join(tmpRoot, 'wt-clean-branch');
     const wtExcluded = path.join(tmpRoot, 'rh-home', 'worktrees', 'wt-internal');
 
     await execFile('git', [
@@ -185,16 +186,36 @@ describe('LocalGitSource', () => {
       'worktree',
       'add',
       '-b',
+      'feat/clean-branch',
+      wtCleanBranch,
+    ]);
+
+    await execFile('git', [
+      '-C',
+      repoDir,
+      'worktree',
+      'add',
+      '-b',
       'feat/internal',
       wtExcluded,
     ]);
 
     const targets = await source.discoverTargets({ seedPaths: [repoDir] });
-    expect(targets.map((t) => t.branch).sort()).toEqual(['feat/active', 'main']);
+    expect(targets.map((t) => t.branch).sort()).toEqual(['feat/active']);
     const activeTarget = targets.find((t) => t.branch === 'feat/active');
     expect(activeTarget?.isWorktree).toBe(true);
     expect(activeTarget?.repoName).toBe('multi-repo');
     expect(activeTarget?.dirtyFileCount).toBe(1);
+
+    const allTargets = await source.discoverTargets({
+      seedPaths: [repoDir],
+      includeClean: true,
+    });
+    expect(allTargets.map((t) => t.branch).sort()).toEqual([
+      'feat/active',
+      'feat/clean-branch',
+      'main',
+    ]);
   });
 
   it('handles unborn repositories without crashing', async () => {

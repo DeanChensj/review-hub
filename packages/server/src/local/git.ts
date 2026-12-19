@@ -30,6 +30,7 @@ export interface DiscoverLocalTargetsOptions {
   seedPaths: string[];
   pinnedPaths?: string[];
   excludeDirPrefixes?: string[];
+  includeClean?: boolean;
 }
 
 export interface InspectWorktreeOptions {
@@ -819,19 +820,11 @@ export class LocalGitSource {
     const excludePrefixes = await normalizePrefixPaths(
       opts.excludeDirPrefixes ?? this.excludeDirPrefixes,
     );
-    const directCanonicalPaths = new Set<string>();
+    const includeClean = opts.includeClean ?? false;
     const discoveredCanonicalPaths = new Set<string>();
+    const allSeedPaths = [...opts.seedPaths, ...(opts.pinnedPaths ?? [])];
 
-    const pinnedCanonical = new Set<string>();
-    for (const rawPinned of opts.pinnedPaths ?? []) {
-      try {
-        pinnedCanonical.add(await this.resolveGitRepoRoot(rawPinned));
-      } catch {
-        // Ignore stale or missing pinned repo path during passive discovery.
-      }
-    }
-
-    for (const rawSeed of opts.seedPaths) {
+    for (const rawSeed of allSeedPaths) {
       let seedRoot: string;
       try {
         seedRoot = await this.resolveGitRepoRoot(rawSeed);
@@ -844,7 +837,9 @@ export class LocalGitSource {
         continue;
       }
 
-      directCanonicalPaths.add(seedRoot);
+      if (discoveredCanonicalPaths.has(seedRoot)) {
+        continue;
+      }
       discoveredCanonicalPaths.add(seedRoot);
 
       const listOut = await this.gitTry(seedRoot, [
@@ -881,14 +876,7 @@ export class LocalGitSource {
         if (!wtPath) break;
         try {
           const target = await this.inspectWorktreeSummary(wtPath);
-          const isDirect =
-            directCanonicalPaths.has(wtPath) || pinnedCanonical.has(wtPath);
-          const hasActivity =
-            target.aheadCount > 0 ||
-            target.dirtyFileCount > 0 ||
-            target.untrackedFileCount > 0 ||
-            !target.isDefaultBranch;
-          if (isDirect || hasActivity) {
+          if (includeClean || target.changedFiles > 0) {
             targets.push(target);
           }
         } catch {
