@@ -49,6 +49,7 @@ export interface GcWorktreesOptions {
   maxAgeMs?: number;
   maxCount?: number;
   nowMs?: number;
+  protectedPaths?: ReadonlySet<string>;
 }
 
 export interface GcWorktreesResult {
@@ -469,23 +470,31 @@ export class WorktreeManager {
     const nowMs = opts.nowMs ?? Date.now();
     const maxAgeMs = opts.maxAgeMs;
     const maxCount = opts.maxCount;
+    const protectedResolved = new Set(
+      Array.from(opts.protectedPaths ?? [], (p) => path.resolve(p)),
+    );
+    const isProtected = (item: ManagedWorktreeInfo): boolean =>
+      protectedResolved.has(path.resolve(item.path));
 
     const all = await this.listWorktrees();
     const toRemove = new Set<ManagedWorktreeInfo>();
 
     if (maxAgeMs !== undefined) {
       for (const item of all) {
-        if (nowMs - item.mtimeMs > maxAgeMs) {
+        if (!isProtected(item) && nowMs - item.mtimeMs > maxAgeMs) {
           toRemove.add(item);
         }
       }
     }
 
     const remaining = all.filter((item) => !toRemove.has(item));
-    if (maxCount !== undefined && maxCount >= 0 && remaining.length > maxCount) {
-      // `all` is sorted newest-first, so remove oldest entries beyond maxCount.
-      for (const item of remaining.slice(maxCount)) {
-        toRemove.add(item);
+    if (maxCount !== undefined && maxCount >= 0) {
+      // `all` is sorted newest-first, so remove oldest unprotected entries beyond maxCount.
+      const unprotected = remaining.filter((item) => !isProtected(item));
+      if (unprotected.length > maxCount) {
+        for (const item of unprotected.slice(maxCount)) {
+          toRemove.add(item);
+        }
       }
     }
 

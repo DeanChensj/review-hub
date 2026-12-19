@@ -79,6 +79,7 @@ packages/
     │   ├── format-meta.ts      # T-shirt size tiers, relative timestamps, & stacked-base detection
     │   ├── inbox-view.ts       # Structured search query parser (`author:`, `ai:`, `size:`, `is:`), stack map, filter/sort/group
     │   ├── markdown.ts         # Safe Markdown renderer helpers (XSS-guarded URLs)
+    │   ├── publish-guardrails.ts # APPROVE empty-body default & CJK language check helpers
     │   ├── report.ts           # Walkthrough header normalization
     │   └── tool-trace.ts       # Collapsible 1-line tool/permission trace formatter
     └── components/
@@ -91,8 +92,8 @@ packages/
         ├── ReportSectionRail.tsx # Floating right-edge section progress tick rail (`N/M`) with hover TOC popover
         ├── RichMarkdown.tsx    # Safe Markdown + Mermaid diagram cards with persistent Expand/Source/Copy toolbar
         ├── SplitView.tsx       # Diff viewport container
-        ├── DiffViewer.tsx      # Unified & Split diff orchestrator with `#1/#2` line quoting
-        ├── diff/               # `DiffToolbar`, `DiffHunkTable`, `DiffThreadBox`
+        ├── DiffViewer.tsx      # Unified & Split diff orchestrator with `#1/#2` line quoting & out-of-hunk snap
+        ├── diff/               # `DiffToolbar`, `DiffHunkTable` (hover `+`), `DiffThreadBox`, `InlineDraftComposer`
         ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, `Quote`, `nit:` toggle, delete
         ├── ConversationView.tsx# Full-height contextual PR conversation tab grouped by Turn, Compact Split resume copy, & harness lock
         ├── ChatPane.tsx        # Single persistent bottom AI composer bar with thread-locked harness badge & `#1/#2` Quote Tray
@@ -175,7 +176,8 @@ All agent integrations implement `HarnessDriver` (`startSession` + optional `sen
 ### GitHub `PENDING` Review Quirk & Diff Line Validation
 - GitHub permits at most one `PENDING` review per reviewer per PR, and direct REST mutations on individual pending comments are fragile.
 - Review Hub keeps all rapid triage (inline editing, enable/disable toggles, `nit:` prefixing, follow-up refreshes) in local SQLite until publish time.
-- Prior to publishing, `diff-parser.ts` validates draft `(file, line, side)` coordinates against the live PR diff hunks and cleanly moves or warns on un-anchorable comments rather than failing the whole review submission.
+- `WorktreeManager.gcWorktrees()` runs on server startup and periodically (default: 7-day max age / 30 max count / 6-hour interval), protecting any worktrees owned by active jobs.
+- Prior to publishing, `diff-parser.ts` partitions draft `(file, line, side)` coordinates against the live PR diff hunks (`partitionThreadsAgainstDiff`), automatically merging out-of-hunk comments into the review summary body (`degradedCommentCount`) instead of failing the entire submission. `PublishModal` pre-checks placements with one-click snap (`±5` lines), clears default AI summary prose on `APPROVE`, requires explicit confirmation when approving with enabled `blocking` drafts, and displays a dismissible CJK notice.
 
 ### Localhost Security & Injection Hygiene
 - **Loopback Binding**: `ReviewHubServer` binds strictly to `127.0.0.1` on an ephemeral or configured local port (`0` in tests, `4317` default).

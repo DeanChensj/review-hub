@@ -7,6 +7,10 @@ import {
 } from '@review-hub/shared';
 import { z } from 'zod';
 import { computeDeltaStatus } from '../core/delta.js';
+import {
+  appendDegradedThreadsToBody,
+  partitionThreadsAgainstDiff,
+} from '../forge/diff-parser.js';
 import type { DraftThreadInput } from '../forge/provider.js';
 import type { ReviewHubStore } from '../store/db.js';
 import {
@@ -300,18 +304,25 @@ export async function handlePrRoutes(
       side: d.side,
       body: d.body,
     }));
+    const { valid, invalid } = partitionThreadsAgainstDiff(threads, diff.files);
+    const effectiveBody = appendDegradedThreadsToBody(body.body, invalid);
 
     const result = await ctx.forge.savePendingReview({
       owner,
       repo,
       number,
       commitOid: pr.headSha,
-      body: body.body,
-      threads,
+      body: effectiveBody,
+      threads: valid,
       diffFiles: diff.files,
     });
 
-    sendJson(res, 200, { result });
+    sendJson(res, 200, {
+      result:
+        invalid.length > 0
+          ? { ...result, degradedCommentCount: invalid.length }
+          : result,
+    });
     return true;
   }
 
@@ -335,6 +346,8 @@ export async function handlePrRoutes(
     side: d.side,
     body: d.body,
   }));
+  const { valid, invalid } = partitionThreadsAgainstDiff(threads, diff.files);
+  const effectiveBody = appendDegradedThreadsToBody(body.body, invalid);
 
   const result = await ctx.forge.publishReview({
     owner,
@@ -342,8 +355,8 @@ export async function handlePrRoutes(
     number,
     action: body.action,
     commitOid: pr.headSha,
-    body: body.body,
-    threads,
+    body: effectiveBody,
+    threads: valid,
     resolveThreadIds: body.resolveThreadIds,
     diffFiles: diff.files,
   });
@@ -358,7 +371,10 @@ export async function handlePrRoutes(
   });
 
   sendJson(res, 200, {
-    result,
+    result:
+      invalid.length > 0
+        ? { ...result, degradedCommentCount: invalid.length }
+        : result,
     drafts: ctx.store.listDraftsByPr(prId),
   });
   return true;

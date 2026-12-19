@@ -1,4 +1,6 @@
 import type {
+  CommentSeverity,
+  CommentSide,
   DiffFile,
   DraftComment,
   ReviewThread,
@@ -16,9 +18,21 @@ interface SplitViewProps {
   jumpTarget?: DiffJumpTarget | null;
   autoScrollKey?: string;
   onAddQuote?: (input: DiffQuoteInput) => void;
+  onCreateDraft?: (input: {
+    file: string;
+    line: number;
+    side: CommentSide;
+    severity: CommentSeverity;
+    body: string;
+  }) => Promise<void>;
   onUpdateDraft: (
     draftId: string,
-    patch: Partial<Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity'>>,
+    patch: Partial<
+      Pick<
+        DraftComment,
+        'body' | 'isNit' | 'enabled' | 'severity' | 'line' | 'side'
+      >
+    >,
   ) => Promise<void>;
   onDeleteDraft: (draftId: string) => Promise<void>;
 }
@@ -32,6 +46,7 @@ export const SplitView: React.FC<SplitViewProps> = ({
   jumpTarget,
   autoScrollKey,
   onAddQuote,
+  onCreateDraft,
   onUpdateDraft,
   onDeleteDraft,
 }) => {
@@ -46,6 +61,7 @@ export const SplitView: React.FC<SplitViewProps> = ({
         jumpTarget={jumpTarget}
         autoScrollKey={autoScrollKey}
         onAddQuote={onAddQuote}
+        onCreateDraft={onCreateDraft}
         onUpdateDraft={onUpdateDraft}
         onDeleteDraft={onDeleteDraft}
       />

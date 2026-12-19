@@ -1343,7 +1343,12 @@ export function useReviewHub() {
   const handleUpdateDraft = useCallback(
     async (
       draftId: string,
-      patch: Partial<Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity'>>,
+      patch: Partial<
+        Pick<
+          DraftComment,
+          'body' | 'isNit' | 'enabled' | 'severity' | 'line' | 'side'
+        >
+      >,
     ) => {
       const { draft } = await updateDraft(draftId, patch);
       setBundle((prev) =>
@@ -1376,8 +1381,12 @@ export function useReviewHub() {
         bundle.pr.number,
         { body, draftIds },
       );
+      const degradedSuffix =
+        result.degradedCommentCount && result.degradedCommentCount > 0
+          ? ` (${result.degradedCommentCount} outside diff merged into review body)`
+          : '';
       showToast(
-        `Saved GitHub PENDING review (${result.publishedCommentCount} comment(s))`,
+        `Saved GitHub PENDING review (${result.publishedCommentCount} comment(s))${degradedSuffix}`,
       );
     },
     [bundle, showToast],
@@ -1398,8 +1407,12 @@ export function useReviewHub() {
         input,
       );
       setBundle((prev) => (prev ? { ...prev, drafts: nextDrafts } : prev));
+      const degradedSuffix =
+        result.degradedCommentCount && result.degradedCommentCount > 0
+          ? ` (${result.degradedCommentCount} outside diff merged into review body)`
+          : '';
       showToast(
-        `Published GitHub review (${result.state}, ${result.publishedCommentCount} comment(s))`,
+        `Published GitHub review (${result.state}, ${result.publishedCommentCount} comment(s))${degradedSuffix}`,
       );
       if (input.resolveThreadIds.length > 0) {
         void loadBundleForRef({

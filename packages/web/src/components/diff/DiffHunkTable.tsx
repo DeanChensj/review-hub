@@ -1,4 +1,5 @@
 import type { CommentSide } from '@review-hub/shared';
+import { Plus } from 'lucide-react';
 import React from 'react';
 import type { ParsedDiffLine, SplitDiffRow, WordSegment } from '../../lib/diff.js';
 import { DiffQuote, isLineQuoted } from '../../lib/diff-quotes.js';
@@ -41,6 +42,11 @@ interface DiffHunkTableProps {
     hunkLines: readonly ParsedDiffLine[],
     hIdx: number,
   ) => void;
+  onStartComment?: (
+    filePath: string,
+    side: CommentSide,
+    lineNum: number,
+  ) => void;
   renderAttachmentRow: (
     key: string,
     colSpan: number,
@@ -79,6 +85,7 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
   quotes,
   canQuote,
   onLineNumberClick,
+  onStartComment,
   renderAttachmentRow,
 }) => (
   <div className="border-t border-[var(--rh-border)] first:border-t-0">
@@ -153,7 +160,23 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                     >
                       {line.rightLine ?? ''}
                     </td>
-                    <td className="whitespace-pre px-2.5 py-0.5 align-top">
+                    <td
+                      className={`relative whitespace-pre py-0.5 pr-2.5 align-top ${onStartComment && targetLine !== null ? 'pl-6' : 'px-2.5'}`}
+                    >
+                      {onStartComment && targetLine !== null && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onStartComment(filePath, targetSide, targetLine);
+                          }}
+                          title="Add inline draft comment"
+                          aria-label={`Add inline comment on line ${targetLine}`}
+                          className="absolute left-1 top-0.5 inline-flex h-4 w-4 items-center justify-center rounded bg-[var(--rh-accent)] text-white opacity-0 shadow-xs transition hover:opacity-95 focus:opacity-100 group-hover:opacity-100"
+                        >
+                          <Plus className="h-3 w-3" />
+                        </button>
+                      )}
                       <span className="select-none opacity-60">{prefix}</span>
                       {line.content}
                     </td>
@@ -230,8 +253,22 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                       {leftLineNum ?? ''}
                     </td>
                     <td
-                      className={`whitespace-pre-wrap [overflow-wrap:anywhere] border-r border-[var(--rh-border)] px-2 py-0.5 align-top transition-colors ${leftBgClass}`}
+                      className={`group/left relative whitespace-pre-wrap [overflow-wrap:anywhere] border-r border-[var(--rh-border)] py-0.5 pr-2 align-top transition-colors ${onStartComment && leftLineNum !== null ? 'pl-6' : 'px-2'} ${leftBgClass}`}
                     >
+                      {onStartComment && leftLineNum !== null && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onStartComment(filePath, 'LEFT', leftLineNum);
+                          }}
+                          title="Add inline draft comment (LEFT)"
+                          aria-label={`Add inline comment on left line ${leftLineNum}`}
+                          className="absolute left-1 top-0.5 inline-flex h-4 w-4 items-center justify-center rounded bg-[var(--rh-accent)] text-white opacity-0 shadow-xs transition hover:opacity-95 focus:opacity-100 group-hover/left:opacity-100"
+                        >
+                          <Plus className="h-3 w-3" />
+                        </button>
+                      )}
                       {row.left
                         ? renderSegments(
                             row.leftWords,
@@ -277,8 +314,22 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                       {rightLineNum ?? ''}
                     </td>
                     <td
-                      className={`whitespace-pre-wrap [overflow-wrap:anywhere] px-2 py-0.5 align-top transition-colors ${rightBgClass}`}
+                      className={`group/right relative whitespace-pre-wrap [overflow-wrap:anywhere] py-0.5 pr-2 align-top transition-colors ${onStartComment && rightLineNum !== null ? 'pl-6' : 'px-2'} ${rightBgClass}`}
                     >
+                      {onStartComment && rightLineNum !== null && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onStartComment(filePath, 'RIGHT', rightLineNum);
+                          }}
+                          title="Add inline draft comment (RIGHT)"
+                          aria-label={`Add inline comment on right line ${rightLineNum}`}
+                          className="absolute left-1 top-0.5 inline-flex h-4 w-4 items-center justify-center rounded bg-[var(--rh-accent)] text-white opacity-0 shadow-xs transition hover:opacity-95 focus:opacity-100 group-hover/right:opacity-100"
+                        >
+                          <Plus className="h-3 w-3" />
+                        </button>
+                      )}
                       {row.right
                         ? renderSegments(
                             row.rightWords,
