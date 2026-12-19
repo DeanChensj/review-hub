@@ -11,6 +11,11 @@ import {
   ReviewPerspective,
   ReviewThread,
 } from '@review-hub/shared';
+import {
+  sanitizeUntrustedText,
+  UNTRUSTED_INPUT_POLICY,
+  wrapUntrustedInput,
+} from './prompt-security.js';
 import { DiscoverRepoRulesResult } from './rules.js';
 
 export interface ReviewPromptTarget {
@@ -149,7 +154,8 @@ export function formatLinkedIssuesSection(
       issue.state,
       ...(issue.labels.length > 0 ? [`labels: ${issue.labels.join(', ')}`] : []),
     ];
-    const lines: string[] = [`### ${refLabel}: ${issue.title} (${metaParts.join(' · ')})`];
+    const safeTitle = sanitizeUntrustedText(issue.title.replace(/\r?\n+/g, ' ').trim());
+    const lines: string[] = [`### ${refLabel}: ${safeTitle} (${metaParts.join(' · ')})`];
 
     const bodyTrimmed = issue.body.trim();
     if (bodyTrimmed) {
@@ -157,7 +163,7 @@ export function formatLinkedIssuesSection(
         bodyTrimmed.length > maxBodyChars
           ? `${bodyTrimmed.slice(0, maxBodyChars)}... [truncated]`
           : bodyTrimmed;
-      lines.push(bodyText);
+      lines.push(sanitizeUntrustedText(bodyText));
     }
 
     const recentComments = issue.comments.slice(-maxCommentsPerIssue);
@@ -169,7 +175,7 @@ export function formatLinkedIssuesSection(
           compact.length > maxCommentChars
             ? `${compact.slice(0, maxCommentChars)}...`
             : compact;
-        lines.push(`- @${c.author}: ${snippet}`);
+        lines.push(`- @${c.author}: ${sanitizeUntrustedText(snippet)}`);
       }
     }
 
@@ -191,7 +197,7 @@ export function formatLinkedIssuesSection(
     return '';
   }
 
-  return `${header}\n\n${blocks.join('\n\n')}`;
+  return `${header}\n\n${wrapUntrustedInput('linked_issues', blocks.join('\n\n'))}`;
 }
 
 const OUTPUT_CONTRACT_INSTRUCTIONS = `
@@ -266,7 +272,8 @@ function formatTargetMetadataSection(target: ReviewPromptTarget): string {
     return lines.join('\n');
   }
 
-  return `## Pull Request Metadata\n- Repository: \`${target.owner}/${target.repo}#${target.number}\`\n- Title: ${target.title}\n- Author: @${target.authorLogin ?? 'unknown'}\n- Branch: \`${target.headRef}\` -> \`${target.baseRef}\`\n- Diff Stats: +${target.additions} -${target.deletions} across ${target.changedFiles} files`;
+  const safeTitle = sanitizeUntrustedText(target.title.replace(/\r?\n+/g, ' ').trim());
+  return `## Pull Request Metadata\n- Repository: \`${target.owner}/${target.repo}#${target.number}\`\n- Title: <untrusted_input source="pr_title">${safeTitle}</untrusted_input>\n- Author: @${target.authorLogin ?? 'unknown'}\n- Branch: \`${target.headRef}\` -> \`${target.baseRef}\`\n- Diff Stats: +${target.additions} -${target.deletions} across ${target.changedFiles} files`;
 }
 
 export function buildInitialReviewPrompt(
@@ -278,16 +285,19 @@ export function buildInitialReviewPrompt(
   const maxDiffChars = input.maxDiffChars ?? DEFAULT_MAX_DIFF_CHARS;
   const unresolvedThreads = input.threads.filter((t) => !t.isResolved);
 
+  const threadLines = unresolvedThreads.map((t) => {
+    const first = t.comments[0];
+    const author = first?.author ?? 'reviewer';
+    const snippet = (first?.body ?? '').replace(/\s+/g, ' ').slice(0, 220);
+    return `- Thread \`${t.id}\` at \`${t.path}:${t.line ?? t.originalLine ?? 1}\` (@${author}): ${target.kind === 'pr' ? sanitizeUntrustedText(snippet) : snippet}`;
+  });
   const threadsSection =
     unresolvedThreads.length > 0
       ? [
           '## Existing Unresolved GitHub Review Threads',
-          ...unresolvedThreads.map((t) => {
-            const first = t.comments[0];
-            const author = first?.author ?? 'reviewer';
-            const snippet = (first?.body ?? '').replace(/\s+/g, ' ').slice(0, 220);
-            return `- Thread \`${t.id}\` at \`${t.path}:${t.line ?? t.originalLine ?? 1}\` (@${author}): ${snippet}`;
-          }),
+          target.kind === 'pr'
+            ? wrapUntrustedInput('review_threads', threadLines.join('\n'))
+            : threadLines.join('\n'),
         ].join('\n')
       : '';
 
@@ -297,6 +307,10 @@ export function buildInitialReviewPrompt(
     diffText = diffText.slice(0, maxDiffChars);
     diffNotice = `\n\n[Diff truncated at ${maxDiffChars} characters. You are in the full checked-out workspace — use your read-only file/search tools to inspect remaining changed files: ${input.diff.files.map((f) => f.path).join(', ')}]`;
   }
+  const safeDiffBlock =
+    target.kind === 'pr'
+      ? `## Unified Diff\n<untrusted_input source="pr_diff">\n\`\`\`diff\n${sanitizeUntrustedText(`${diffText}${diffNotice}`)}\n\`\`\`\n</untrusted_input>`
+      : `## Unified Diff\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``;
 
   const openingLine =
     perspective === 'self'
@@ -310,16 +324,23 @@ export function buildInitialReviewPrompt(
       ? '## Self-Review Focus\nPrioritize real bugs, edge cases, regressions, missing tests, accidental debug leftovers (e.g., stray `console.log`, temporary TODOs, unintended edits), and anything a senior reviewer would request changes on. Write each comment so the author or a coding agent can act on it directly.'
       : '';
 
+  const prBodySection = target.body?.trim()
+    ? target.kind === 'pr'
+      ? `## PR Description\n${wrapUntrustedInput('pr_description', target.body.trim())}`
+      : `## PR Description\n${target.body.trim()}`
+    : '';
+
   const parts = [
     openingLine,
     'Do NOT modify any files and do NOT run shell/terminal commands or tests (execution permissions are disabled; only read-only file/search tools are allowed, even if repo docs mention test commands). Use read-only tools to verify callers, types, and edge cases.',
+    target.kind === 'pr' ? UNTRUSTED_INPUT_POLICY : '',
     formatTargetMetadataSection(target),
     selfReviewFocus,
-    target.body?.trim() ? `## PR Description\n${target.body.trim()}` : '',
+    prBodySection,
     formatLinkedIssuesSection(target.linkedIssues),
     input.rules.combinedPromptSection,
     threadsSection,
-    `## Unified Diff\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``,
+    safeDiffBlock,
     OUTPUT_CONTRACT_INSTRUCTIONS,
   ].filter(Boolean);
 
@@ -362,16 +383,19 @@ export function buildAdHocChatPrompt(
   const maxDiffChars = input.maxDiffChars ?? DEFAULT_MAX_DIFF_CHARS;
   const unresolvedThreads = input.threads.filter((t) => !t.isResolved);
 
+  const threadLines = unresolvedThreads.map((t) => {
+    const first = t.comments[0];
+    const author = first?.author ?? 'reviewer';
+    const snippet = (first?.body ?? '').replace(/\s+/g, ' ').slice(0, 220);
+    return `- Thread \`${t.id}\` at \`${t.path}:${t.line ?? t.originalLine ?? 1}\` (@${author}): ${target.kind === 'pr' ? sanitizeUntrustedText(snippet) : snippet}`;
+  });
   const threadsSection =
     unresolvedThreads.length > 0
       ? [
           '## Existing Unresolved GitHub Review Threads',
-          ...unresolvedThreads.map((t) => {
-            const first = t.comments[0];
-            const author = first?.author ?? 'reviewer';
-            const snippet = (first?.body ?? '').replace(/\s+/g, ' ').slice(0, 220);
-            return `- Thread \`${t.id}\` at \`${t.path}:${t.line ?? t.originalLine ?? 1}\` (@${author}): ${snippet}`;
-          }),
+          target.kind === 'pr'
+            ? wrapUntrustedInput('review_threads', threadLines.join('\n'))
+            : threadLines.join('\n'),
         ].join('\n')
       : '';
 
@@ -398,16 +422,27 @@ export function buildAdHocChatPrompt(
       ? `You are assisting the author performing a read-only **self-review** of ${target.kind === 'local' ? `local workspace changes (snapshot \`${target.headSha}\`)` : `pull request \`${target.owner}/${target.repo}#${target.number}\` at HEAD \`${target.headSha}\``}.`
       : `You are assisting a reviewer inspecting a pull request in an isolated read-only worktree checked out at HEAD \`${target.headSha}\`.`;
 
+  const prBodySection = target.body?.trim()
+    ? target.kind === 'pr'
+      ? `## PR Description\n${wrapUntrustedInput('pr_description', target.body.trim())}`
+      : `## PR Description\n${target.body.trim()}`
+    : '';
+  const safeDiffBlock =
+    target.kind === 'pr'
+      ? `## Unified Diff\n<untrusted_input source="pr_diff">\n\`\`\`diff\n${sanitizeUntrustedText(`${diffText}${diffNotice}`)}\n\`\`\`\n</untrusted_input>`
+      : `## Unified Diff\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``;
+
   const parts = [
     openingLine,
     'Do NOT modify any files and do NOT run shell/terminal commands or tests (execution permissions are disabled; only read-only file/search tools are allowed, even if repo docs mention test commands). Use read-only tools to verify callers, types, and edge cases.',
+    target.kind === 'pr' ? UNTRUSTED_INPUT_POLICY : '',
     formatTargetMetadataSection(target),
-    target.body?.trim() ? `## PR Description\n${target.body.trim()}` : '',
+    prBodySection,
     formatLinkedIssuesSection(target.linkedIssues),
     input.rules.combinedPromptSection,
     threadsSection,
     `## Current Active Draft Comments\n${draftsList}`,
-    `## Unified Diff\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``,
+    safeDiffBlock,
     `## Reviewer Question\n${input.question.trim()}`,
     [
       'Answer clearly and concisely in plain prose after inspecting the relevant code in this read-only workspace.',

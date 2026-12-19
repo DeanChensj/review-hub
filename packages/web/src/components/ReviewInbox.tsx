@@ -16,6 +16,8 @@ interface ReviewInboxProps {
   showRepoEyebrow: boolean;
   selectedPrId: string | null;
   jobStatusByPrId?: Record<string, PrCardJobStatus>;
+  collapsedGroups?: Set<string>;
+  onToggleGroupCollapsed?: (key: string) => void;
   loading: boolean;
   hasAnyFilter: boolean;
   onResetAllFilters: () => void;
@@ -59,6 +61,8 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   showRepoEyebrow,
   selectedPrId,
   jobStatusByPrId,
+  collapsedGroups: externalCollapsedGroups,
+  onToggleGroupCollapsed: externalToggleGroupCollapsed,
   loading,
   hasAnyFilter,
   onResetAllFilters,
@@ -69,21 +73,26 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   onRemoveLocalRepo,
   onToggleStar,
 }) => {
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
+  const [internalCollapsedGroups, setInternalCollapsedGroups] = useState<Set<string>>(
     () => new Set(readStoredStringArray('rh-inbox-collapsed-groups')),
   );
 
-  useEffect(
-    () =>
+  useEffect(() => {
+    if (!externalCollapsedGroups) {
       writeStored(
         'rh-inbox-collapsed-groups',
-        JSON.stringify(Array.from(collapsedGroups)),
-      ),
-    [collapsedGroups],
-  );
+        JSON.stringify(Array.from(internalCollapsedGroups)),
+      );
+    }
+  }, [internalCollapsedGroups, externalCollapsedGroups]);
 
+  const collapsedGroups = externalCollapsedGroups ?? internalCollapsedGroups;
   const toggleGroupCollapsed = (key: string) => {
-    setCollapsedGroups((prev) => {
+    if (externalToggleGroupCollapsed) {
+      externalToggleGroupCollapsed(key);
+      return;
+    }
+    setInternalCollapsedGroups((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);

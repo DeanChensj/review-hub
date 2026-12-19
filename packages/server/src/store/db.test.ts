@@ -367,4 +367,37 @@ describe('ReviewHubStore', () => {
     expect(recovered?.errorMessage).toBeNull();
     expect(recovered?.errorKind).toBeNull();
   });
+
+  it('persists per-harness original messages from syncCrossCheckDrafts', () => {
+    const prId = 'github:acme/api#26';
+    const session = store.createSession({
+      prId,
+      headSha: '7777777',
+      harnessId: 'agy',
+      mode: 'crosscheck',
+    });
+
+    const drafts = store.syncCrossCheckDrafts(prId, session.id, [
+      {
+        file: 'src/auth.ts',
+        line: 12,
+        side: 'RIGHT',
+        severity: 'blocking',
+        message: 'Agy original finding',
+        source: 'consensus',
+        harnessIds: ['agy', 'codex'],
+        harnessMessages: {
+          agy: 'Agy original finding',
+          codex: 'Codex original finding',
+        },
+      },
+    ]);
+
+    expect(drafts).toHaveLength(1);
+    const loaded = store.getDraft(drafts[0]!.id);
+    expect(loaded?.harnessMessages).toEqual({
+      agy: 'Agy original finding',
+      codex: 'Codex original finding',
+    });
+  });
 });

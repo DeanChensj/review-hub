@@ -24,6 +24,11 @@ import {
   ReviewPromptTarget,
 } from './action-plan.js';
 import {
+  sanitizeUntrustedText,
+  UNTRUSTED_INPUT_POLICY,
+  wrapUntrustedInput,
+} from './prompt-security.js';
+import {
   consumeHarnessEventStream,
   resolveHarnessDriver,
 } from './review-runner.js';
@@ -138,16 +143,21 @@ export function buildDeltaVerifyPrompt(
     : unresolvedThreads.length > 0
       ? [
           '## Unresolved Review Threads to Verify',
-          ...unresolvedThreads.map((t) => {
-            const commentsSummary = t.comments
-              .slice(0, 3)
-              .map(
-                (c) =>
-                  `@${c.author}: ${c.body.replace(/\s+/g, ' ').slice(0, 180)}`,
-              )
-              .join(' | ');
-            return `- Thread \`${t.id}\` at \`${t.path}:${t.line ?? t.originalLine ?? 1}\` (${t.isOutdated ? 'outdated' : 'active'}): ${commentsSummary}`;
-          }),
+          wrapUntrustedInput(
+            'review_threads',
+            unresolvedThreads
+              .map((t) => {
+                const commentsSummary = t.comments
+                  .slice(0, 3)
+                  .map(
+                    (c) =>
+                      `@${c.author}: ${c.body.replace(/\s+/g, ' ').slice(0, 180)}`,
+                  )
+                  .join(' | ');
+                return `- Thread \`${t.id}\` at \`${t.path}:${t.line ?? t.originalLine ?? 1}\` (${t.isOutdated ? 'outdated' : 'active'}): ${commentsSummary}`;
+              })
+              .join('\n'),
+          ),
         ].join('\n')
       : '## Unresolved Review Threads to Verify\n- (No unresolved GitHub review threads on this PR.)';
 
@@ -164,17 +174,23 @@ export function buildDeltaVerifyPrompt(
       ? `## Full PR Diff (Fallback — commit range \`${input.lastReviewedSha}..${target.headSha}\` was unavailable, likely due to force-push/rebase)`
       : `## Incremental Commit Range Diff (\`${input.lastReviewedSha}..${target.headSha}\`)`;
 
+  const safeTitle = sanitizeUntrustedText(target.title.replace(/\r?\n+/g, ' ').trim());
   const metadataSection = isLocal
     ? `## Local Workspace Context\n- Repository: \`${target.repoName ?? target.title}\`\n- Branch: \`${target.headRef}\` (base: \`${target.baseRef}\`)\n- Previously Reviewed Snapshot: \`${input.lastReviewedSha}\`\n- Current Snapshot: \`${target.headSha}\``
-    : `## Pull Request Context\n- Repository: \`${target.owner}/${target.repo}#${target.number}\`\n- Title: ${target.title}\n- Previously Reviewed SHA: \`${input.lastReviewedSha}\`\n- New Head SHA: \`${target.headSha}\``;
+    : `## Pull Request Context\n- Repository: \`${target.owner}/${target.repo}#${target.number}\`\n- Title: <untrusted_input source="pr_title">${safeTitle}</untrusted_input>\n- Previously Reviewed SHA: \`${input.lastReviewedSha}\`\n- New Head SHA: \`${target.headSha}\``;
 
   const verifyStep1 = isLocal
     ? '1. Verify each prior self-review finding above against the current local files on disk. Omit findings that are now fixed from `draft_comments`.'
     : '1. Verify each unresolved review thread above against the new commits in the checked-out worktree.';
 
+  const safeDiffBlock = isLocal
+    ? `${diffHeader}\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``
+    : `${diffHeader}\n<untrusted_input source="pr_diff">\n\`\`\`diff\n${sanitizeUntrustedText(`${diffText}${diffNotice}`)}\n\`\`\`\n</untrusted_input>`;
+
   const parts = [
     `You are performing a strict, read-only **Delta Verify Fixes** re-review ${isLocal ? `on the local workspace (snapshot \`${target.headSha}\`)` : `in an isolated worktree checked out at the new HEAD \`${target.headSha}\``}.`,
     'Do NOT modify any files and do NOT run shell/terminal commands or tests (execution permissions are disabled; only read-only file/search tools are allowed).',
+    isLocal ? '' : UNTRUSTED_INPUT_POLICY,
     metadataSection,
     formatLinkedIssuesSection(target.linkedIssues, {
       maxTotalChars: 6_000,
@@ -183,7 +199,7 @@ export function buildDeltaVerifyPrompt(
     }),
     input.rules.combinedPromptSection,
     itemsToVerifySection,
-    `${diffHeader}\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``,
+    safeDiffBlock,
     [
       '## Verification Instructions & Output Contract',
       verifyStep1,

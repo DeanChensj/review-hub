@@ -1,5 +1,5 @@
 import type { ReviewVerdict } from '@review-hub/shared';
-import type { InboxPullRequest } from './api.js';
+import type { InboxLocalTarget, InboxPullRequest } from './api.js';
 import {
   computePrSize,
   isStackedBaseRef,
@@ -627,4 +627,73 @@ export function groupInboxPrs(
       prs: info.prs,
     };
   });
+}
+
+export type NavigableTarget =
+  | { kind: 'local'; workspaceId: string; prId: string }
+  | { kind: 'pr'; owner: string; repo: string; number: number; prId: string };
+
+/**
+ * Flattens visible sidebar targets in exact rendered order, skipping collapsed groups.
+ */
+export function buildVisibleNavTargets(opts: {
+  filteredLocalTargets: InboxLocalTarget[];
+  groups: InboxGroup[];
+  collapsedGroups: ReadonlySet<string>;
+}): NavigableTarget[] {
+  const nav: NavigableTarget[] = [];
+  if (!opts.collapsedGroups.has('__local__')) {
+    for (const target of opts.filteredLocalTargets) {
+      nav.push({
+        kind: 'local',
+        workspaceId: target.workspaceId,
+        prId: target.id,
+      });
+    }
+  }
+  for (const group of opts.groups) {
+    if (group.key !== '__flat__' && opts.collapsedGroups.has(group.key)) {
+      continue;
+    }
+    for (const pr of group.prs) {
+      nav.push({
+        kind: 'pr',
+        owner: pr.owner,
+        repo: pr.repo,
+        number: pr.number,
+        prId: pr.id,
+      });
+    }
+  }
+  return nav;
+}
+
+/**
+ * Finds the next PR classified as `Needs Review` after `currentPrId` in
+ * `orderedPrs`, wrapping around to the start if needed.
+ */
+export function findNextNeedsReviewPr(
+  orderedPrs: InboxPullRequest[],
+  currentPrId: string,
+): InboxPullRequest | null {
+  if (orderedPrs.length === 0) return null;
+  const idx = orderedPrs.findIndex((p) => p.id === currentPrId);
+  if (idx === -1) {
+    return (
+      orderedPrs.find(
+        (p) => p.id !== currentPrId && classifyPrTurnStatus(p) === 'Needs Review',
+      ) ?? null
+    );
+  }
+  for (let offset = 1; offset < orderedPrs.length; offset++) {
+    const candidate = orderedPrs[(idx + offset) % orderedPrs.length];
+    if (
+      candidate &&
+      candidate.id !== currentPrId &&
+      classifyPrTurnStatus(candidate) === 'Needs Review'
+    ) {
+      return candidate;
+    }
+  }
+  return null;
 }

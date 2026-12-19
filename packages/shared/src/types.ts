@@ -200,6 +200,7 @@ export const DraftCommentSchema = z.object({
   enabled: z.boolean(),
   source: DraftSourceSchema,
   harnessIds: z.array(z.string()),
+  harnessMessages: z.record(z.string()).optional(),
   status: DraftStatusSchema,
   createdAt: z.string(),
   updatedAt: z.string(),

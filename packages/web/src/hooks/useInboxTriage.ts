@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { InboxLocalTarget, InboxPullRequest } from '../lib/api.js';
 import type { PrSizeTier } from '../lib/format-meta.js';
 import {
+  buildVisibleNavTargets,
   classifyPrTurnStatus,
   computePrStackMap,
   filterInboxPrs,
@@ -69,6 +70,20 @@ function readStoredBool(key: string, fallback: boolean): boolean {
   return fallback;
 }
 
+function readStoredStringArray(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((x): x is string => typeof x === 'string');
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
 function writeStored(key: string, value: string): void {
   try {
     localStorage.setItem(key, value);
@@ -117,6 +132,9 @@ export function useInboxTriage({
   const [aiVerdictFilter, setAiVerdictFilter] =
     useState<InboxAiVerdictFilter | null>(null);
   const [repoFilter, setRepoFilter] = useState<string | null>(null);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
+    () => new Set(readStoredStringArray('rh-inbox-collapsed-groups')),
+  );
   const [openBoxVisible, setOpenBoxVisible] = useState(false);
   const [prRefInput, setPrRefInput] = useState('');
   const [resolvingRef, setResolvingRef] = useState(false);
@@ -131,6 +149,23 @@ export function useInboxTriage({
     () => writeStored('rh-inbox-hide-drafts', String(hideDrafts)),
     [hideDrafts],
   );
+  useEffect(
+    () =>
+      writeStored(
+        'rh-inbox-collapsed-groups',
+        JSON.stringify(Array.from(collapsedGroups)),
+      ),
+    [collapsedGroups],
+  );
+
+  const toggleGroupCollapsed = useCallback((key: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
 
   const repoOptions = useMemo(() => listRepoOptions(prs), [prs]);
   const repoLabelBySlug = useMemo(
@@ -258,6 +293,27 @@ export function useInboxTriage({
     () => groupInboxPrs(filteredSorted, groupBy),
     [filteredSorted, groupBy],
   );
+  const visibleNavTargets = useMemo(
+    () =>
+      buildVisibleNavTargets({
+        filteredLocalTargets,
+        groups,
+        collapsedGroups,
+      }),
+    [filteredLocalTargets, groups, collapsedGroups],
+  );
+  const visibleOrderedPrs = useMemo(() => {
+    const expanded: InboxPullRequest[] = [];
+    const collapsed: InboxPullRequest[] = [];
+    for (const group of groups) {
+      if (group.key !== '__flat__' && collapsedGroups.has(group.key)) {
+        collapsed.push(...group.prs);
+      } else {
+        expanded.push(...group.prs);
+      }
+    }
+    return [...expanded, ...collapsed];
+  }, [groups, collapsedGroups]);
 
   const isRepoGrouped =
     groupBy === 'repo' && groups.length > 0 && groups[0]?.key !== '__flat__';
@@ -386,6 +442,10 @@ export function useInboxTriage({
     filteredSorted,
     filteredLocalTargets,
     groups,
+    collapsedGroups,
+    toggleGroupCollapsed,
+    visibleNavTargets,
+    visibleOrderedPrs,
     isRepoGrouped,
     showRepoEyebrow,
     unreviewedFiltered,

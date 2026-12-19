@@ -78,6 +78,7 @@ export interface CreateDraftInput {
   enabled?: boolean;
   source: DraftSource;
   harnessIds?: string[];
+  harnessMessages?: Record<string, string>;
   status?: DraftStatus;
 }
 
@@ -153,6 +154,7 @@ interface DraftCommentRow {
   enabled: number;
   source: string;
   harness_ids_json: string;
+  harness_messages_json?: string | null;
   status: string;
   created_at: string;
   updated_at: string;
@@ -261,6 +263,26 @@ function mapDraftRow(row: DraftCommentRow): DraftComment {
     ? parsedHarnesses.filter((v): v is string => typeof v === 'string')
     : [];
 
+  let harnessMessages: Record<string, string> | undefined;
+  if (row.harness_messages_json) {
+    try {
+      const parsed: unknown = JSON.parse(row.harness_messages_json);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const clean: Record<string, string> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'string' && v.trim().length > 0) {
+            clean[k] = v;
+          }
+        }
+        if (Object.keys(clean).length > 0) {
+          harnessMessages = clean;
+        }
+      }
+    } catch {
+      // Ignore malformed JSON from legacy rows
+    }
+  }
+
   return {
     id: row.id,
     prId: row.pr_id,
@@ -275,6 +297,7 @@ function mapDraftRow(row: DraftCommentRow): DraftComment {
     enabled: row.enabled === 1,
     source: row.source as DraftSource,
     harnessIds,
+    ...(harnessMessages ? { harnessMessages } : {}),
     status: row.status as DraftStatus,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -368,6 +391,7 @@ export class ReviewHubStore {
         enabled INTEGER NOT NULL DEFAULT 1,
         source TEXT NOT NULL,
         harness_ids_json TEXT NOT NULL DEFAULT '[]',
+        harness_messages_json TEXT NOT NULL DEFAULT '{}',
         status TEXT NOT NULL DEFAULT 'active',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -419,6 +443,15 @@ export class ReviewHubStore {
     if (!sessionCols.some((c) => c.name === 'error_kind')) {
       this.db.exec(
         'ALTER TABLE review_sessions ADD COLUMN error_kind TEXT;',
+      );
+    }
+
+    const draftCols = this.db
+      .prepare('PRAGMA table_info(draft_comments)')
+      .all() as Array<{ name?: string }>;
+    if (!draftCols.some((c) => c.name === 'harness_messages_json')) {
+      this.db.exec(
+        "ALTER TABLE draft_comments ADD COLUMN harness_messages_json TEXT NOT NULL DEFAULT '{}';",
       );
     }
   }
@@ -672,13 +705,14 @@ export class ReviewHubStore {
     const enabled = input.enabled ?? true;
     const status = input.status ?? (enabled ? 'active' : 'disabled');
     const harnessIds = input.harnessIds ?? [];
+    const harnessMessages = input.harnessMessages ?? {};
 
     const stmt = this.db.prepare(`
       INSERT INTO draft_comments (
         id, pr_id, session_id, file, line, side, severity,
         body, original_body, is_nit, enabled, source,
-        harness_ids_json, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        harness_ids_json, harness_messages_json, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     stmt.run(
       id,
@@ -694,6 +728,7 @@ export class ReviewHubStore {
       enabled ? 1 : 0,
       input.source,
       JSON.stringify(harnessIds),
+      JSON.stringify(harnessMessages),
       status,
       now,
       now,
@@ -815,6 +850,9 @@ export class ReviewHubStore {
         message: c.message,
         source,
         harnessIds,
+        ...(harnessIds.length === 1
+          ? { harnessMessages: { [harnessIds[0]!]: c.message } }
+          : {}),
       })),
     );
   }
@@ -834,6 +872,7 @@ export class ReviewHubStore {
       message: string;
       source: DraftSource;
       harnessIds: string[];
+      harnessMessages?: Record<string, string>;
     }>,
   ): DraftComment[] {
     return this.reconcileGeneratedDrafts(prId, sessionId, items);
@@ -850,6 +889,7 @@ export class ReviewHubStore {
       message: string;
       source: DraftSource;
       harnessIds: string[];
+      harnessMessages?: Record<string, string>;
     }>,
   ): DraftComment[] {
     const existing = this.listDraftsByPr(prId, { includeInactive: false });
@@ -891,6 +931,9 @@ export class ReviewHubStore {
             enabled: true,
             source: item.source,
             harnessIds: item.harnessIds,
+            ...(item.harnessMessages
+              ? { harnessMessages: item.harnessMessages }
+              : {}),
             status: 'active',
           });
           continue;
@@ -908,6 +951,13 @@ export class ReviewHubStore {
           item.source === 'consensus'
             ? Array.from(new Set(item.harnessIds))
             : Array.from(new Set([...match.harnessIds, ...item.harnessIds]));
+        const nextHarnessMessages: Record<string, string> =
+          item.source === 'consensus' && item.harnessMessages
+            ? { ...item.harnessMessages }
+            : {
+                ...(match.harnessMessages ?? {}),
+                ...(item.harnessMessages ?? {}),
+              };
         const stmt = this.db.prepare(`
           UPDATE draft_comments SET
             session_id = ?,
@@ -917,6 +967,7 @@ export class ReviewHubStore {
             is_nit = ?,
             source = ?,
             harness_ids_json = ?,
+            harness_messages_json = ?,
             updated_at = ?
           WHERE id = ?
         `);
@@ -928,6 +979,7 @@ export class ReviewHubStore {
           severity === 'nit' ? 1 : 0,
           item.source,
           JSON.stringify(mergedHarnesses),
+          JSON.stringify(nextHarnessMessages),
           nowIso(),
           match.id,
         );

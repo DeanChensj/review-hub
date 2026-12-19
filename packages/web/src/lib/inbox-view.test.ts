@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { InboxPullRequest } from './api.js';
 import {
+  buildVisibleNavTargets,
   classifyPrTurnStatus,
   computePrStackMap,
   filterInboxPrs,
+  findNextNeedsReviewPr,
   groupInboxPrs,
   listRepoOptions,
   parseInboxSearchQuery,
@@ -442,5 +444,67 @@ describe('inbox-view helpers', () => {
     const cyc2 = makePr({ owner: 'acme', repo: 'cyc', number: 11, baseRef: 'a', headRef: 'b' });
     const cycStacks = computePrStackMap([cyc1, cyc2]);
     expect(cycStacks.size).toBe(2);
+  });
+
+  it('builds visible keyboard navigation targets honoring collapsed groups and __flat__', () => {
+    const localTarget = {
+      id: 'local:ws-1',
+      workspaceId: 'ws-1',
+      repoName: 'my-repo',
+      repoPath: '/tmp/my-repo',
+      branch: 'feat/local',
+      baseRef: 'origin/main',
+      isDefaultBranch: false,
+      isWorktree: false,
+      diffMode: 'branch' as const,
+      baseSha: 'base123',
+      headSha: 'head123',
+      availableDiffModes: ['branch' as const, 'uncommitted' as const],
+      snapshotId: 'snap1',
+      additions: 1,
+      deletions: 0,
+      changedFiles: 1,
+      aheadCount: 1,
+      dirtyFileCount: 0,
+      untrackedFileCount: 0,
+      updatedAt: '2026-12-18T00:00:00Z',
+      localState: null,
+      activeDraftCount: 0,
+      hasNewChanges: false,
+      pinned: false,
+    };
+    const p1 = makePr({ owner: 'acme', repo: 'a', number: 1 });
+    const p2 = makePr({ owner: 'acme', repo: 'b', number: 2 });
+    const groups = [
+      { key: 'acme/a', label: 'a', prs: [p1] },
+      { key: 'acme/b', label: 'b', prs: [p2] },
+    ];
+
+    expect(
+      buildVisibleNavTargets({
+        filteredLocalTargets: [localTarget],
+        groups,
+        collapsedGroups: new Set(['__local__', 'acme/a']),
+      }).map((t) => t.prId),
+    ).toEqual([p2.id]);
+
+    expect(
+      buildVisibleNavTargets({
+        filteredLocalTargets: [localTarget],
+        groups: [{ key: '__flat__', label: '', prs: [p1, p2] }],
+        collapsedGroups: new Set(['__flat__']),
+      }).map((t) => t.prId),
+    ).toEqual(['local:ws-1', p1.id, p2.id]);
+  });
+
+  it('finds next Needs Review PR forward, with wrap-around, and returns null when none left', () => {
+    const p1 = makePr({ owner: 'acme', repo: 'a', number: 1, reviewState: 'NONE' });
+    const p2 = makePr({ owner: 'acme', repo: 'a', number: 2, reviewState: 'APPROVED' });
+    const p3 = makePr({ owner: 'acme', repo: 'a', number: 3, reviewState: 'CHANGES_REQUESTED', hasNewCommits: true });
+    const ordered = [p1, p2, p3];
+
+    expect(findNextNeedsReviewPr(ordered, p1.id)?.id).toBe(p3.id);
+    expect(findNextNeedsReviewPr(ordered, p3.id)?.id).toBe(p1.id);
+    expect(findNextNeedsReviewPr([p1, p2], p1.id)).toBeNull();
   });
 });
