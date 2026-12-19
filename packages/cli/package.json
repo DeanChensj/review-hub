@@ -1,6 +1,6 @@
 {
   "name": "@review-hub/cli",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": false,
   "publishConfig": {
     "access": "public"
@@ -9,7 +9,7 @@
   "license": "Apache-2.0",
   "description": "Local-first AI PR review cockpit for GitHub — reuse Claude Code, Codex, Antigravity & ACP CLIs with zero bot spam, Cross-Check consensus, and Delta Verify Fixes.",
   "bin": {
-    "review-hub": "./dist/cli.js"
+    "review-hub": "dist/cli.js"
   },
   "files": [
     "dist",
