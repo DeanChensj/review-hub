@@ -37,45 +37,63 @@
 </p>
 
 <p align="center">
-  <img src="./docs/assets/demo.gif" width="840" alt="Animated walkthrough of Review Hub: triaged multi-repo inbox, AI walkthrough and Action Plan, multi-harness Cross-Check consensus, Split Diff with #1/#2 numbered Diff Quote Tray above the persistent bottom AI chat bar, and safe GitHub review publishing with AI-verified thread resolution" />
+  <img src="./docs/assets/demo.gif" width="840" alt="Animated walkthrough of Review Hub: filtering the PR inbox, reading an AI walkthrough with a before/after flow diagram, quoting lines from a syntax-highlighted diff into AI chat, following up in a dedicated Conversation tab, and confirming drafts before publishing to GitHub" />
 </p>
 
 <table>
   <tbody>
     <tr valign="top">
       <td align="center" width="50%">
-        <strong>Triaged Inbox &amp; AI Report</strong><br />
-        <sub>Multi-repo queue, Delta alerts &amp; persistent bottom AI bar</sub>
+        <strong>PR Inbox &amp; AI Report</strong><br />
+        <sub>Filter what needs your review, spot new commits &amp; read the walkthrough</sub>
       </td>
       <td align="center" width="50%">
-        <strong>Inline Diff &amp; <code>#1/#2</code> Quote to AI</strong><br />
-        <sub>Click line numbers or Draft <code>Quote</code> to pin numbered cards above chat</sub>
+        <strong>Rich Diff &amp; <code>#1/#2</code> Quote to AI</strong><br />
+        <sub>Syntax-highlighted diffs with inline drafts &amp; numbered quotes for chat</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub Light Theme showing the multi-repo Review Inbox, Delta Verify banner, AI Walkthrough, Action Plan Checklist, and persistent bottom AI chat bar" />
+        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub showing the PR inbox filter bar, search, linked issues, new-commit Delta badge, and AI walkthrough report" />
       </td>
       <td align="center" width="50%">
-        <img src="./docs/assets/diff-drafts.png" width="420" alt="Split Diff view with inline Consensus private draft strip, unresolved GitHub thread, and #1/#2 numbered Diff Quote Tray pinned above the persistent bottom AI chat bar" />
+        <img src="./docs/assets/diff-drafts.png" width="420" alt="Syntax-highlighted diff with an inline Consensus private draft and #1/#2 numbered quote cards above the bottom AI chat bar" />
       </td>
     </tr>
     <tr valign="top">
       <td align="center" width="50%">
-        <strong>Multi-Harness Cross-Check</strong><br />
-        <sub>Run Codex + Agy (or Claude) concurrently to surface consensus bugs</sub>
+        <strong>Multi-Engine Cross-Check</strong><br />
+        <sub>Run Codex, Claude, or Agy together so real bugs stand out first</sub>
       </td>
       <td align="center" width="50%">
-        <strong>Delta Verify &amp; Safe Publish</strong><br />
-        <sub>AI-verified thread resolutions &amp; explicit GitHub confirmation</sub>
+        <strong>Dedicated PR Chat &amp; Resume</strong><br />
+        <sub>Multi-turn Q&amp;A organized per PR, plus one-click CLI resume</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="./docs/assets/crosscheck.png" width="420" alt="Multi-harness Cross-Check comparing OpenAI Codex and Antigravity findings with consensus and single-agent breakdown above the persistent bottom AI chat bar" />
+        <img src="./docs/assets/crosscheck.png" width="420" alt="Multi-engine Cross-Check view comparing OpenAI Codex and Antigravity findings alongside the Action Plan Checklist" />
       </td>
       <td align="center" width="50%">
-        <img src="./docs/assets/delta-publish.png" width="420" alt="Publish GitHub Review modal showing enabled private drafts and an AI verified fixed review thread" />
+        <img src="./docs/assets/conversation.png" width="420" alt="Dedicated Conversation tab organizing multi-turn Q&A per PR with a one-click Copy resume cmd button" />
+      </td>
+    </tr>
+    <tr valign="top">
+      <td align="center" width="50%">
+        <strong>Before / After Flow Diagrams</strong><br />
+        <sub>Auto-generated Mermaid diagrams with fullscreen zoom and pan</sub>
+      </td>
+      <td align="center" width="50%">
+        <strong>Verify Fixes &amp; Safe Publish</strong><br />
+        <sub>Check enabled drafts &amp; AI-verified resolved threads before posting</sub>
+      </td>
+    </tr>
+    <tr valign="middle">
+      <td align="center" width="50%">
+        <img src="./docs/assets/mermaid-lightbox.png" width="420" alt="Fullscreen Before/After Mermaid flow diagram viewer with zoom and pan controls" />
+      </td>
+      <td align="center" width="50%">
+        <img src="./docs/assets/delta-publish.png" width="420" alt="Publish GitHub Review confirmation modal listing enabled inline drafts and an AI-verified fixed thread" />
       </td>
     </tr>
   </tbody>
@@ -89,7 +107,8 @@
 - **Local self-review before you push** — Review your own local git branches, linked worktrees, and uncommitted or staged changes (`review-hub local`) with zero GitHub auth required. Run Cross-Check, quote lines, verify fixes as you iterate, and click **Copy Fix Prompt** to hand curated fixes straight back to your coding agent.
 - **Bring your own tools** — Runs directly on the local CLIs you already use (`claude`, `codex`, `agy`, and other ACP agents) alongside your existing `gh` login. No third-party cloud accounts or extra API markups.
 - **Isolated read-only workspace** — Checks out each PR into a separate read-only copy in the background and loads your repo's review guidelines automatically. Your active branch and uncommitted work stay untouched, with file writes and destructive commands blocked.
-- **Multi-agent cross-check** — Run two or more engines concurrently on the same PR. Issues they agree on are merged and surfaced first, while single-engine notes remain clearly attributed so real bugs stand out from hallucinations.
+- **Stay on top of your queue and diffs** — Filter PRs by `Needs Review`, `Waiting`, or `Approved` and run reviews in parallel; read walkthroughs with before/after flow diagrams, then inspect syntax-highlighted diffs and quote lines straight into chat.
+- **Multi-agent cross-check** — Run two or more engines on the same PR at once. Issues they agree on merge to the top while keeping each engine's original wording, making real bugs easy to separate from noise.
 - **Incremental fix verification** — When an author pushes follow-up commits, Review Hub highlights the update, scopes the check to new changes and open discussions, and verifies whether earlier feedback was actually resolved.
 
 ---
@@ -171,8 +190,9 @@ Optional: link `review-hub` globally so you can run it from any repository: `npm
 
 | Shortcut | Action |
 | :--- | :--- |
-| `j` / `k` | Next / Previous PR in inbox |
-| `1` / `2` | Switch tabs (**Report** / **Files**) |
+| `j` / `k` | Next / Previous PR in visible inbox groups |
+| `r` | Run AI review on current PR |
+| `1` / `2` / `3` | Switch tabs (**Report** / **Files** / **Conversation**) |
 | `c` | Focus the bottom AI chat bar |
 | `s` | Star / Deep Dive current PR |
 | `d` | Toggle Diff Focus Mode |
@@ -182,7 +202,7 @@ Optional: link `review-hub` globally so you can run it from any repository: `npm
 
 ### Configuration (`~/.review-hub/config.json`)
 
-State, bare repo caches, detached worktrees, SQLite storage, and config live under `~/.review-hub/` by default (override with `REVIEW_HUB_HOME`).
+State, bare repo caches, detached worktrees, SQLite storage, and config live under `~/.review-hub/` by default (override with `REVIEW_HUB_HOME`). You can also override agent paths with `harnessCommands` (`REVIEW_HUB_<ID>_BIN`) or adjust idle timeouts via `REVIEW_HUB_IDLE_TIMEOUT_MS`.
 
 ```json
 {
@@ -192,6 +212,9 @@ State, bare repo caches, detached worktrees, SQLite storage, and config live und
   },
   "watchedRepos": [
     "owner/repo"
+  ],
+  "localRepos": [
+    "/path/to/local/repo"
   ],
   "rubricGlobs": [
     "AGENTS.md",
@@ -224,10 +247,10 @@ npm run test:watch  # Run Vitest in watch mode
 
 ## Workflow
 
-1. **Triage your multi-repo inbox & local workspaces** — Filter GitHub PRs by `All`, `Requested`, `My Repos`, or `Authored`, add watched repositories, inspect auto-discovered local git workspaces, and spot `Delta` badges on PRs with new commits.
-2. **Run a single agent or Cross-Check** — Review the structured Walkthrough, Risk/Verdict pills, collapsible read-only tool trace, and **Action Plan Checklist**.
-3. **Edit inline in Split Diff, quote lines (`#1/#2`) & chat anytime** — Jump straight to any finding in `Files`, click any line number (including `-` deleted lines or `Shift+Click` ranges) or a draft's **Quote** button to pin numbered `#1/#2` cards above the bottom AI bar with optional per-quote questions, toggle comments on/off, flip tone with `nit:`, or press `c` to ask anything against the real checked-out codebase.
-4. **Copy Fix Prompt or Publish cleanly** — Click **Copy Fix Prompt** for local self-reviews (and your own PRs), or review every enabled comment and any **AI verified fixed** threads in one confirmation modal before saving pending or publishing to GitHub.
+1. **Pick what needs your attention** — Filter your queue by `Needs Review`, `Waiting`, or `Approved`, inspect local git workspaces, or kick off a batch review when PRs pile up.
+2. **Scan the walkthrough & diagram** — Press `r` to review (or enable **Compare** for a second opinion) and read the summary, before/after flow diagram, and **Action Plan Checklist**.
+3. **Tweak drafts & ask follow-ups in context** — Jump to `Files` for syntax-highlighted diffs, hover any line to quote it or jot down a private draft, compare wording on consensus findings, and keep multi-turn questions in the **`Conversation`** tab.
+4. **Copy a Fix Prompt or publish cleanly** — Use **Copy Fix Prompt** for local self-reviews (and your own PRs), or double-check your enabled drafts and resolved threads in one modal before posting to GitHub.
 
 ---
 
@@ -235,10 +258,10 @@ npm run test:watch  # Run Vitest in watch mode
 
 Review Hub is designed to keep your code and review drafts on your own machine:
 
-- **Loopback only + per-session auth** — The HTTP/SSE server binds strictly to `127.0.0.1` and guards every `/api/*` route with a cryptographically random per-session Bearer token plus `Origin` and `Sec-Fetch-Site` validation.
-- **Read-only agent sandboxing** — Harnesses execute with read-only flags/permissions enabled (inside detached worktrees for GitHub PRs, or directly on your local workspace for Local Self-Review); file-write and destructive shell requests are rejected by default.
-- **No shell interpolation** — External tools (`git`, `gh`, agent CLIs) run via `execFile` / `spawn` with argument arrays (`shell: false`), and input slugs/SHAs are strictly validated.
-- **Zero external telemetry** — Local per-harness acceptance counts (`kept_verbatim`, `edited`, `dropped`) live solely in your local SQLite database (`review-hub stats`) and are never transmitted off-machine.
+- **Localhost only + per-session auth** — Binds strictly to `127.0.0.1` and guards every `/api/*` route with a random per-session Bearer token plus origin checks.
+- **Read-only agent execution** — Harnesses run read-only (in detached worktrees for GitHub PRs, or directly on your repo for local self-reviews), blocking file writes and destructive shell calls by default.
+- **Prompt & shell isolation** — External PR text and diffs are isolated from instructions to guard against prompt injection, and external CLIs run with argument arrays (`shell: false`) instead of shell interpolation.
+- **Safe timeouts & zero telemetry** — Hung runs time out cleanly so you can retry or switch engines with one click, and local precision stats (`review-hub stats`) never leave your SQLite database.
 
 ---
 
@@ -266,7 +289,7 @@ Review Hub compares `lastReviewedSha` with the new `headSha` and flags the PR wi
 
 ### How does Multi-Harness Cross-Check avoid duplicate noise?
 
-When you run two or more harnesses concurrently, Review Hub matches findings across engines by file path, overlapping line window (`±3` lines), and token similarity. Overlapping issues merge into a single **Consensus** draft while preserving engine attribution.
+When you run two or more harnesses together, Review Hub groups overlapping findings by file, nearby lines (`±3`), and content similarity into a single **Consensus** draft — while keeping each engine's original wording so you can compare and switch inline.
 
 ---
 
