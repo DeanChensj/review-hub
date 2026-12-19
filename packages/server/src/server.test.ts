@@ -372,6 +372,40 @@ describe('ReviewHubServer', () => {
     });
     expect(starRes.status).toBe(200);
 
+    // Dismiss (Not Me) and restore PR locally
+    const dismissRes = await fetch(`${baseUrl}/api/prs/acme/app/7/dismiss`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ dismissed: true }),
+    });
+    expect(dismissRes.status).toBe(200);
+    const dismissedJson = (await dismissRes.json()) as {
+      localState: { dismissed?: boolean };
+    };
+    expect(dismissedJson.localState.dismissed).toBe(true);
+
+    const restoreRes = await fetch(`${baseUrl}/api/prs/acme/app/7/dismiss`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ dismissed: false }),
+    });
+    expect(restoreRes.status).toBe(200);
+
+    // Update auto-review config (keep disabled to avoid background job during test)
+    const autoCfgRes = await fetch(`${baseUrl}/api/config/auto-review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ enabled: false, maxPerPoll: 2 }),
+    });
+    expect(autoCfgRes.status).toBe(200);
+    const autoCfgJson = (await autoCfgRes.json()) as {
+      autoReview: { enabled: boolean; maxPerPoll: number };
+      autoReviewStatus?: { enabled: boolean };
+    };
+    expect(autoCfgJson.autoReview.enabled).toBe(false);
+    expect(autoCfgJson.autoReview.maxPerPoll).toBe(2);
+    expect(autoCfgJson.autoReviewStatus?.enabled).toBe(false);
+
     // Connect SSE stream and trigger AI review
     const sseController = new AbortController();
     const sseRes = await fetch(`${baseUrl}/api/events`, {

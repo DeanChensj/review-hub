@@ -1,4 +1,5 @@
 import type {
+  AutoReviewConfig,
   DraftComment,
   HarnessInfo,
   HarnessModelOption,
@@ -44,6 +45,12 @@ export interface InboxPullRequest extends PullRequestSummary {
   hasNewCommits?: boolean;
 }
 
+export interface AutoReviewStatus {
+  enabled: boolean;
+  runningPrIds: string[];
+  lastRunAt?: string;
+}
+
 export interface HealthResponse {
   ok: boolean;
   version?: string;
@@ -51,6 +58,7 @@ export interface HealthResponse {
   auth: { authenticated: boolean; username?: string; host: string; reason?: string };
   harnesses: HarnessInfo[];
   config: ReviewHubConfig;
+  autoReviewStatus?: AutoReviewStatus;
 }
 
 export interface InboxLocalTarget extends LocalWorkspaceTarget {
@@ -415,6 +423,36 @@ export function setPrStarred(
       body: JSON.stringify({ starred }),
     },
   );
+}
+
+export function setPrDismissed(
+  owner: string,
+  repo: string,
+  number: number,
+  dismissed: boolean,
+): Promise<{ localState: PrLocalState }> {
+  if (isStaticDemoMode()) return demoApi.demoSetPrDismissed(owner, repo, number, dismissed);
+  return apiRequest(
+    `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/dismiss`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ dismissed }),
+    },
+  );
+}
+
+export function updateAutoReviewConfig(
+  patch: Partial<AutoReviewConfig> & { enabled: boolean },
+): Promise<{
+  autoReview: AutoReviewConfig;
+  config: ReviewHubConfig;
+  autoReviewStatus?: AutoReviewStatus;
+}> {
+  if (isStaticDemoMode()) return demoApi.demoUpdateAutoReviewConfig(patch);
+  return apiRequest('/api/config/auto-review', {
+    method: 'POST',
+    body: JSON.stringify(patch),
+  });
 }
 
 export function triggerPrReview(

@@ -42,6 +42,7 @@ import {
   sendPrChat,
   sendSessionFollowUp,
   setLocalTargetStarred,
+  setPrDismissed,
   setPrStarred,
   subscribeEvents,
   triggerBatchReview,
@@ -51,6 +52,7 @@ import {
   triggerLocalVerifyFixes,
   triggerPrReview,
   triggerVerifyFixes,
+  updateAutoReviewConfig,
   updateDraft,
 } from '../lib/api.js';
 import {
@@ -237,6 +239,11 @@ export function useReviewHub() {
   const [liveActivity, setLiveActivity] = useState<LiveActivityItem[]>([]);
 
   const [publishMode, setPublishMode] = useState<'pending' | 'publish' | null>(null);
+  const [preferredPublishAction, setPreferredPublishAction] = useState<
+    'APPROVE' | 'COMMENT' | 'REQUEST_CHANGES' | null
+  >(null);
+  const [autoReviewEnabled, setAutoReviewEnabled] = useState(false);
+  const [autoReviewRunningPrIds, setAutoReviewRunningPrIds] = useState<string[]>([]);
   const [showPrecisionStats, setShowPrecisionStats] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -519,6 +526,10 @@ export function useReviewHub() {
       try {
         const h = await fetchHealth();
         setHealth(h);
+        setAutoReviewEnabled(
+          Boolean(h.autoReviewStatus?.enabled ?? h.config.autoReview?.enabled),
+        );
+        setAutoReviewRunningPrIds(h.autoReviewStatus?.runningPrIds ?? []);
         const firstAvail =
           h.harnesses.find((x) => x.id === h.config.defaultHarness && x.available) ??
           h.harnesses.find((x) => x.available);
@@ -564,7 +575,10 @@ export function useReviewHub() {
         const curPr = selectedRefCurrent.current;
         const curSid = runningSessionIdRef.current;
 
-        if (ev.type === 'session_started') {
+        if (ev.type === 'auto_review_status') {
+          setAutoReviewEnabled(ev.enabled);
+          setAutoReviewRunningPrIds(ev.runningPrIds);
+        } else if (ev.type === 'session_started') {
           if (curPr && ev.prId === curPr.prId && !crossCheckRunningRef.current) {
             runningSessionIdRef.current = ev.sessionId;
             setRunningSessionId(ev.sessionId);
@@ -754,6 +768,74 @@ export function useReviewHub() {
     [bundle, showToast],
   );
 
+  const handleToggleDismiss = useCallback(
+    async (
+      pr: { id: string; owner: string; repo: string; number: number },
+      dismissed: boolean,
+    ) => {
+      try {
+        const res = await setPrDismissed(pr.owner, pr.repo, pr.number, dismissed);
+        setInbox((prev) =>
+          prev.map((item) =>
+            item.id === pr.id
+              ? { ...item, localState: res.localState }
+              : item,
+          ),
+        );
+        if (bundle && !isLocalBundle(bundle) && bundle.pr.id === pr.id) {
+          setBundle({ ...bundle, localState: res.localState });
+        }
+        showToast(
+          dismissed
+            ? 'Hidden from inbox (local only)'
+            : 'Restored to inbox',
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [bundle, showToast],
+  );
+
+  const handleToggleAutoReview = useCallback(async () => {
+    const nextEnabled = !autoReviewEnabled;
+    try {
+      const res = await updateAutoReviewConfig({
+        enabled: nextEnabled,
+        harnessId: selectedHarnessId,
+        model: selectedModelByHarness[selectedHarnessId] || undefined,
+      });
+      setAutoReviewEnabled(res.autoReview.enabled);
+      setAutoReviewRunningPrIds(res.autoReviewStatus?.runningPrIds ?? []);
+      setHealth((prev) =>
+        prev
+          ? {
+              ...prev,
+              config: res.config,
+              autoReviewStatus: res.autoReviewStatus,
+            }
+          : prev,
+      );
+      showToast(
+        nextEnabled
+          ? 'Auto-review ON (local read-only, never writes to GitHub)'
+          : 'Auto-review OFF',
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  }, [autoReviewEnabled, selectedHarnessId, selectedModelByHarness, showToast]);
+
+  const handleQuickApprove = useCallback(() => {
+    setPreferredPublishAction('APPROVE');
+    setPublishMode('publish');
+  }, []);
+
+  const closePublishModal = useCallback(() => {
+    setPublishMode(null);
+    setPreferredPublishAction(null);
+  }, []);
+
   const activeSession = bundle?.sessions[0] ?? null;
   const reportSession =
     bundle?.sessions.find((s) => s.mode !== 'chat') ?? activeSession;
@@ -912,6 +994,7 @@ export function useReviewHub() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setPublishMode(null);
+        setPreferredPublishAction(null);
         setShowShortcuts(false);
         setShowPrecisionStats(false);
         return;
@@ -926,13 +1009,15 @@ export function useReviewHub() {
             workspaceId: t.workspaceId,
             prId: t.id,
           })),
-          ...inbox.map((p) => ({
-            kind: 'pr' as const,
-            owner: p.owner,
-            repo: p.repo,
-            number: p.number,
-            prId: p.id,
-          })),
+          ...inbox
+            .filter((p) => !p.localState?.dismissed || p.id === selectedRef?.prId)
+            .map((p) => ({
+              kind: 'pr' as const,
+              owner: p.owner,
+              repo: p.repo,
+              number: p.number,
+              prId: p.id,
+            })),
         ];
         if (navItems.length === 0) return;
         e.preventDefault();
@@ -1441,6 +1526,46 @@ export function useReviewHub() {
     }
   }, [bundle, showToast]);
 
+  const handleCopyReport = useCallback(async () => {
+    if (!bundle) return;
+    const session = reportSession ?? activeSession;
+    const v =
+      crossCheckResult?.combinedVerdict ??
+      session?.verdict ??
+      bundle.localState?.latestVerdict;
+    const r =
+      crossCheckResult?.combinedRisk ??
+      session?.risk ??
+      bundle.localState?.latestRisk;
+    const summary = session?.summary ?? bundle.localState?.latestSummary ?? '';
+    const title = isLocalBundle(bundle)
+      ? `${bundle.target.repoName} (${bundle.target.branch})`
+      : `${bundle.pr.owner}/${bundle.pr.repo}#${bundle.pr.number} — ${bundle.pr.title}`;
+    const parts = [`# ${title}`];
+    if (v || r) {
+      parts.push(
+        [v ? `**Verdict:** ${v}` : '', r ? `**Risk:** ${r}` : '']
+          .filter(Boolean)
+          .join(' · '),
+      );
+    }
+    if (summary) parts.push(summary);
+    if (session?.walkthroughMarkdown?.trim()) {
+      parts.push(session.walkthroughMarkdown.trim());
+    }
+    const text = parts.join('\n\n').trim();
+    if (!text) {
+      showToast('No report content to copy yet');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('Copied review report Markdown');
+    } catch {
+      showToast('Failed to copy report to clipboard');
+    }
+  }, [bundle, reportSession, activeSession, crossCheckResult, showToast]);
+
   const handleJumpToDraftFromReport = useCallback((draft: DraftComment) => {
     setDiffJumpTarget({
       draftId: draft.id,
@@ -1546,6 +1671,12 @@ export function useReviewHub() {
     verdict,
     publishMode,
     setPublishMode,
+    preferredPublishAction,
+    closePublishModal,
+    handleQuickApprove,
+    autoReviewEnabled,
+    autoReviewRunningPrIds,
+    handleToggleAutoReview,
     showPrecisionStats,
     setShowPrecisionStats,
     toast,
@@ -1554,6 +1685,7 @@ export function useReviewHub() {
     loadLocalTargets,
     handleToggleStar,
     handleToggleLocalStar,
+    handleToggleDismiss,
     handleSendChat,
     handleCancelActive,
     handleRunReview,
@@ -1566,6 +1698,7 @@ export function useReviewHub() {
     handleChangeLocalBaseRef,
     handleRefreshLocalTarget,
     handleCopyFixPrompt,
+    handleCopyReport,
     handleAddWatchedRepo,
     handleRemoveWatchedRepo,
     handleBatchReviewTopN,

@@ -1,5 +1,10 @@
 import type { ReviewVerdict } from '@review-hub/shared';
 import type { InboxPullRequest } from './api.js';
+import {
+  computePrSize,
+  isStackedBaseRef,
+  type PrSizeTier,
+} from './format-meta.js';
 
 export type InboxStatusFilter =
   | 'All'
@@ -7,7 +12,8 @@ export type InboxStatusFilter =
   | 'LGTM with Nits'
   | 'LGTM'
   | 'Unreviewed'
-  | 'Starred';
+  | 'Starred'
+  | 'Dismissed';
 
 export type InboxGroupBy = 'repo' | 'status' | 'none';
 export type InboxSortBy = 'updated' | 'priority' | 'smallest' | 'largest';
@@ -31,6 +37,238 @@ export interface FilterInboxOptions {
   statusFilter: InboxStatusFilter;
   repoFilter: string | null;
   hideDrafts: boolean;
+  sizeFilter?: PrSizeTier | null;
+  showDismissed?: boolean;
+}
+
+export interface ParsedInboxSearchQuery {
+  freeTerms: string[];
+  authors: string[];
+  repos: string[];
+  sizes: PrSizeTier[];
+  aiVerdicts: Array<ReviewVerdict | 'Unreviewed'>;
+  branches: string[];
+  labels: string[];
+  isFlags: Set<string>;
+  notIsFlags: Set<string>;
+}
+
+export interface PrStackInfo {
+  index: number;
+  total: number;
+  parentPrNumber?: number;
+}
+
+function normalizeAiToken(raw: string): ReviewVerdict | 'Unreviewed' | null {
+  const v = raw.trim().toLowerCase();
+  if (v === 'lgtm' || v === 'approved' || v === 'pass') return 'LGTM';
+  if (v === 'nits' || v === 'nit' || v === 'lgtm-with-nits' || v === 'lgtm_with_nits') {
+    return 'LGTM with Nits';
+  }
+  if (v === 'needs-work' || v === 'needs_work' || v === 'work' || v === 'changes') {
+    return 'Needs Work';
+  }
+  if (v === 'unreviewed' || v === 'none' || v === 'pending') return 'Unreviewed';
+  return null;
+}
+
+function normalizeSizeToken(raw: string): PrSizeTier | null {
+  const v = raw.trim().toUpperCase();
+  if (v === 'XS' || v === 'S' || v === 'M' || v === 'L' || v === 'XL') {
+    return v;
+  }
+  return null;
+}
+
+/**
+ * Parses structured inbox search tokens like `author:alice`, `size:L,XL`,
+ * `ai:nits`, `repo:payments`, `branch:feat`, `label:security`, `is:starred`,
+ * `-is:draft` alongside free-text keywords.
+ */
+export function parseInboxSearchQuery(raw: string): ParsedInboxSearchQuery {
+  const parsed: ParsedInboxSearchQuery = {
+    freeTerms: [],
+    authors: [],
+    repos: [],
+    sizes: [],
+    aiVerdicts: [],
+    branches: [],
+    labels: [],
+    isFlags: new Set<string>(),
+    notIsFlags: new Set<string>(),
+  };
+
+  const tokens = raw.trim().split(/\s+/).filter(Boolean);
+  for (const token of tokens) {
+    const negIsMatch = /^-is:(.+)$/i.exec(token);
+    if (negIsMatch?.[1]) {
+      parsed.notIsFlags.add(negIsMatch[1].toLowerCase());
+      continue;
+    }
+
+    const kvMatch = /^([a-z]+):(.+)$/i.exec(token);
+    if (!kvMatch?.[1] || !kvMatch[2]) {
+      parsed.freeTerms.push(token.toLowerCase());
+      continue;
+    }
+
+    const key = kvMatch[1].toLowerCase();
+    const value = kvMatch[2].trim();
+    const valueLower = value.toLowerCase();
+
+    if (key === 'author') {
+      parsed.authors.push(valueLower.replace(/^@/, ''));
+    } else if (key === 'repo') {
+      parsed.repos.push(valueLower);
+    } else if (key === 'size') {
+      const tiers = value
+        .split(',')
+        .map((part) => normalizeSizeToken(part))
+        .filter((t): t is PrSizeTier => t !== null);
+      if (tiers.length > 0) {
+        parsed.sizes.push(...tiers);
+      } else {
+        parsed.freeTerms.push(token.toLowerCase());
+      }
+    } else if (key === 'ai') {
+      const aiVal = normalizeAiToken(valueLower);
+      if (aiVal) {
+        parsed.aiVerdicts.push(aiVal);
+      } else {
+        parsed.freeTerms.push(token.toLowerCase());
+      }
+    } else if (key === 'branch' || key === 'base' || key === 'head') {
+      parsed.branches.push(valueLower);
+    } else if (key === 'label') {
+      parsed.labels.push(valueLower);
+    } else if (key === 'is') {
+      parsed.isFlags.add(valueLower);
+    } else {
+      parsed.freeTerms.push(token.toLowerCase());
+    }
+  }
+
+  return parsed;
+}
+
+function matchesIsFlag(pr: InboxPullRequest, flag: string): boolean {
+  switch (flag) {
+    case 'starred':
+      return Boolean(pr.localState?.starred);
+    case 'delta':
+      return Boolean(pr.hasNewCommits);
+    case 'draft':
+      return pr.isDraft;
+    case 'dismissed':
+      return Boolean(pr.localState?.dismissed);
+    case 'stacked':
+      return isStackedBaseRef(pr.baseRef);
+    case 'ci-fail':
+    case 'ci-failure':
+      return pr.ciStatus === 'FAILURE';
+    case 'ci-pass':
+    case 'ci-success':
+      return pr.ciStatus === 'SUCCESS';
+    case 'reviewed':
+      return Boolean(pr.localState?.latestVerdict);
+    case 'unreviewed':
+      return !pr.localState?.latestVerdict;
+    default:
+      return true;
+  }
+}
+
+/**
+ * Computes stacked PR chain positions (`#index/total`) per repository when
+ * `child.baseRef === parent.headRef`. Guarded against branch cycles.
+ */
+export function computePrStackMap(
+  prs: InboxPullRequest[],
+): Map<string, PrStackInfo> {
+  const result = new Map<string, PrStackInfo>();
+  const byRepo = new Map<string, InboxPullRequest[]>();
+
+  for (const pr of prs) {
+    const slug = repoSlugOf(pr).toLowerCase();
+    const list = byRepo.get(slug);
+    if (list) list.push(pr);
+    else byRepo.set(slug, [pr]);
+  }
+
+  for (const repoPrs of byRepo.values()) {
+    if (repoPrs.length < 2) continue;
+    const byHeadRef = new Map<string, InboxPullRequest>();
+    for (const pr of repoPrs) {
+      if (pr.headRef) {
+        byHeadRef.set(pr.headRef, pr);
+      }
+    }
+
+    const parentOf = new Map<string, InboxPullRequest>();
+    const hasChild = new Set<string>();
+    for (const pr of repoPrs) {
+      const parent = byHeadRef.get(pr.baseRef);
+      if (parent && parent.id !== pr.id) {
+        parentOf.set(pr.id, parent);
+        hasChild.add(parent.id);
+      }
+    }
+
+    if (parentOf.size === 0) continue;
+
+    // Build root-to-tip chain position for each PR in a stack (with cycle guard)
+    const chainDepth = (pr: InboxPullRequest): { chain: InboxPullRequest[] } => {
+      const chain: InboxPullRequest[] = [pr];
+      const seen = new Set<string>([pr.id]);
+      let cur = pr;
+      while (true) {
+        const parent = parentOf.get(cur.id);
+        if (!parent || seen.has(parent.id)) break;
+        seen.add(parent.id);
+        chain.push(parent);
+        cur = parent;
+      }
+      chain.reverse();
+      return { chain };
+    };
+
+    const tips = repoPrs.filter((pr) => parentOf.has(pr.id) && !hasChild.has(pr.id));
+    for (const tip of tips) {
+      const { chain } = chainDepth(tip);
+      if (chain.length < 2) continue;
+      for (let i = 0; i < chain.length; i++) {
+        const item = chain[i];
+        if (!item) continue;
+        result.set(item.id, {
+          index: i + 1,
+          total: chain.length,
+          ...(i > 0 && chain[i - 1] ? { parentPrNumber: chain[i - 1]!.number } : {}),
+        });
+      }
+    }
+
+    // Handle any pure cycle members that were not reachable from a tip
+    for (const pr of repoPrs) {
+      if (parentOf.has(pr.id) && !result.has(pr.id)) {
+        const { chain } = chainDepth(pr);
+        if (chain.length >= 2) {
+          for (let i = 0; i < chain.length; i++) {
+            const item = chain[i];
+            if (!item || result.has(item.id)) continue;
+            result.set(item.id, {
+              index: i + 1,
+              total: chain.length,
+              ...(i > 0 && chain[i - 1]
+                ? { parentPrNumber: chain[i - 1]!.number }
+                : {}),
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return result;
 }
 
 function repoSlugOf(pr: InboxPullRequest): string {
@@ -106,10 +344,21 @@ export function filterInboxPrs(
   prs: InboxPullRequest[],
   opts: FilterInboxOptions,
 ): InboxPullRequest[] {
-  const q = opts.search.trim().toLowerCase();
+  const query = parseInboxSearchQuery(opts.search);
   const repoLower = opts.repoFilter?.toLowerCase() ?? null;
+  const explicitlyWantsDismissed =
+    opts.statusFilter === 'Dismissed' ||
+    opts.showDismissed === true ||
+    query.isFlags.has('dismissed');
 
   return prs.filter((pr) => {
+    const dismissed = Boolean(pr.localState?.dismissed);
+    if (opts.statusFilter === 'Dismissed') {
+      if (!dismissed) return false;
+    } else if (!explicitlyWantsDismissed && dismissed) {
+      return false;
+    }
+
     if (opts.hideDrafts && pr.isDraft) return false;
     if (repoLower && repoSlugOf(pr).toLowerCase() !== repoLower) return false;
 
@@ -127,12 +376,57 @@ export function filterInboxPrs(
       return false;
     }
 
-    if (!q) return true;
-    return (
-      pr.title.toLowerCase().includes(q) ||
-      `${repoSlugOf(pr)}#${pr.number}`.toLowerCase().includes(q) ||
-      pr.author.login.toLowerCase().includes(q)
-    );
+    const sizeTier = computePrSize(pr.additions, pr.deletions).tier;
+    if (opts.sizeFilter && sizeTier !== opts.sizeFilter) return false;
+    if (query.sizes.length > 0 && !query.sizes.includes(sizeTier)) return false;
+
+    if (query.authors.length > 0) {
+      const loginLower = pr.author.login.toLowerCase();
+      if (!query.authors.some((a) => loginLower.includes(a))) return false;
+    }
+
+    if (query.repos.length > 0) {
+      const slugLower = repoSlugOf(pr).toLowerCase();
+      if (!query.repos.some((r) => slugLower.includes(r))) return false;
+    }
+
+    if (query.aiVerdicts.length > 0) {
+      const normalized = verdict ?? 'Unreviewed';
+      if (!query.aiVerdicts.includes(normalized)) return false;
+    }
+
+    if (query.branches.length > 0) {
+      const branchHay = `${pr.headRef} ${pr.baseRef}`.toLowerCase();
+      if (!query.branches.some((b) => branchHay.includes(b))) return false;
+    }
+
+    if (query.labels.length > 0) {
+      const labelHay = pr.labels.map((l) => l.toLowerCase());
+      if (!query.labels.every((target) => labelHay.some((l) => l.includes(target)))) {
+        return false;
+      }
+    }
+
+    for (const flag of query.isFlags) {
+      if (!matchesIsFlag(pr, flag)) return false;
+    }
+    for (const flag of query.notIsFlags) {
+      if (matchesIsFlag(pr, flag)) return false;
+    }
+
+    if (query.freeTerms.length === 0) return true;
+    const hay = [
+      pr.title,
+      `${repoSlugOf(pr)}#${pr.number}`,
+      `#${pr.number}`,
+      pr.author.login,
+      pr.headRef,
+      pr.baseRef,
+      ...pr.labels,
+    ]
+      .join(' ')
+      .toLowerCase();
+    return query.freeTerms.every((term) => hay.includes(term));
   });
 }
 

@@ -338,4 +338,56 @@ describe('ReviewHubStore', () => {
       'AI finding v2 on line 10',
     );
   });
+
+  it('persists dismissed state and migrates legacy pr_state tables without dismissed column', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { DatabaseSync } = await import('node:sqlite');
+
+    const prId = 'github:acme/api#30';
+    const initial = store.setStarred(prId, true);
+    expect(initial.dismissed).toBe(false);
+
+    const dismissed = store.setDismissed(prId, true);
+    expect(dismissed.dismissed).toBe(true);
+    expect(dismissed.starred).toBe(true);
+
+    const restored = store.setDismissed(prId, false);
+    expect(restored.dismissed).toBe(false);
+
+    // Legacy DB migration test
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rh-db-migrate-'));
+    const dbPath = path.join(tmpDir, 'legacy.db');
+    try {
+      const legacy = new DatabaseSync(dbPath);
+      legacy.exec(`
+        CREATE TABLE pr_state (
+          pr_id TEXT PRIMARY KEY,
+          starred INTEGER NOT NULL DEFAULT 0,
+          last_reviewed_sha TEXT,
+          last_reviewed_at TEXT,
+          latest_verdict TEXT,
+          latest_risk TEXT,
+          latest_summary TEXT,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO pr_state (pr_id, starred, updated_at)
+        VALUES ('github:acme/legacy#1', 1, '2026-12-01T00:00:00.000Z');
+      `);
+      legacy.close();
+
+      const migrated = new ReviewHubStore(dbPath);
+      try {
+        const state = migrated.getPrState('github:acme/legacy#1');
+        expect(state?.starred).toBe(true);
+        expect(state?.dismissed).toBe(false);
+        expect(migrated.setDismissed('github:acme/legacy#1', true).dismissed).toBe(true);
+      } finally {
+        migrated.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

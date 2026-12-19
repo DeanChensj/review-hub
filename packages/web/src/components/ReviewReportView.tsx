@@ -27,7 +27,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { sanitizeUrl } from '../lib/markdown.js';
 import { stripRedundantReportHeader } from '../lib/report.js';
 import {
@@ -35,6 +35,7 @@ import {
   RawTraceInput,
   summarizeToolTrace,
 } from '../lib/tool-trace.js';
+import { ReportSectionRail } from './ReportSectionRail.js';
 import { RichMarkdown } from './RichMarkdown.js';
 
 interface ReviewReportViewProps {
@@ -190,6 +191,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   const [newDraftBody, setNewDraftBody] = useState('');
   const [savingNewDraft, setSavingNewDraft] = useState(false);
   const [newDraftError, setNewDraftError] = useState<string | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const anyRunning = isRunning || crossCheckRunning;
 
   useEffect(() => {
@@ -306,10 +308,17 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   const verdictStyle = verdict ? verdictBadgeClass(verdict) : null;
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--rh-bg)]">
-      <div className="mx-auto max-w-[820px] space-y-5 px-6 py-6">
-        {linkedIssues.length > 0 && (
-          <section className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-3 text-xs">
+    <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div
+        ref={scrollContainerRef}
+        className="min-h-0 flex-1 overflow-y-auto bg-[var(--rh-bg)] lg:pr-10"
+      >
+        <div className="mx-auto max-w-[820px] space-y-5 px-6 py-6">
+          {linkedIssues.length > 0 && (
+            <section
+              data-report-section="Linked Issues"
+              className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-3 text-xs"
+            >
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--rh-muted)]">
                 <CircleDot className="h-3.5 w-3.5 text-emerald-500" />
@@ -427,32 +436,6 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
           </section>
         )}
 
-        {deltaInfo?.available && !anyRunning && onVerifyFixes && (
-          <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-500/30 bg-sky-500/8 px-4 py-3 text-xs">
-            <div className="space-y-0.5">
-              <div className="font-semibold text-sky-800 dark:text-sky-200">
-                New commits pushed since{' '}
-                <code className="font-mono">
-                  {deltaInfo.lastReviewedSha
-                    ? deltaInfo.lastReviewedSha.slice(0, 7)
-                    : 'previous review'}
-                </code>
-              </div>
-              <div className="text-[11px] text-sky-700/90 dark:text-sky-300/80">
-                Head is now <code className="font-mono">{deltaInfo.headSha.slice(0, 7)}</code>.
-                Run incremental Verify Fixes to check only new commits and unresolved threads.
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => void onVerifyFixes()}
-              className="shrink-0 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition hover:bg-sky-700 active:translate-y-[0.5px]"
-            >
-              Verify Fixes
-            </button>
-          </section>
-        )}
-
         {/* Live streaming state */}
         {anyRunning && (
           <section className="rounded-xl border border-[var(--rh-accent-border)] bg-[var(--rh-surface)] p-5">
@@ -470,7 +453,10 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
 
         {/* Unified Report Surface (Flattened Editorial Card) */}
         {hasReportBody ? (
-          <section className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)]">
+          <section
+            data-report-section="Summary"
+            className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)]"
+          >
             {(verdict || summary) && (
               <div className="p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -489,6 +475,19 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                       >
                         Risk: {risk}
                       </span>
+                    )}
+                    {deltaInfo?.available && !anyRunning && (
+                      <button
+                        type="button"
+                        onClick={() => void onVerifyFixes?.()}
+                        title={`Head is now ${deltaInfo.headSha.slice(0, 7)}. Click to run incremental Verify Fixes.`}
+                        className="rounded-md bg-sky-500/12 px-2 py-1 font-mono text-[11px] font-medium text-sky-700 transition hover:bg-sky-500/20 dark:text-sky-300"
+                      >
+                        Delta since{' '}
+                        {deltaInfo.lastReviewedSha
+                          ? deltaInfo.lastReviewedSha.slice(0, 7)
+                          : 'prev'}
+                      </button>
                     )}
                     {session?.mode === 'delta' && (
                       <span className="rounded-md bg-sky-500/12 px-2 py-1 text-[11px] font-medium text-sky-700 dark:text-sky-300">
@@ -720,7 +719,10 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
         )}
 
         {/* Action Plan Checklist */}
-        <section className="overflow-hidden rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)]">
+        <section
+          data-report-section="Action Plan"
+          className="overflow-hidden rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)]"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rh-border)] px-5 py-3">
             <div className="flex items-center gap-2 text-xs font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
               <ListChecks className="h-4 w-4 text-[var(--rh-accent)]" />
@@ -984,6 +986,12 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
           )}
         </section>
       </div>
+      </div>
+
+      <ReportSectionRail
+        scrollContainerRef={scrollContainerRef}
+        contentKey={`${pr?.id ?? localTarget?.id ?? ''}:${session?.id ?? ''}:${cleanedWalkthrough.length}:${linkedIssues.length}:${drafts.length}`}
+      />
     </div>
   );
 };

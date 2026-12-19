@@ -1,6 +1,20 @@
-import { CheckCircle2, CircleDot, Clock, Star, XCircle } from 'lucide-react';
+import {
+  CheckCircle2,
+  CircleDot,
+  Clock,
+  EyeOff,
+  RotateCcw,
+  Star,
+  XCircle,
+} from 'lucide-react';
 import React from 'react';
 import type { InboxPullRequest } from '../../lib/api.js';
+import {
+  computePrSize,
+  formatRelativeTime,
+  isStackedBaseRef,
+} from '../../lib/format-meta.js';
+import type { PrStackInfo } from '../../lib/inbox-view.js';
 
 function verdictBadgeStyle(verdict: string | null | undefined): {
   pillClass: string;
@@ -52,8 +66,10 @@ interface InboxPrCardProps {
   selected: boolean;
   showRepoEyebrow: boolean;
   repoShortLabel: string;
+  stackInfo?: PrStackInfo;
   onSelect: (pr: InboxPullRequest) => void;
   onToggleStar: (pr: InboxPullRequest, starred: boolean) => void;
+  onToggleDismiss?: (pr: InboxPullRequest, dismissed: boolean) => void;
 }
 
 export const InboxPrCard: React.FC<InboxPrCardProps> = ({
@@ -61,12 +77,18 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
   selected,
   showRepoEyebrow,
   repoShortLabel,
+  stackInfo,
   onSelect,
   onToggleStar,
+  onToggleDismiss,
 }) => {
   const verdict = pr.localState?.latestVerdict ?? null;
   const verdictStyle = verdictBadgeStyle(verdict);
   const starred = pr.localState?.starred ?? false;
+  const dismissed = pr.localState?.dismissed ?? false;
+  const sizeMeta = computePrSize(pr.additions, pr.deletions);
+  const relTime = formatRelativeTime(pr.updatedAt);
+  const stacked = Boolean(stackInfo) || isStackedBaseRef(pr.baseRef);
 
   return (
     <div
@@ -79,18 +101,51 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
           onSelect(pr);
         }
       }}
-      className={`relative cursor-pointer px-3 py-2.5 transition ${
+      className={`group relative cursor-pointer px-3 py-2.5 transition ${
+        dismissed ? 'opacity-65' : ''
+      } ${
         selected
           ? 'bg-[var(--rh-surface-active)] before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:rounded-r before:bg-[var(--rh-accent)]'
           : 'hover:bg-[var(--rh-surface-hover)]'
       }`}
     >
-      {showRepoEyebrow && (
-        <div
-          className="mb-0.5 truncate font-mono text-[10px] text-[var(--rh-muted)]"
-          title={`${pr.owner}/${pr.repo}`}
-        >
-          {repoShortLabel}
+      {(showRepoEyebrow || relTime || stacked) && (
+        <div className="mb-0.5 flex items-center justify-between gap-2 text-[10px] text-[var(--rh-muted)]">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {stackInfo && (
+              <span
+                title={
+                  stackInfo.parentPrNumber
+                    ? `Stacked PR ${stackInfo.index} of ${stackInfo.total} (after #${stackInfo.parentPrNumber})`
+                    : `Stacked PR ${stackInfo.index} of ${stackInfo.total}`
+                }
+                className="shrink-0 rounded bg-violet-500/12 px-1 py-0.25 font-mono text-[9.5px] font-semibold tabular-nums text-violet-700 dark:text-violet-300"
+              >
+                #{stackInfo.index}/{stackInfo.total}
+              </span>
+            )}
+            {showRepoEyebrow && (
+              <span
+                className="truncate font-mono"
+                title={`${pr.owner}/${pr.repo}`}
+              >
+                {repoShortLabel}
+              </span>
+            )}
+            {!stackInfo && stacked && (
+              <span
+                title={`Stacked onto ${pr.baseRef}`}
+                className="truncate font-mono text-[9.5px] text-violet-600 dark:text-violet-400"
+              >
+                ↳ {pr.baseRef}
+              </span>
+            )}
+          </div>
+          {relTime && (
+            <span className="shrink-0 tabular-nums" title={pr.updatedAt}>
+              {relTime}
+            </span>
+          )}
         </div>
       )}
       <div className="flex items-start justify-between gap-2">
@@ -102,7 +157,29 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
           )}
           {pr.title}
         </div>
-        <div className="flex shrink-0 items-center gap-1 pt-0.5">
+        <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
+          {onToggleDismiss && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleDismiss(pr, !dismissed);
+              }}
+              title={
+                dismissed
+                  ? 'Restore to inbox (local only)'
+                  : 'Not Me — hide locally from inbox'
+              }
+              aria-label={dismissed ? 'Restore PR' : 'Hide PR as Not Me'}
+              className="rounded p-0.5 text-[var(--rh-muted)] opacity-0 transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] focus-visible:opacity-100 group-hover:opacity-100"
+            >
+              {dismissed ? (
+                <RotateCcw className="h-3 w-3" />
+              ) : (
+                <EyeOff className="h-3 w-3" />
+              )}
+            </button>
+          )}
           <CiDot status={pr.ciStatus} />
           <button
             type="button"
@@ -135,12 +212,11 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
           </span>
           <span className="shrink-0 opacity-50">·</span>
           <span className="min-w-0 truncate">@{pr.author.login}</span>
-          <span className="shrink-0 opacity-50">·</span>
-          <span className="shrink-0 font-mono text-emerald-600 dark:text-emerald-400">
-            +{pr.additions}
-          </span>
-          <span className="shrink-0 font-mono text-rose-600 dark:text-rose-400">
-            -{pr.deletions}
+          <span
+            title={`+${pr.additions} / -${pr.deletions}`}
+            className={`shrink-0 rounded px-1 py-0.25 font-mono text-[9.5px] font-semibold tabular-nums ${sizeMeta.badgeClass}`}
+          >
+            {sizeMeta.tier}
           </span>
         </div>
 

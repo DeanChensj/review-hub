@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   FileCode2,
   FileText,
   GitBranch,
@@ -64,6 +65,8 @@ interface HarnessToolbarProps {
   onChangeLocalDiffMode?: (mode: LocalDiffMode) => void;
   onChangeLocalBaseRef?: (baseRef: string | undefined) => void;
   onRefreshLocalTarget?: () => Promise<void>;
+  canCopyReport?: boolean;
+  onCopyReport?: () => Promise<void> | void;
 }
 
 function verdictDotClass(verdict: ReviewVerdict | null): string {
@@ -116,9 +119,12 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   onChangeLocalDiffMode,
   onChangeLocalBaseRef,
   onRefreshLocalTarget,
+  canCopyReport = false,
+  onCopyReport,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [localMenuOpen, setLocalMenuOpen] = useState(false);
+  const [reportCopied, setReportCopied] = useState(false);
   const [unavailableOpen, setUnavailableOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [pickedHarnesses, setPickedHarnesses] = useState<string[]>([]);
@@ -479,6 +485,33 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
           </div>
         )}
 
+        {activeTab === 'report' && canCopyReport && onCopyReport && (
+          <button
+            type="button"
+            onClick={() => {
+              void Promise.resolve(onCopyReport()).then(() => {
+                setReportCopied(true);
+                window.setTimeout(() => setReportCopied(false), 1600);
+              });
+            }}
+            title="Copy review report Markdown"
+            aria-label="Copy review report Markdown"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+          >
+            {reportCopied ? (
+              <>
+                <Check className="h-3 w-3 text-emerald-500" />
+                <span className="hidden sm:inline">Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3 w-3" />
+                <span className="hidden sm:inline">Copy</span>
+              </>
+            )}
+          </button>
+        )}
+
         {deltaAvailable && !busy && onVerifyFixes && (
           <button
             type="button"
@@ -500,31 +533,34 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
             {isChatRunning ? 'Stop' : 'Stop Review'}
           </button>
         ) : (
-          <div className="relative inline-flex shrink-0" ref={popoverRef}>
+          <div className="relative flex shrink-0 items-center gap-1.5" ref={popoverRef}>
+            <button
+              type="button"
+              onClick={() => setMenuOpen((o) => !o)}
+              title="Select engine, model, or multi-agent Compare"
+              aria-label="Configure engine, model, or Compare"
+              aria-expanded={menuOpen}
+              className={`inline-flex h-7 items-center gap-1 rounded-md px-2 font-mono text-[11px] transition ${
+                menuOpen
+                  ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
+                  : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
+              }`}
+            >
+              <span className="max-w-[140px] truncate">
+                {selectedModelLabel
+                  ? `${selectedHarnessId} · ${selectedModelLabel}`
+                  : selectedHarnessId}
+              </span>
+              <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+            </button>
             <button
               type="button"
               title={runReviewTitle}
               onClick={() => void onRunReview()}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-l-md bg-[var(--rh-btn-primary-bg)] px-2 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px] sm:px-2.5"
+              className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--rh-btn-primary-bg)] px-2.5 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
             >
               <Play className="h-3 w-3 shrink-0" />
               <span>Run Review</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMenuOpen((o) => !o)}
-              title="Configure engine, model, or multi-agent Compare"
-              aria-label="Configure engine, model, or Compare"
-              aria-expanded={menuOpen}
-              className="relative inline-flex items-center rounded-r-md border-l border-[var(--rh-btn-primary-divider)] bg-[var(--rh-btn-primary-bg)] px-1.5 py-1 text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
-            >
-              <ChevronDown className="h-3.5 w-3.5" />
-              {selectedModel !== '' && (
-                <span
-                  aria-hidden="true"
-                  className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-white/90"
-                />
-              )}
             </button>
 
             {menuOpen && (
