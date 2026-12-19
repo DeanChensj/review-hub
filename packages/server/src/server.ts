@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import http, { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ReviewHubConfig, StreamEvent } from '@review-hub/shared';
+import { parsePrId, ReviewHubConfig, StreamEvent } from '@review-hub/shared';
 import { z } from 'zod';
 import { DeltaVerifier } from './core/delta.js';
 import { ReviewRunner } from './core/review-runner.js';
@@ -24,6 +24,10 @@ import { getPackageVersion } from './version.js';
 
 const SERVER_VERSION = getPackageVersion();
 
+const DEFAULT_WORKTREE_GC_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_WORKTREE_GC_MAX_COUNT = 30;
+const DEFAULT_WORKTREE_GC_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
 export interface ReviewHubServerOptions {
   forge: ForgeProvider;
   store: ReviewHubStore;
@@ -38,6 +42,9 @@ export interface ReviewHubServerOptions {
   devOrigin?: string;
   demoMode?: boolean;
   initialLocalPaths?: string[];
+  worktreeGcMaxAgeMs?: number;
+  worktreeGcMaxCount?: number;
+  worktreeGcIntervalMs?: number;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -95,11 +102,15 @@ export class ReviewHubServer {
   private readonly staticDir: string;
   private readonly devOrigin?: string;
   private readonly demoMode: boolean;
+  private readonly worktreeGcMaxAgeMs: number;
+  private readonly worktreeGcMaxCount: number;
+  private readonly worktreeGcIntervalMs: number;
 
   private server: http.Server | null = null;
   private boundPort = 0;
   private readonly sseClients = new Set<ServerResponse>();
   private heartbeatTimer: NodeJS.Timeout | null = null;
+  private gcTimer: NodeJS.Timeout | null = null;
   private readonly activeJobs = new Map<string, ActiveJob>();
 
   constructor(opts: ReviewHubServerOptions) {
@@ -114,6 +125,12 @@ export class ReviewHubServer {
     this.staticDir = path.resolve(opts.staticDir ?? defaultStaticDir());
     this.devOrigin = opts.devOrigin;
     this.demoMode = opts.demoMode ?? false;
+    this.worktreeGcMaxAgeMs =
+      opts.worktreeGcMaxAgeMs ?? DEFAULT_WORKTREE_GC_MAX_AGE_MS;
+    this.worktreeGcMaxCount =
+      opts.worktreeGcMaxCount ?? DEFAULT_WORKTREE_GC_MAX_COUNT;
+    this.worktreeGcIntervalMs =
+      opts.worktreeGcIntervalMs ?? DEFAULT_WORKTREE_GC_INTERVAL_MS;
     this.initialLocalPaths = opts.initialLocalPaths ?? [];
     this.localGit = new LocalGitSource({
       homeDir: this.configHomeDir,
@@ -184,13 +201,58 @@ export class ReviewHubServer {
     }, 25_000);
     this.heartbeatTimer.unref();
 
+    if (!this.demoMode && this.worktreeGcIntervalMs > 0) {
+      void this.runWorktreeGc();
+      this.gcTimer = setInterval(() => {
+        void this.runWorktreeGc();
+      }, this.worktreeGcIntervalMs);
+      this.gcTimer.unref();
+    }
+
     return { port: this.boundPort, url: this.url, token: this.token };
+  }
+
+  private async runWorktreeGc(): Promise<void> {
+    if (this.demoMode || this.worktreeGcIntervalMs <= 0) {
+      return;
+    }
+    const getActiveWorktreePaths = (): Set<string> => {
+      const paths = new Set<string>();
+      for (const job of this.activeJobs.values()) {
+        const parsed = parsePrId(job.prId);
+        if (!parsed) continue;
+        paths.add(
+          path.resolve(
+            this.worktrees.getWorktreePath(
+              parsed.owner,
+              parsed.repo,
+              parsed.number,
+            ),
+          ),
+        );
+      }
+      return paths;
+    };
+    const protectedPaths = getActiveWorktreePaths();
+    await this.worktrees
+      .gcWorktrees({
+        maxAgeMs: this.worktreeGcMaxAgeMs,
+        maxCount: this.worktreeGcMaxCount,
+        protectedPaths,
+        isProtectedPath: (wtPath) =>
+          getActiveWorktreePaths().has(path.resolve(wtPath)),
+      })
+      .catch(() => undefined);
   }
 
   async close(): Promise<void> {
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
+    }
+    if (this.gcTimer) {
+      clearInterval(this.gcTimer);
+      this.gcTimer = null;
     }
 
     for (const job of this.activeJobs.values()) {

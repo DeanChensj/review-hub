@@ -1,6 +1,7 @@
-import type { DiffFile } from '@review-hub/shared';
+import type { DiffFile, DraftComment } from '@review-hub/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  analyzeDraftPlacements,
   buildSplitRows,
   computeDefaultCollapsedFiles,
   computeWordDiff,
@@ -114,6 +115,106 @@ describe('web diff utilities', () => {
       'c.ts': true,
       'd.ts': true,
       'e.ts': true,
+    });
+  });
+
+  it('analyzes draft placements and computes nearest snap targets within distance', () => {
+    const patch = [
+      '@@ -10,3 +10,4 @@',
+      ' const a = 1;',
+      '-const oldB = 2;',
+      '+const newB = 2;',
+      '+const c = 3;',
+      ' return a;',
+    ].join('\n');
+
+    const files: DiffFile[] = [
+      {
+        path: 'src/new.ts',
+        oldPath: 'src/old.ts',
+        status: 'renamed',
+        additions: 2,
+        deletions: 1,
+        patch,
+        isBinary: false,
+      },
+      {
+        path: 'assets/logo.png',
+        status: 'modified',
+        additions: 0,
+        deletions: 0,
+        patch: '',
+        isBinary: true,
+      },
+    ];
+
+    const makeDraft = (
+      id: string,
+      file: string,
+      line: number,
+      side: 'LEFT' | 'RIGHT',
+    ): DraftComment => ({
+      id,
+      prId: 'github:acme/app#1',
+      sessionId: null,
+      file,
+      line,
+      side,
+      severity: 'nit',
+      body: 'comment',
+      originalBody: 'comment',
+      isNit: true,
+      enabled: true,
+      source: 'ai',
+      harnessIds: ['agy'],
+      status: 'active',
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:00:00Z',
+    });
+
+    const placements = analyzeDraftPlacements(
+      [
+        makeDraft('in-right', 'src/new.ts', 12, 'RIGHT'),
+        makeDraft('in-left', 'src/old.ts', 11, 'LEFT'),
+        makeDraft('near', 'src/new.ts', 16, 'RIGHT'),
+        makeDraft('far', 'src/new.ts', 30, 'RIGHT'),
+        makeDraft('missing', 'src/missing.ts', 1, 'RIGHT'),
+        makeDraft('binary', 'assets/logo.png', 1, 'RIGHT'),
+      ],
+      files,
+    );
+
+    expect(placements.get('in-right')).toEqual({
+      draftId: 'in-right',
+      inHunk: true,
+    });
+    expect(placements.get('in-left')).toEqual({
+      draftId: 'in-left',
+      inHunk: true,
+    });
+    expect(placements.get('near')).toEqual({
+      draftId: 'near',
+      inHunk: false,
+      reason: 'line_outside_hunk',
+      nearestLine: 13,
+      nearestSide: 'RIGHT',
+      nearestDistance: 3,
+      nearestLineContent: 'return a;',
+    });
+    expect(placements.get('far')).toEqual({
+      draftId: 'far',
+      inHunk: false,
+      reason: 'line_outside_hunk',
+    });
+    expect(placements.get('missing')).toEqual({
+      draftId: 'missing',
+      inHunk: false,
+      reason: 'file_not_in_diff',
+    });
+    expect(placements.get('binary')).toEqual({
+      draftId: 'binary',
+      inHunk: false,
+      reason: 'file_not_in_diff',
     });
   });
 });

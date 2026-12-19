@@ -1,4 +1,5 @@
 import type {
+  CommentSeverity,
   CommentSide,
   DiffFile,
   DraftComment,
@@ -7,6 +8,7 @@ import type {
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  analyzeDraftPlacements,
   buildSplitRows,
   computeDefaultCollapsedFiles,
   ParsedDiffLine,
@@ -17,6 +19,7 @@ import type { DiffQuote, DiffQuoteInput } from '../lib/diff-quotes.js';
 import { DiffHunkTable } from './diff/DiffHunkTable.js';
 import { DiffThreadBox } from './diff/DiffThreadBox.js';
 import { DiffToolbar } from './diff/DiffToolbar.js';
+import { InlineDraftComposer } from './diff/InlineDraftComposer.js';
 import { InlineDraftStrip } from './InlineDraftStrip.js';
 
 export interface DiffJumpTarget {
@@ -37,9 +40,21 @@ interface DiffViewerProps {
   autoScrollKey?: string;
   onActiveFileChange?: (filePath: string) => void;
   onAddQuote?: (input: DiffQuoteInput) => void;
+  onCreateDraft?: (input: {
+    file: string;
+    line: number;
+    side: CommentSide;
+    severity: CommentSeverity;
+    body: string;
+  }) => Promise<void>;
   onUpdateDraft: (
     draftId: string,
-    patch: Partial<Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity'>>,
+    patch: Partial<
+      Pick<
+        DraftComment,
+        'body' | 'isNit' | 'enabled' | 'severity' | 'line' | 'side'
+      >
+    >,
   ) => Promise<void>;
   onDeleteDraft: (draftId: string) => Promise<void>;
 }
@@ -106,6 +121,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   autoScrollKey,
   onActiveFileChange,
   onAddQuote,
+  onCreateDraft,
   onUpdateDraft,
   onDeleteDraft,
 }) => {
@@ -116,6 +132,15 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   >({});
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
+  const [composerTarget, setComposerTarget] = useState<{
+    file: string;
+    line: number;
+    side: CommentSide;
+  } | null>(null);
+  const [snappingDraftId, setSnappingDraftId] = useState<string | null>(null);
+  const [snapErrorByDraftId, setSnapErrorByDraftId] = useState<
+    Record<string, string>
+  >({});
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lastJumpSeqRef = useRef<number>(-1);
@@ -179,6 +204,11 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   const sortedFiles = useMemo(
     () => sortDiffFilesByDrafts(files, draftCountByFile),
     [files, draftCountByFile],
+  );
+
+  const draftPlacements = useMemo(
+    () => analyzeDraftPlacements(drafts, sortedFiles),
+    [drafts, sortedFiles],
   );
 
   const defaultCollapsed = useMemo(
@@ -287,6 +317,49 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
       quoteAnchorRef.current = { file: filePath, side, line: lineNum, hIdx };
     },
     [onAddQuote, snippetByKey],
+  );
+
+  const handleStartComment = useCallback(
+    (filePath: string, side: CommentSide, lineNum: number) => {
+      setComposerTarget({ file: filePath, side, line: lineNum });
+    },
+    [],
+  );
+
+  const handleSubmitComposer = useCallback(
+    async (input: {
+      file: string;
+      line: number;
+      side: CommentSide;
+      severity: CommentSeverity;
+      body: string;
+    }) => {
+      if (!onCreateDraft) return;
+      await onCreateDraft(input);
+      setComposerTarget(null);
+    },
+    [onCreateDraft],
+  );
+
+  const handleSnapOutOfHunkDraft = useCallback(
+    async (draft: DraftComment, nextLine: number, nextSide: CommentSide) => {
+      setSnappingDraftId(draft.id);
+      setSnapErrorByDraftId((prev) => {
+        if (!(draft.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[draft.id];
+        return next;
+      });
+      try {
+        await onUpdateDraft(draft.id, { line: nextLine, side: nextSide });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setSnapErrorByDraftId((prev) => ({ ...prev, [draft.id]: msg }));
+      } finally {
+        setSnappingDraftId((cur) => (cur === draft.id ? null : cur));
+      }
+    },
+    [onUpdateDraft],
   );
 
   const handleQuoteDraft = useCallback(
@@ -466,6 +539,24 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
           />,
         ),
       );
+      if (
+        onCreateDraft &&
+        composerTarget &&
+        composerTarget.file === filePath &&
+        composerTarget.side === side &&
+        composerTarget.line === line
+      ) {
+        items.push(
+          <InlineDraftComposer
+            key={`composer-${filePath}:${side}:${line}`}
+            file={filePath}
+            line={line}
+            side={side}
+            onSubmit={handleSubmitComposer}
+            onCancel={() => setComposerTarget(null)}
+          />,
+        );
+      }
     }
     if (items.length === 0) return null;
     return (
@@ -558,20 +649,60 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
 
               {!collapsed && outOfHunkDrafts.length > 0 && (
                 <div className="border-b border-[var(--rh-border)] bg-[var(--rh-bg)] px-3 py-2">
-                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--rh-muted)]">
-                    File-level / out-of-hunk drafts
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                    <span>File-level / out-of-hunk drafts</span>
+                    <span className="font-normal normal-case tracking-normal text-[var(--rh-muted)]">
+                      Outside diff hunk — will merge into review body on publish unless snapped
+                    </span>
                   </div>
-                  {outOfHunkDrafts.map((d) => (
-                    <InlineDraftStrip
-                      key={`ooh-${d.id}`}
-                      draft={d}
-                      highlighted={d.id === activeDraftId}
-                      showEngineBadge={showEngineBadges}
-                      onUpdate={onUpdateDraft}
-                      onDelete={onDeleteDraft}
-                      onQuote={onAddQuote ? handleQuoteDraft : undefined}
-                    />
-                  ))}
+                  {outOfHunkDrafts.map((d) => {
+                    const placement = draftPlacements.get(d.id);
+                    const snapLine = placement?.nearestLine;
+                    const snapError = snapErrorByDraftId[d.id];
+                    const isSnapping = snappingDraftId === d.id;
+                    return (
+                      <div key={`ooh-${d.id}`}>
+                        {snapLine !== undefined && (
+                          <div className="mb-1 flex flex-wrap items-center justify-end gap-2">
+                            {snapError && (
+                              <span className="text-[10.5px] text-rose-600 dark:text-rose-400">
+                                Failed to snap: {snapError}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isSnapping}
+                              title={
+                                placement?.nearestLineContent?.trim()
+                                  ? `L${snapLine}: ${placement.nearestLineContent.trim()}`
+                                  : `Snap to line ${snapLine}`
+                              }
+                              onClick={() =>
+                                void handleSnapOutOfHunkDraft(
+                                  d,
+                                  snapLine,
+                                  placement?.nearestSide ?? d.side,
+                                )
+                              }
+                              className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-medium text-amber-800 transition hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-200"
+                            >
+                              {isSnapping
+                                ? 'Snapping...'
+                                : `Snap L${d.line} → L${snapLine}`}
+                            </button>
+                          </div>
+                        )}
+                        <InlineDraftStrip
+                          draft={d}
+                          highlighted={d.id === activeDraftId}
+                          showEngineBadge={showEngineBadges}
+                          onUpdate={onUpdateDraft}
+                          onDelete={onDeleteDraft}
+                          onQuote={onAddQuote ? handleQuoteDraft : undefined}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -601,6 +732,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                     quotes={quotes}
                     canQuote={Boolean(onAddQuote)}
                     onLineNumberClick={handleLineNumberClick}
+                    onStartComment={onCreateDraft ? handleStartComment : undefined}
                     renderAttachmentRow={renderAttachmentRow}
                   />
                 ))}

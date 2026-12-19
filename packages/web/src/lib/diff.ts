@@ -1,4 +1,4 @@
-import type { DiffFile } from '@review-hub/shared';
+import type { CommentSide, DiffFile, DraftComment } from '@review-hub/shared';
 
 export type DiffLineType = 'context' | 'add' | 'del';
 
@@ -287,4 +287,105 @@ export function computeDefaultCollapsedFiles(
     });
   }
   return result;
+}
+
+export const MAX_SNAP_DISTANCE = 5;
+
+export interface DraftDiffPlacement {
+  draftId: string;
+  inHunk: boolean;
+  reason?: 'file_not_in_diff' | 'line_outside_hunk';
+  nearestLine?: number;
+  nearestSide?: CommentSide;
+  nearestDistance?: number;
+  nearestLineContent?: string;
+}
+
+/**
+ * Checks whether each draft comment lands inside a visible unified diff hunk.
+ * For out-of-hunk drafts on a file present in the diff, computes the nearest
+ * valid line on the same side within `maxSnapDistance`.
+ */
+export function analyzeDraftPlacements(
+  drafts: readonly DraftComment[],
+  files: readonly DiffFile[],
+  maxSnapDistance = MAX_SNAP_DISTANCE,
+): Map<string, DraftDiffPlacement> {
+  const fileLineMaps = new Map<
+    string,
+    { left: Map<number, string>; right: Map<number, string> }
+  >();
+
+  for (const file of files) {
+    if (file.isBinary || !file.patch) continue;
+    const left = new Map<number, string>();
+    const right = new Map<number, string>();
+    for (const hunk of parsePatchHunks(file.patch)) {
+      for (const line of hunk.lines) {
+        if (line.leftLine !== null) {
+          left.set(line.leftLine, line.content);
+        }
+        if (line.type !== 'del' && line.rightLine !== null) {
+          right.set(line.rightLine, line.content);
+        }
+      }
+    }
+    const entry = { left, right };
+    fileLineMaps.set(file.path, entry);
+    if (file.oldPath) {
+      fileLineMaps.set(file.oldPath, entry);
+    }
+  }
+
+  const placements = new Map<string, DraftDiffPlacement>();
+
+  for (const draft of drafts) {
+    const entry = fileLineMaps.get(draft.file);
+    if (!entry || (entry.left.size === 0 && entry.right.size === 0)) {
+      placements.set(draft.id, {
+        draftId: draft.id,
+        inHunk: false,
+        reason: 'file_not_in_diff',
+      });
+      continue;
+    }
+
+    const sideMap = draft.side === 'LEFT' ? entry.left : entry.right;
+    if (sideMap.has(draft.line)) {
+      placements.set(draft.id, {
+        draftId: draft.id,
+        inHunk: true,
+      });
+      continue;
+    }
+
+    let best: { line: number; distance: number; content: string } | null = null;
+    for (const [candidateLine, content] of sideMap.entries()) {
+      const distance = Math.abs(candidateLine - draft.line);
+      if (distance > maxSnapDistance) continue;
+      if (
+        !best ||
+        distance < best.distance ||
+        (distance === best.distance && candidateLine < best.line)
+      ) {
+        best = { line: candidateLine, distance, content };
+      }
+    }
+
+    placements.set(draft.id, {
+      draftId: draft.id,
+      inHunk: false,
+      reason: 'line_outside_hunk',
+      ...(best
+        ? {
+            nearestLine: best.line,
+            nearestSide: draft.side,
+            nearestDistance: best.distance,
+            nearestLineContent: best.content,
+          }
+        : {}),
+    });
+  }
+
+  return placements;
 }

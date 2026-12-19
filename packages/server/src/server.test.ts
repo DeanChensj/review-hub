@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorktreeManager } from './core/worktree.js';
 import { ForgeProvider, ListReviewRequestsOptions } from './forge/provider.js';
 import { HarnessDriver, HarnessEvent, HarnessRegistry } from './harness/driver.js';
@@ -22,7 +22,9 @@ describe('ReviewHubServer', () => {
   let baseUrl: string;
   let token: string;
   let pendingSavedCount = 0;
+  let lastPendingInput: { body?: string; threads: Array<{ path: string; line: number }> } | null = null;
   let publishedCalls = 0;
+  let lastPublishInput: { body: string; threads: Array<{ path: string; line: number }> } | null = null;
   let inboxCallOpts: ListReviewRequestsOptions[] = [];
   let modelFetchCalls = 0;
   let recordedModelsByHarness: Record<string, string | undefined> = {};
@@ -50,7 +52,9 @@ describe('ReviewHubServer', () => {
 
     store = new ReviewHubStore(':memory:');
     pendingSavedCount = 0;
+    lastPendingInput = null;
     publishedCalls = 0;
+    lastPublishInput = null;
     inboxCallOpts = [];
     modelFetchCalls = 0;
     recordedModelsByHarness = {};
@@ -161,6 +165,7 @@ describe('ReviewHubServer', () => {
       },
       async savePendingReview(input) {
         pendingSavedCount = input.threads.length;
+        lastPendingInput = { body: input.body, threads: input.threads };
         return {
           reviewId: 'REV_PENDING_1',
           state: 'PENDING',
@@ -170,6 +175,7 @@ describe('ReviewHubServer', () => {
       },
       async publishReview(input) {
         publishedCalls += 1;
+        lastPublishInput = { body: input.body, threads: input.threads };
         return {
           reviewId: 'REV_PUB_1',
           state: input.action,
@@ -1073,5 +1079,152 @@ describe('ReviewHubServer', () => {
       { method: 'DELETE', headers: authHeaders },
     );
     expect(delRes.status).toBe(200);
+  });
+
+  it('auto-degrades out-of-hunk drafts into review body on pending and publish', async () => {
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    const validDraftRes = await fetch(`${baseUrl}/api/prs/acme/app/7/drafts`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        file: 'a.ts',
+        line: 1,
+        side: 'RIGHT',
+        severity: 'nit',
+        body: 'Inline valid comment',
+      }),
+    });
+    expect(validDraftRes.status).toBe(201);
+
+    const oohDraftRes = await fetch(`${baseUrl}/api/prs/acme/app/7/drafts`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        file: 'a.ts',
+        line: 99,
+        side: 'RIGHT',
+        severity: 'blocking',
+        body: 'Out of hunk issue',
+      }),
+    });
+    expect(oohDraftRes.status).toBe(201);
+
+    const pendingRes = await fetch(`${baseUrl}/api/prs/acme/app/7/pending-review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ body: 'WIP summary' }),
+    });
+    expect(pendingRes.status).toBe(200);
+    const pendingJson = (await pendingRes.json()) as {
+      result: { publishedCommentCount: number; degradedCommentCount?: number };
+    };
+    expect(pendingJson.result).toMatchObject({
+      publishedCommentCount: 1,
+      degradedCommentCount: 1,
+    });
+    expect(lastPendingInput?.threads).toHaveLength(1);
+    expect(lastPendingInput?.threads[0]?.line).toBe(1);
+    expect(lastPendingInput?.body).toContain('WIP summary');
+    expect(lastPendingInput?.body).toContain('### Additional Comments (outside diff hunks)');
+    expect(lastPendingInput?.body).toContain('`a.ts:99`');
+    expect(lastPendingInput?.body).toContain('Out of hunk issue');
+
+    const publishRes = await fetch(`${baseUrl}/api/prs/acme/app/7/publish-review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        action: 'COMMENT',
+        body: 'Final summary',
+        resolveThreadIds: [],
+      }),
+    });
+    expect(publishRes.status).toBe(200);
+    const publishJson = (await publishRes.json()) as {
+      result: { publishedCommentCount: number; degradedCommentCount?: number };
+      drafts: Array<{ id: string }>;
+    };
+    expect(publishJson.result).toMatchObject({
+      publishedCommentCount: 1,
+      degradedCommentCount: 1,
+    });
+    expect(publishJson.drafts).toEqual([]);
+    expect(lastPublishInput?.threads).toHaveLength(1);
+    expect(lastPublishInput?.body).toContain('Final summary');
+    expect(lastPublishInput?.body).toContain('Out of hunk issue');
+  });
+
+  it('invokes worktree GC on server startup and tears down cleanly on close', async () => {
+    const gcManager = new WorktreeManager({ homeDir: path.join(tmpRoot, 'gc-home') });
+    const gcSpy = vi
+      .spyOn(gcManager, 'gcWorktrees')
+      .mockResolvedValue({ removedPaths: [], keptCount: 0 });
+    const gcStore = new ReviewHubStore(':memory:');
+    const gcServer = new ReviewHubServer({
+      forge: {
+        name: 'github',
+        async checkAuth() {
+          return { authenticated: true, username: 't', host: 'github.com' };
+        },
+        async listReviewRequests() {
+          return [];
+        },
+        async getPullRequest() {
+          throw new Error('unused');
+        },
+        async getPullRequestDiff() {
+          throw new Error('unused');
+        },
+        async getCommitRangeDiff() {
+          throw new Error('unused');
+        },
+        async listReviewThreads() {
+          return [];
+        },
+        async savePendingReview() {
+          throw new Error('unused');
+        },
+        async publishReview() {
+          throw new Error('unused');
+        },
+        async resolveReviewThread() {},
+        parsePrUrl() {
+          return null;
+        },
+      },
+      store: gcStore,
+      worktrees: gcManager,
+      harnesses: new HarnessRegistry(),
+      config: {
+        linkedRepos: {},
+        watchedRepos: [],
+        localRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: ['AGENTS.md'],
+      },
+      configHomeDir: path.join(tmpRoot, 'gc-home'),
+      port: 0,
+      staticDir,
+      worktreeGcMaxAgeMs: 1000,
+      worktreeGcMaxCount: 2,
+      worktreeGcIntervalMs: 60_000,
+    });
+
+    await gcServer.start();
+    await new Promise((r) => setImmediate(r));
+    expect(gcSpy).toHaveBeenCalledTimes(1);
+    expect(gcSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        maxAgeMs: 1000,
+        maxCount: 2,
+        protectedPaths: expect.any(Set),
+      }),
+    );
+
+    await gcServer.close();
+    gcStore.close();
   });
 });

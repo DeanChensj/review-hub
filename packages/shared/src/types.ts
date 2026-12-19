@@ -349,6 +349,7 @@ export const PublishReviewResultSchema = z.object({
   url: z.string().optional(),
   publishedCommentCount: z.number().int().nonnegative(),
   resolvedThreadCount: z.number().int().nonnegative(),
+  degradedCommentCount: z.number().int().nonnegative().optional(),
 });
 export type PublishReviewResult = z.infer<typeof PublishReviewResultSchema>;
 

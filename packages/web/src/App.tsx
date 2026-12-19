@@ -491,6 +491,7 @@ export function App() {
                   jumpTarget={hub.diffJumpTarget}
                   autoScrollKey={`${activeBundleId}:${hub.filesTabVisitSeq}`}
                   onAddQuote={hub.handleAddDiffQuote}
+                  onCreateDraft={hub.handleCreateDraft}
                   onUpdateDraft={hub.handleUpdateDraft}
                   onDeleteDraft={hub.handleDeleteDraft}
                 />
@@ -605,11 +606,13 @@ export function App() {
           mode={hub.publishMode}
           prTitle={`${prBundle.pr.owner}/${prBundle.pr.repo}#${prBundle.pr.number} — ${prBundle.pr.title}`}
           drafts={prBundle.drafts}
+          diffFiles={prBundle.diff.files}
           threads={prBundle.threads}
           suggestedResolveThreadIds={prBundle.suggestedResolveThreadIds}
           defaultBody={hub.reportSession?.summary ?? hub.activeSession?.summary ?? ''}
           canApprove={hub.capabilities.canApprove}
           defaultAction={defaultPublishAction}
+          onUpdateDraft={hub.handleUpdateDraft}
           onClose={() => hub.setPublishMode(null)}
           onConfirmPending={hub.handleConfirmPending}
           onConfirmPublish={hub.handleConfirmPublish}

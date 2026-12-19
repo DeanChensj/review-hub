@@ -1,20 +1,40 @@
 import type {
+  DiffFile,
   DraftComment,
   PublishReviewAction,
   ReviewThread,
 } from '@review-hub/shared';
-import { AlertTriangle, CheckCircle2, Lock, Send, X } from 'lucide-react';
-import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Languages,
+  Lock,
+  Send,
+  X,
+} from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { analyzeDraftPlacements, MAX_SNAP_DISTANCE } from '../lib/diff.js';
+import { countCjkItems, initialPublishBody } from '../lib/publish-guardrails.js';
 
 interface PublishModalProps {
   mode: 'pending' | 'publish';
   prTitle: string;
   drafts: DraftComment[];
+  diffFiles?: DiffFile[];
   threads: ReviewThread[];
   suggestedResolveThreadIds?: string[];
   defaultBody?: string;
   canApprove?: boolean;
   defaultAction?: Exclude<PublishReviewAction, 'PENDING'>;
+  onUpdateDraft?: (
+    draftId: string,
+    patch: Partial<
+      Pick<
+        DraftComment,
+        'body' | 'isNit' | 'enabled' | 'severity' | 'line' | 'side'
+      >
+    >,
+  ) => Promise<void>;
   onConfirmPending: (body: string, draftIds: string[]) => Promise<void>;
   onConfirmPublish: (input: {
     action: Exclude<PublishReviewAction, 'PENDING'>;
@@ -29,28 +49,68 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   mode,
   prTitle,
   drafts,
+  diffFiles = [],
   threads,
   suggestedResolveThreadIds = [],
   defaultBody = '',
   canApprove = true,
   defaultAction = 'COMMENT',
+  onUpdateDraft,
   onConfirmPending,
   onConfirmPublish,
   onClose,
 }) => {
-  const enabledDrafts = drafts.filter((d) => d.enabled);
+  const enabledDrafts = useMemo(
+    () => drafts.filter((d) => d.enabled),
+    [drafts],
+  );
   const unresolvedThreads = threads.filter((t) => !t.isResolved);
   const suggestedSet = new Set(suggestedResolveThreadIds);
 
-  const [action, setAction] = useState<Exclude<PublishReviewAction, 'PENDING'>>(
-    !canApprove && defaultAction === 'APPROVE' ? 'COMMENT' : defaultAction,
+  const initialAction: Exclude<PublishReviewAction, 'PENDING'> =
+    !canApprove && defaultAction === 'APPROVE' ? 'COMMENT' : defaultAction;
+  const [action, setAction] =
+    useState<Exclude<PublishReviewAction, 'PENDING'>>(initialAction);
+  const bodyTouchedRef = useRef(false);
+  const [body, setBody] = useState(() =>
+    initialPublishBody(mode, initialAction, defaultBody),
   );
-  const [body, setBody] = useState(defaultBody);
   const [resolveIds, setResolveIds] = useState<string[]>(() =>
     unresolvedThreads.filter((t) => suggestedSet.has(t.id)).map((t) => t.id),
   );
+  const [ackBlockingApprove, setAckBlockingApprove] = useState(false);
+  const [dismissedCjkWarning, setDismissedCjkWarning] = useState(false);
+  const [snappingId, setSnappingId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const placements = useMemo(
+    () => analyzeDraftPlacements(enabledDrafts, diffFiles, MAX_SNAP_DISTANCE),
+    [enabledDrafts, diffFiles],
+  );
+  const outOfHunkDrafts = useMemo(
+    () => enabledDrafts.filter((d) => placements.get(d.id)?.inHunk === false),
+    [enabledDrafts, placements],
+  );
+  const snappableDrafts = useMemo(
+    () =>
+      outOfHunkDrafts.filter(
+        (d) => placements.get(d.id)?.nearestLine !== undefined,
+      ),
+    [outOfHunkDrafts, placements],
+  );
+
+  const blockingDrafts = useMemo(
+    () => enabledDrafts.filter((d) => d.severity === 'blocking'),
+    [enabledDrafts],
+  );
+  const requiresBlockingAck =
+    mode === 'publish' && action === 'APPROVE' && blockingDrafts.length > 0;
+
+  const cjkInfo = useMemo(
+    () => countCjkItems(body, enabledDrafts),
+    [body, enabledDrafts],
+  );
 
   const toggleThread = (id: string) => {
     setResolveIds((prev) =>
@@ -58,7 +118,69 @@ export const PublishModal: React.FC<PublishModalProps> = ({
     );
   };
 
+  const handleSelectAction = (
+    opt: Exclude<PublishReviewAction, 'PENDING'>,
+  ) => {
+    setAction(opt);
+    setAckBlockingApprove(false);
+    if (!bodyTouchedRef.current) {
+      setBody(initialPublishBody(mode, opt, defaultBody));
+    }
+  };
+
+  const handleSnapDraft = async (draft: DraftComment) => {
+    if (!onUpdateDraft) return;
+    const placement = placements.get(draft.id);
+    if (!placement?.nearestLine) return;
+    setSnappingId(draft.id);
+    setError(null);
+    try {
+      await onUpdateDraft(draft.id, {
+        line: placement.nearestLine,
+        side: placement.nearestSide ?? draft.side,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSnappingId(null);
+    }
+  };
+
+  const handleSnapAll = async () => {
+    if (!onUpdateDraft || snappableDrafts.length === 0) return;
+    setSnappingId('__all__');
+    setError(null);
+    try {
+      for (const draft of snappableDrafts) {
+        const placement = placements.get(draft.id);
+        if (!placement?.nearestLine) continue;
+        await onUpdateDraft(draft.id, {
+          line: placement.nearestLine,
+          side: placement.nearestSide ?? draft.side,
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSnappingId(null);
+    }
+  };
+
+  const handleDisableDraft = async (draftId: string) => {
+    if (!onUpdateDraft) return;
+    setSnappingId(draftId);
+    setError(null);
+    try {
+      await onUpdateDraft(draftId, { enabled: false });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSnappingId(null);
+    }
+  };
+
   const handleConfirm = async () => {
+    if (requiresBlockingAck && !ackBlockingApprove) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -81,6 +203,13 @@ export const PublishModal: React.FC<PublishModalProps> = ({
     }
   };
 
+  const cjkWhere =
+    cjkInfo.bodyHasCjk && cjkInfo.draftCjkCount > 0
+      ? `review body and ${cjkInfo.draftCjkCount} comment(s)`
+      : cjkInfo.bodyHasCjk
+        ? 'review body'
+        : `${cjkInfo.draftCjkCount} comment(s)`;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
@@ -94,10 +223,10 @@ export const PublishModal: React.FC<PublishModalProps> = ({
             ? 'Save Private GitHub Pending Review'
             : 'Publish GitHub Review'
         }
-        className="rh-popover-in w-full max-w-lg rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-5 shadow-[var(--rh-shadow-modal)]"
+        className="rh-popover-in flex max-h-[90vh] w-full max-w-lg flex-col rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-5 shadow-[var(--rh-shadow-modal)]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[var(--rh-border)] pb-3">
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--rh-border)] pb-3">
           <div className="flex items-center gap-2 text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
             {mode === 'pending' ? (
               <>
@@ -121,7 +250,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
           </button>
         </div>
 
-        <div className="mt-3.5 space-y-3.5 text-xs">
+        <div className="mt-3.5 min-h-0 flex-1 space-y-3.5 overflow-y-auto pr-1 text-xs">
           <div className="text-[var(--rh-muted)]">
             Target PR: <strong className="text-[var(--rh-text)]">{prTitle}</strong>
           </div>
@@ -169,7 +298,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                             : undefined
                         }
                         onClick={() => {
-                          if (!disabled) setAction(opt);
+                          if (!disabled) handleSelectAction(opt);
                         }}
                         className={`rounded-md border px-2 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
                           selected
@@ -186,37 +315,193 @@ export const PublishModal: React.FC<PublishModalProps> = ({
             </div>
           )}
 
+          {requiresBlockingAck && (
+            <div className="space-y-2 rounded-lg border border-rose-500/35 bg-rose-500/10 p-2.5 text-rose-700 dark:text-rose-300">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  You have{' '}
+                  <strong className="tabular-nums">{blockingDrafts.length}</strong>{' '}
+                  enabled <strong>blocking</strong> comment(s). Approving a PR with
+                  blocking issues is usually unintended.
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pl-5">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium">
+                  <input
+                    type="checkbox"
+                    checked={ackBlockingApprove}
+                    onChange={(e) => setAckBlockingApprove(e.target.checked)}
+                    className="accent-rose-600"
+                  />
+                  Approve anyway with blocking comments
+                </label>
+                <button
+                  type="button"
+                  onClick={() => handleSelectAction('REQUEST_CHANGES')}
+                  className="rounded border border-rose-500/40 bg-[var(--rh-bg)] px-2 py-0.5 text-[11px] font-medium text-rose-700 transition hover:bg-rose-500/10 dark:text-rose-300"
+                >
+                  Switch to Request Changes
+                </button>
+              </div>
+            </div>
+          )}
+
           <div>
-            <label className="mb-1.5 block text-[11px] font-medium text-[var(--rh-text-secondary)]">
-              Review Summary Body
-            </label>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label className="text-[11px] font-medium text-[var(--rh-text-secondary)]">
+                Review Summary Body
+              </label>
+              {mode === 'publish' &&
+                action === 'APPROVE' &&
+                !body.trim() &&
+                defaultBody.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      bodyTouchedRef.current = true;
+                      setBody(defaultBody);
+                    }}
+                    className="text-[10.5px] font-medium text-[var(--rh-accent)] hover:underline"
+                  >
+                    Insert AI summary
+                  </button>
+                )}
+            </div>
             <textarea
               value={body}
-              onChange={(e) => setBody(e.target.value)}
+              onChange={(e) => {
+                bodyTouchedRef.current = true;
+                setBody(e.target.value);
+              }}
               rows={3}
-              placeholder="Optional summary comment..."
+              placeholder={
+                mode === 'publish' && action === 'APPROVE'
+                  ? 'Optional approval note (left blank by default)...'
+                  : 'Optional summary comment...'
+              }
               className="w-full rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] p-2.5 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)]"
             />
           </div>
 
-          <div>
-            <div className="mb-1.5 text-[11px] font-medium tabular-nums text-[var(--rh-text-secondary)]">
-              Enabled Inline Comments ({enabledDrafts.length})
+          {cjkInfo.total > 0 && !dismissedCjkWarning && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <Languages className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Contains CJK text in {cjkWhere} — verify this repository&apos;s review language before posting.
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setDismissedCjkWarning(true)}
+                aria-label="Dismiss language notice"
+                className="shrink-0 rounded p-0.5 hover:bg-amber-500/15"
+              >
+                <X className="h-3 w-3" />
+              </button>
             </div>
-            <div className="max-h-32 divide-y divide-[var(--rh-border)] overflow-y-auto rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)]">
+          )}
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <div className="text-[11px] font-medium tabular-nums text-[var(--rh-text-secondary)]">
+                Enabled Inline Comments ({enabledDrafts.length})
+              </div>
+              {outOfHunkDrafts.length > 0 && (
+                <span className="text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
+                  {outOfHunkDrafts.length} outside diff
+                </span>
+              )}
+            </div>
+
+            {outOfHunkDrafts.length > 0 && (
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+                <span>
+                  {outOfHunkDrafts.length} comment(s) target lines outside diff hunks.
+                  Snap nearby lines (±{MAX_SNAP_DISTANCE}) or confirm to automatically merge them into the Review Summary Body.
+                </span>
+                {snappableDrafts.length > 0 && onUpdateDraft && (
+                  <button
+                    type="button"
+                    disabled={snappingId !== null}
+                    onClick={() => void handleSnapAll()}
+                    className="shrink-0 rounded border border-amber-500/40 bg-[var(--rh-bg)] px-2 py-0.5 text-[10.5px] font-medium text-amber-800 transition hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-200"
+                  >
+                    {snappingId === '__all__'
+                      ? 'Snapping...'
+                      : `Snap all (${snappableDrafts.length})`}
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="max-h-36 divide-y divide-[var(--rh-border)] overflow-y-auto rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)]">
               {enabledDrafts.length === 0 ? (
                 <div className="p-2.5 text-[var(--rh-muted)]">
                   No inline comments selected.
                 </div>
               ) : (
-                enabledDrafts.map((d) => (
-                  <div key={d.id} className="flex items-center gap-2 px-2.5 py-1.5">
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--rh-accent)]">
-                      {d.file}:{d.line}
-                    </span>
-                    <span className="truncate text-[var(--rh-text-secondary)]">{d.body}</span>
-                  </div>
-                ))
+                enabledDrafts.map((d) => {
+                  const placement = placements.get(d.id);
+                  const isOut = placement?.inHunk === false;
+                  const canSnap =
+                    isOut && placement?.nearestLine !== undefined && Boolean(onUpdateDraft);
+                  const snapPreview = placement?.nearestLineContent?.trim()
+                    ? `L${placement.nearestLine}: ${placement.nearestLineContent.trim()}`
+                    : `Snap to line ${placement?.nearestLine}`;
+                  return (
+                    <div
+                      key={d.id}
+                      className={`flex flex-wrap items-center gap-2 px-2.5 py-1.5 ${
+                        isOut ? 'bg-rose-500/8' : ''
+                      }`}
+                    >
+                      <span
+                        className={`shrink-0 font-mono text-[11px] tabular-nums ${
+                          isOut
+                            ? 'font-semibold text-rose-600 dark:text-rose-400'
+                            : 'text-[var(--rh-accent)]'
+                        }`}
+                      >
+                        {d.file}:{d.line}
+                      </span>
+                      {isOut && (
+                        <span className="shrink-0 rounded bg-rose-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-rose-700 dark:text-rose-300">
+                          {placement?.reason === 'file_not_in_diff'
+                            ? 'File not in diff'
+                            : 'Outside hunk → body'}
+                        </span>
+                      )}
+                      <span className="min-w-0 flex-1 truncate text-[var(--rh-text-secondary)]">
+                        {d.body}
+                      </span>
+                      {isOut && onUpdateDraft && (
+                        <div className="flex shrink-0 items-center gap-1">
+                          {canSnap && (
+                            <button
+                              type="button"
+                              disabled={snappingId !== null}
+                              title={snapPreview}
+                              onClick={() => void handleSnapDraft(d)}
+                              className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800 transition hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-200"
+                            >
+                              Snap → L{placement.nearestLine}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={snappingId !== null}
+                            onClick={() => void handleDisableDraft(d.id)}
+                            className="rounded border border-[var(--rh-border-strong)] px-1.5 py-0.5 text-[10px] text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-50"
+                          >
+                            Disable
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>
@@ -257,7 +542,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
           )}
         </div>
 
-        <div className="mt-4 flex justify-end gap-2 border-t border-[var(--rh-border)] pt-3.5">
+        <div className="mt-4 flex shrink-0 justify-end gap-2 border-t border-[var(--rh-border)] pt-3.5">
           <button
             type="button"
             onClick={onClose}
@@ -267,7 +552,11 @@ export const PublishModal: React.FC<PublishModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={submitting}
+            disabled={
+              submitting ||
+              snappingId !== null ||
+              (requiresBlockingAck && !ackBlockingApprove)
+            }
             onClick={() => void handleConfirm()}
             className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition active:translate-y-[0.5px] disabled:opacity-40 ${
               mode === 'publish'

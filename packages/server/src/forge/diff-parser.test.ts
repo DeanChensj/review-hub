@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  appendDegradedThreadsToBody,
   extractValidDiffLines,
+  formatDegradedThreadsMarkdown,
   parseUnifiedDiff,
+  partitionThreadsAgainstDiff,
   validateThreadsAgainstDiff,
 } from './diff-parser.js';
 
@@ -145,5 +148,71 @@ describe('parseUnifiedDiff', () => {
         files,
       ),
     ).toThrow(/file not in diff/);
+  });
+
+  it('partitions valid and out-of-hunk threads and formats degraded body markdown', () => {
+    const diff = [
+      'diff --git a/src/app.ts b/src/app.ts',
+      'index 1111111..2222222 100644',
+      '--- a/src/app.ts',
+      '+++ b/src/app.ts',
+      '@@ -10,3 +10,4 @@',
+      ' const a = 1;',
+      '-const oldLine = 2;',
+      '+const newLine = 2;',
+      '+const extra = 3;',
+      ' const b = 4;',
+    ].join('\n');
+
+    const files = parseUnifiedDiff(diff);
+    const partitioned = partitionThreadsAgainstDiff(
+      [
+        { path: 'src/app.ts', line: 12, side: 'RIGHT', body: 'Valid inline' },
+        {
+          path: 'src/app.ts',
+          line: 99,
+          side: 'RIGHT',
+          body: 'First line\nSecond line',
+        },
+        { path: 'src/missing.ts', line: 1, side: 'LEFT', body: 'Missing file' },
+      ],
+      files,
+    );
+
+    expect(partitioned.valid).toEqual([
+      { path: 'src/app.ts', line: 12, side: 'RIGHT', body: 'Valid inline' },
+    ]);
+    expect(partitioned.invalid).toEqual([
+      {
+        thread: {
+          path: 'src/app.ts',
+          line: 99,
+          side: 'RIGHT',
+          body: 'First line\nSecond line',
+        },
+        reason: 'line_outside_hunk',
+      },
+      {
+        thread: {
+          path: 'src/missing.ts',
+          line: 1,
+          side: 'LEFT',
+          body: 'Missing file',
+        },
+        reason: 'file_not_in_diff',
+      },
+    ]);
+
+    expect(formatDegradedThreadsMarkdown([])).toBe('');
+    const md = formatDegradedThreadsMarkdown(partitioned.invalid);
+    expect(md).toContain('### Additional Comments (outside diff hunks)');
+    expect(md).toContain('- **`src/app.ts:99`** (RIGHT): First line\n  Second line');
+    expect(md).toContain('- **`src/missing.ts:1`** (LEFT): Missing file');
+
+    expect(appendDegradedThreadsToBody('Summary', [])).toBe('Summary');
+    expect(appendDegradedThreadsToBody('', partitioned.invalid)).toBe(md);
+    expect(appendDegradedThreadsToBody('Summary', partitioned.invalid)).toBe(
+      `Summary\n\n${md}`,
+    );
   });
 });

@@ -236,6 +236,88 @@ export function extractValidDiffLines(
   return result;
 }
 
+export type InvalidThreadReason = 'file_not_in_diff' | 'line_outside_hunk';
+
+export interface InvalidDiffThread {
+  thread: DraftThreadInput;
+  reason: InvalidThreadReason;
+}
+
+export interface PartitionedDiffThreads {
+  valid: DraftThreadInput[];
+  invalid: InvalidDiffThread[];
+}
+
+/**
+ * Splits inline review threads into those that attach cleanly to diff hunks
+ * and those whose file or (line, side) fall outside the diff.
+ */
+export function partitionThreadsAgainstDiff(
+  threads: DraftThreadInput[],
+  files: DiffFile[],
+): PartitionedDiffThreads {
+  if (threads.length === 0) {
+    return { valid: [], invalid: [] };
+  }
+
+  const validLines = extractValidDiffLines(files);
+  const valid: DraftThreadInput[] = [];
+  const invalid: InvalidDiffThread[] = [];
+
+  for (const thread of threads) {
+    const fileLines = validLines.get(thread.path);
+    if (!fileLines) {
+      invalid.push({ thread, reason: 'file_not_in_diff' });
+      continue;
+    }
+    const sideSet = thread.side === 'LEFT' ? fileLines.left : fileLines.right;
+    if (!sideSet.has(thread.line)) {
+      invalid.push({ thread, reason: 'line_outside_hunk' });
+      continue;
+    }
+    valid.push(thread);
+  }
+
+  return { valid, invalid };
+}
+
+/**
+ * Formats out-of-hunk review threads as a Markdown section suitable for
+ * appending to the overall review summary body.
+ */
+export function formatDegradedThreadsMarkdown(
+  invalid: InvalidDiffThread[],
+): string {
+  if (invalid.length === 0) {
+    return '';
+  }
+
+  const items = invalid.map(({ thread }) => {
+    const lines = thread.body.trim().split(/\r?\n/);
+    const first = lines[0] ?? '';
+    const rest = lines.slice(1).map((l) => `  ${l}`);
+    const bullet = `- **\`${thread.path}:${thread.line}\`** (${thread.side}): ${first}`;
+    return rest.length > 0 ? [bullet, ...rest].join('\n') : bullet;
+  });
+
+  return `### Additional Comments (outside diff hunks)\n\n${items.join('\n')}`;
+}
+
+/**
+ * Appends formatted out-of-hunk comments to a review summary body.
+ */
+export function appendDegradedThreadsToBody(
+  baseBody: string,
+  invalid: InvalidDiffThread[],
+): string {
+  const section = formatDegradedThreadsMarkdown(invalid);
+  if (!section) {
+    return baseBody;
+  }
+  const trimmed = baseBody.trim();
+  return trimmed ? `${trimmed}\n\n${section}` : section;
+}
+
 /**
  * Validates that every inline review thread references a file and (line, side)
  * present inside the PR diff hunks, throwing before any remote mutation if invalid.
@@ -248,26 +330,15 @@ export function validateThreadsAgainstDiff(
     return;
   }
 
-  const validLines = extractValidDiffLines(files);
-  const invalid: string[] = [];
-
-  for (const thread of threads) {
-    const fileLines = validLines.get(thread.path);
-    if (!fileLines) {
-      invalid.push(`${thread.path}:${thread.line} (${thread.side}) — file not in diff`);
-      continue;
-    }
-    const sideSet = thread.side === 'LEFT' ? fileLines.left : fileLines.right;
-    if (!sideSet.has(thread.line)) {
-      invalid.push(
-        `${thread.path}:${thread.line} (${thread.side}) — line outside diff hunks`,
-      );
-    }
-  }
-
+  const { invalid } = partitionThreadsAgainstDiff(threads, files);
   if (invalid.length > 0) {
+    const formatted = invalid.map(({ thread, reason }) =>
+      reason === 'file_not_in_diff'
+        ? `${thread.path}:${thread.line} (${thread.side}) — file not in diff`
+        : `${thread.path}:${thread.line} (${thread.side}) — line outside diff hunks`,
+    );
     throw new Error(
-      `Cannot attach inline comments outside diff hunks: ${invalid.join('; ')}`,
+      `Cannot attach inline comments outside diff hunks: ${formatted.join('; ')}`,
     );
   }
 }
