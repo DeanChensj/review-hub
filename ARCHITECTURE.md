@@ -35,10 +35,10 @@ packages/
 │   ├── server.ts               # Localhost HTTP + SSE API + auth/origin middleware + static web bundle server
 │   ├── routes/
 │   │   ├── context.ts          # Shared RouteContext, HttpError, JSON helpers, tracked job runner
-│   │   ├── health.ts           # `/api/health`, `/api/stats/precision`
+│   │   ├── health.ts           # `/api/health` (incl. `autoReviewStatus`), `/api/config/auto-review`, `/api/stats/precision`
 │   │   ├── inbox.ts            # `/api/inbox`, watched-repos, resolve-pr, batch-review
 │   │   ├── local.ts            # `/api/local/targets`, `/api/local/repos`, local review/chat/crosscheck/verify-fixes
-│   │   ├── prs.ts              # `/api/prs/:owner/:repo/:number` (incl. `worktreePath`) + capabilities/star/review/chat/crosscheck/verify-fixes/publish
+│   │   ├── prs.ts              # `/api/prs/:owner/:repo/:number` (incl. `worktreePath`) + capabilities/star/dismiss/review/chat/crosscheck/verify-fixes/publish
 │   │   ├── sessions.ts         # `/api/sessions/:id/followup` (`409` if harness mismatched), `/cancel`, `/api/jobs/:id/cancel`
 │   │   └── drafts.ts           # Draft comment CRUD (`/api/prs/.../drafts`, `/api/drafts/:id`)
 │   ├── local/
@@ -59,7 +59,8 @@ packages/
 │   ├── core/
 │   │   ├── worktree.ts         # Detached read-only git worktree pool (`~/.review-hub/worktrees`) & bare repo cache
 │   │   ├── rules.ts            # Smart repo + user-local review skill, scoped rule, & agent MD discovery
-│   │   ├── action-plan.ts      # State-machine `json:review_action_plan` extractor & draft reconciler
+│   │   ├── action-plan.ts      # State-machine `json:review_action_plan` extractor, Before/After Mermaid prompt guidance, & draft reconciler
+│   │   ├── auto-reviewer.ts    # Private-by-default background reviewer (polls requested PRs, read-only review/delta verify)
 │   │   ├── review-runner.ts    # PR review orchestration, follow-up Q&A, & multi-harness Cross-Check
 │   │   └── delta.ts            # `lastReviewedSha..headSha` incremental Verify Fixes & thread verification
 │   └── store/
@@ -67,7 +68,8 @@ packages/
 └── web/src/
     ├── App.tsx                 # Slim cockpit layout shell (< 330 lines)
     ├── hooks/
-    │   └── useReviewHub.ts     # Centralized cockpit state, SSE stream handler, keyboard shortcuts, & actions
+    │   ├── useReviewHub.ts     # Centralized cockpit state, SSE stream handler, keyboard shortcuts, & actions
+    │   └── useInboxTriage.ts   # Global inbox perspective, search, status/size/repo filtering, grouping, & ref submission
     ├── lib/
     │   ├── api.ts              # Authenticated HTTP + SSE client (auto-delegates to `demo-api.ts` in demo mode)
     │   ├── demo-api.ts         # Stateful in-memory API + SSE bus for GitHub Pages interactive demo
@@ -75,15 +77,20 @@ packages/
     │   ├── diff.ts             # Intraline diff helpers & file tree builder
     │   ├── diff-quotes.ts      # `#1/#2` numbered diff quote helpers & prompt composer
     │   ├── fix-prompt.ts       # High-signal Markdown Fix Prompt generator for self-review handoff
+    │   ├── format-meta.ts      # T-shirt size tiers, relative timestamps, & stacked-base detection
+    │   ├── inbox-view.ts       # Structured search query parser (`author:`, `ai:`, `size:`, `is:`), stack map, filter/sort/group
     │   ├── markdown.ts         # Safe Markdown renderer helpers (XSS-guarded URLs)
     │   ├── report.ts           # Walkthrough header normalization
     │   └── tool-trace.ts       # Collapsible 1-line tool/permission trace formatter
     └── components/
-        ├── ReviewInbox.tsx     # Unified PR & pinned Local workspace queue shell
-        ├── inbox/              # `InboxControls`, `InboxLocalCard`, `InboxPrCard`, `WatchedReposPanel`
-        ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, Local context pill, Run Review / Verify Fixes / Compare popover
+        ├── ReviewInbox.tsx     # Pure collapsible PR & Local workspace queue sidebar
+        ├── inbox/              # `InboxTriageBar` (full-width status pills, structured search, size, view/watched-repos popover, open/refresh), `InboxLocalCard`, `InboxPrCard` (size, age, stack badge, Not Me)
+        ├── TargetDetailHeader.tsx # Calm 2-row PR/Local triage header (size, metadata strip, session copy, ghost Star/Not Me/LGTM/Auto)
+        ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, Copy report, Local context pill, single Engine/Model picker, Run Review / Verify Fixes / Compare popover
         ├── ModelSelector.tsx   # Lazy-loaded native model select with L2 Custom model fallback
         ├── ReviewReportView.tsx# Verdict/risk/Delta cards, Cross-Check consensus, single tool trace, Action Plan
+        ├── ReportSectionRail.tsx # Floating right-edge section progress tick rail (`N/M`) with hover TOC popover
+        ├── RichMarkdown.tsx    # Safe Markdown + Mermaid diagram cards with persistent Expand/Source/Copy toolbar
         ├── SplitView.tsx       # Diff viewport container
         ├── DiffViewer.tsx      # Unified & Split diff orchestrator with `#1/#2` line quoting
         ├── diff/               # `DiffToolbar`, `DiffHunkTable`, `DiffThreadBox`

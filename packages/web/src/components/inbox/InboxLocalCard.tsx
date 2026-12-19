@@ -1,6 +1,7 @@
 import { GitBranch, Star, X } from 'lucide-react';
 import React from 'react';
 import type { InboxLocalTarget } from '../../lib/api.js';
+import { computePrSize, formatRelativeTime } from '../../lib/format-meta.js';
 
 function verdictBadgeStyle(verdict: string | null | undefined): {
   pillClass: string;
@@ -47,6 +48,8 @@ export const InboxLocalCard: React.FC<InboxLocalCardProps> = ({
   const starred = target.localState?.starred ?? false;
   const uncommittedCount = target.dirtyFileCount + target.untrackedFileCount;
   const hasDiff = target.changedFiles > 0;
+  const sizeMeta = computePrSize(target.additions, target.deletions);
+  const relTime = formatRelativeTime(target.updatedAt);
 
   return (
     <div
@@ -129,19 +132,21 @@ export const InboxLocalCard: React.FC<InboxLocalCardProps> = ({
         <div className="flex min-w-0 items-center gap-1.5 text-[11px] tabular-nums text-[var(--rh-muted)]">
           {hasDiff ? (
             <>
-              <span className="shrink-0 font-mono text-emerald-600 dark:text-emerald-400">
-                +{target.additions}
-              </span>
-              <span className="shrink-0 font-mono text-rose-600 dark:text-rose-400">
-                -{target.deletions}
+              <span
+                title={`+${target.additions} / -${target.deletions}`}
+                className={`shrink-0 rounded px-1 py-0.25 font-mono text-[9.5px] font-semibold tabular-nums ${sizeMeta.badgeClass}`}
+              >
+                {sizeMeta.tier}
               </span>
               {uncommittedCount > 0 && (
-                <>
-                  <span className="shrink-0 opacity-50">·</span>
-                  <span className="shrink-0 text-amber-600 dark:text-amber-400">
-                    {uncommittedCount} dirty
-                  </span>
-                </>
+                <span className="shrink-0 text-amber-600 dark:text-amber-400">
+                  {uncommittedCount} dirty
+                </span>
+              )}
+              {relTime && (
+                <span className="shrink-0 tabular-nums text-[10px]" title={target.updatedAt}>
+                  {relTime}
+                </span>
               )}
             </>
           ) : (

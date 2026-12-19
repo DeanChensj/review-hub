@@ -87,6 +87,13 @@ export const PublishModal: React.FC<PublishModalProps> = ({
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={
+          mode === 'pending'
+            ? 'Save Private GitHub Pending Review'
+            : 'Publish GitHub Review'
+        }
         className="rh-popover-in w-full max-w-lg rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-5 shadow-[var(--rh-shadow-modal)]"
         onClick={(e) => e.stopPropagation()}
       >

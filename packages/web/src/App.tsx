@@ -1,3 +1,4 @@
+import type { InboxScope } from '@review-hub/shared';
 import {
   CheckCircle2,
   ExternalLink,
@@ -5,13 +6,16 @@ import {
   GitPullRequest,
   Maximize2,
   Minimize2,
+  PanelLeftClose,
   PanelLeftOpen,
   Send,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { ChatPane } from './components/ChatPane.js';
 import { ConversationView } from './components/ConversationView.js';
 import { HarnessToolbar } from './components/HarnessToolbar.js';
+import { InboxTriageBar } from './components/inbox/InboxTriageBar.js';
 import { PrecisionStatsPanel } from './components/PrecisionStatsPanel.js';
 import { PrivateStickyBar } from './components/PrivateStickyBar.js';
 import { PublishModal } from './components/PublishModal.js';
@@ -20,11 +24,29 @@ import { ReviewReportView } from './components/ReviewReportView.js';
 import { SettingsMenu } from './components/SettingsMenu.js';
 import { ShortcutsModal } from './components/ShortcutsModal.js';
 import { SplitView } from './components/SplitView.js';
+import { TargetDetailHeader } from './components/TargetDetailHeader.js';
+import { useInboxTriage } from './hooks/useInboxTriage.js';
 import { useReviewHub } from './hooks/useReviewHub.js';
 import { isLocalBundle, isStaticDemoMode } from './lib/api.js';
 
+const HEADER_SCOPES: Array<{ value: InboxScope; label: string }> = [
+  { value: 'all', label: 'All' },
+  { value: 'requested', label: 'To Review' },
+  { value: 'authored', label: 'My PRs' },
+];
+
 export function App() {
   const hub = useReviewHub();
+  const triage = useInboxTriage({
+    prs: hub.inbox,
+    localTargets: hub.localTargets,
+    scope: hub.inboxScope,
+    watchedRepos: hub.watchedRepos,
+    onChangeScope: hub.setInboxScope,
+    onOpenPrRef: hub.handleOpenPrRef,
+    onAddWatchedRepo: hub.handleAddWatchedRepo,
+    onAddLocalRepo: hub.handleAddLocalRepo,
+  });
   const isDemo = isStaticDemoMode() || Boolean(hub.health?.demoMode);
   const localBundle = hub.bundle && isLocalBundle(hub.bundle) ? hub.bundle : null;
   const prBundle = hub.bundle && !isLocalBundle(hub.bundle) ? hub.bundle : null;
@@ -48,15 +70,19 @@ export function App() {
       {/* Slim Global Bar: Brand + PR Breadcrumb + Utility Controls */}
       <header className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-3">
         <div className="flex shrink-0 items-center gap-2">
-          {!hub.sidebarOpen && !hub.focusDiff && (
+          {!hub.focusDiff && (
             <button
               type="button"
-              onClick={() => hub.setSidebarOpen(true)}
-              title="Show Review Inbox"
-              aria-label="Show Review Inbox"
+              onClick={() => hub.setSidebarOpen((open) => !open)}
+              title={hub.sidebarOpen ? 'Hide Review Inbox' : 'Show Review Inbox'}
+              aria-label={hub.sidebarOpen ? 'Hide Review Inbox' : 'Show Review Inbox'}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
             >
-              <PanelLeftOpen className="h-4 w-4" />
+              {hub.sidebarOpen ? (
+                <PanelLeftClose className="h-4 w-4" />
+              ) : (
+                <PanelLeftOpen className="h-4 w-4" />
+              )}
             </button>
           )}
           <div className="flex items-center gap-2">
@@ -82,51 +108,94 @@ export function App() {
           </div>
         </div>
 
-        {localBundle ? (
-          <div className="hidden min-w-0 items-center gap-2 md:flex">
-            <span className="shrink-0 font-mono text-[11px] font-medium text-[var(--rh-text)]">
-              {localBundle.target.repoName}
-            </span>
-            <span className="inline-flex min-w-0 items-center gap-1 rounded-md bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--rh-text-secondary)]">
-              <GitBranch className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
-              <span className="max-w-[200px] truncate">{localBundle.target.branch}</span>
-              {!localBundle.target.isDefaultBranch && (
-                <span className="shrink-0 text-[var(--rh-muted)]">
-                  ← {localBundle.target.baseRef}
-                </span>
-              )}
-            </span>
-          </div>
-        ) : (
-          prBundle && (
+        {hub.focusDiff ? (
+          localBundle ? (
             <div className="hidden min-w-0 items-center gap-2 md:flex">
-              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--rh-muted)]">
-                {prBundle.pr.owner}/{prBundle.pr.repo}
-                <span className="text-[var(--rh-text-secondary)]">
-                  #{prBundle.pr.number}
-                </span>
+              <span className="shrink-0 font-mono text-[11px] font-medium text-[var(--rh-text-secondary)]">
+                {localBundle.target.repoName}
               </span>
-              <span className="text-[var(--rh-border-strong)]">/</span>
-              <span className="max-w-lg truncate text-[12px] font-medium tracking-[-0.01em] text-[var(--rh-text)]">
-                {prBundle.pr.title}
+              <span className="inline-flex min-w-0 items-center gap-1 rounded-md bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--rh-text-secondary)]">
+                <GitBranch className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
+                <span className="max-w-[200px] truncate">{localBundle.target.branch}</span>
+                {!localBundle.target.isDefaultBranch && (
+                  <span className="shrink-0 text-[var(--rh-muted)]">
+                    ← {localBundle.target.baseRef}
+                  </span>
+                )}
               </span>
-              {hub.capabilities.defaultPerspective === 'self' && (
-                <span className="shrink-0 rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--rh-accent)]">
-                  Self-Review
-                </span>
-              )}
-              <a
-                href={prBundle.pr.url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
-                title="Open on GitHub"
-                aria-label="Open PR on GitHub"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
             </div>
+          ) : (
+            prBundle && (
+              <div className="hidden min-w-0 items-center gap-2 md:flex">
+                <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--rh-muted)]">
+                  {prBundle.pr.owner}/{prBundle.pr.repo}
+                  <span className="text-[var(--rh-text-secondary)]">
+                    #{prBundle.pr.number}
+                  </span>
+                </span>
+                <span className="text-[var(--rh-border-strong)]">/</span>
+                <span className="max-w-lg truncate text-[12px] font-medium tracking-[-0.01em] text-[var(--rh-text)]">
+                  {prBundle.pr.title}
+                </span>
+                {hub.capabilities.defaultPerspective === 'self' && (
+                  <span className="shrink-0 rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--rh-accent)]">
+                    Self-Review
+                  </span>
+                )}
+                <a
+                  href={prBundle.pr.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                  title="Open on GitHub"
+                  aria-label="Open PR on GitHub"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </div>
+            )
           )
+        ) : (
+          <div className="flex items-center gap-2">
+            <div
+              role="tablist"
+              aria-label="Inbox perspective"
+              className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] p-0.5"
+            >
+              {HEADER_SCOPES.map((opt) => {
+                const active = hub.inboxScope === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => hub.setInboxScope(opt.value)}
+                    className={`rounded-md px-3 py-1 text-[11.5px] font-medium transition ${
+                      active
+                        ? 'bg-[var(--rh-surface)] text-[var(--rh-text)] shadow-xs'
+                        : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            {hub.inboxScope === 'my_repos' && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-[var(--rh-accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--rh-accent)]">
+                <span>My Repos</span>
+                <button
+                  type="button"
+                  onClick={() => hub.setInboxScope('all')}
+                  aria-label="Reset scope to All"
+                  className="hover:opacity-75"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            )}
+          </div>
         )}
 
         <div className="flex shrink-0 items-center gap-1">
@@ -203,25 +272,75 @@ export function App() {
         </div>
       )}
 
-      {/* Main 2-Column Layout: Collapsible Inbox + 3-Tab Right Stage */}
+      {hub.sidebarOpen && !hub.focusDiff && (
+        <InboxTriageBar
+          totalPrCount={triage.totalPrCount}
+          loading={hub.inboxLoading || hub.localTargetsLoading}
+          batchRunning={hub.batchRunning}
+          onRefresh={() => {
+            void hub.loadInbox();
+            void hub.loadLocalTargets();
+          }}
+          scope={hub.inboxScope}
+          onChangeScope={hub.setInboxScope}
+          filter={triage.filter}
+          onChangeFilter={triage.setFilter}
+          availableFilters={triage.availableFilters}
+          filterCounts={triage.filterCounts}
+          search={triage.search}
+          onChangeSearch={triage.setSearch}
+          searchRefKind={triage.searchRefKind}
+          searchAlreadyWatched={triage.searchAlreadyWatched}
+          filteredCount={triage.filteredSorted.length}
+          onSubmitSearchRef={() => void triage.submitRef(triage.search, true)}
+          groupBy={triage.groupBy}
+          onChangeGroupBy={triage.setGroupBy}
+          sortBy={triage.sortBy}
+          onChangeSortBy={triage.setSortBy}
+          repoOptions={triage.repoOptions}
+          effectiveRepoFilter={triage.effectiveRepoFilter}
+          repoLabelBySlug={triage.repoLabelBySlug}
+          onChangeRepoFilter={triage.setRepoFilter}
+          hideDrafts={triage.hideDrafts}
+          onChangeHideDrafts={triage.setHideDrafts}
+          sizeFilter={triage.sizeFilter}
+          onChangeSizeFilter={triage.setSizeFilter}
+          draftCount={triage.draftCount}
+          hasCustomView={triage.hasCustomView}
+          onResetView={triage.resetView}
+          watchedRepos={hub.watchedRepos}
+          onRemoveWatchedRepo={hub.handleRemoveWatchedRepo}
+          unreviewedFilteredCount={triage.unreviewedFiltered.length}
+          unreviewedTop={triage.unreviewedTop}
+          onBatchReviewTopN={hub.handleBatchReviewTopN}
+          openBoxVisible={triage.openBoxVisible}
+          onToggleOpenBox={triage.setOpenBoxVisible}
+          prRefInput={triage.prRefInput}
+          onChangePrRefInput={triage.setPrRefInput}
+          inputRefKind={triage.inputRefKind}
+          resolvingRef={triage.resolvingRef}
+          refError={triage.refError}
+          onClearRefError={() => triage.setRefError(null)}
+          onSubmitOpenBox={() => void triage.submitRef(triage.prRefInput)}
+        />
+      )}
+
+      {/* Main 2-Column Layout: Pure PR Queue + 3-Tab Right Stage */}
       <main className="flex min-h-0 flex-1 overflow-hidden">
         {hub.sidebarOpen && !hub.focusDiff && (
           <ReviewInbox
-            prs={hub.inbox}
-            localTargets={hub.localTargets}
+            groups={triage.groups}
+            filteredPrCount={triage.filteredSorted.length}
+            filteredLocalTargets={triage.filteredLocalTargets}
+            stackMap={triage.stackMap}
+            repoLabelBySlug={triage.repoLabelBySlug}
+            effectiveRepoFilter={triage.effectiveRepoFilter}
+            showRepoEyebrow={triage.showRepoEyebrow}
             selectedPrId={hub.selectedRef?.prId ?? null}
             loading={hub.inboxLoading || hub.localTargetsLoading}
-            batchRunning={hub.batchRunning}
-            scope={hub.inboxScope}
-            onChangeScope={hub.setInboxScope}
-            watchedRepos={hub.watchedRepos}
-            onAddWatchedRepo={hub.handleAddWatchedRepo}
-            onRemoveWatchedRepo={hub.handleRemoveWatchedRepo}
-            onRefresh={() => {
-              void hub.loadInbox();
-              void hub.loadLocalTargets();
-            }}
-            onCollapse={() => hub.setSidebarOpen(false)}
+            hasAnyFilter={triage.hasAnyFilter}
+            onResetAllFilters={triage.resetAllFilters}
+            onToggleRepoFilter={triage.toggleRepoFilter}
             onSelectPr={(pr) =>
               hub.setSelectedRef({
                 kind: 'pr',
@@ -239,16 +358,63 @@ export function App() {
               })
             }
             onToggleLocalStar={hub.handleToggleLocalStar}
-            onAddLocalRepo={hub.handleAddLocalRepo}
             onRemoveLocalRepo={hub.handleRemoveLocalRepo}
-            onOpenPrRef={hub.handleOpenPrRef}
             onToggleStar={hub.handleToggleStar}
-            onBatchReviewTopN={hub.handleBatchReviewTopN}
+            onToggleDismiss={hub.handleToggleDismiss}
           />
         )}
 
         {hub.bundle ? (
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {!hub.focusDiff && (
+              <TargetDetailHeader
+                pr={prBundle?.pr ?? null}
+                localTarget={localBundle?.target ?? null}
+                localState={hub.bundle.localState}
+                activeSession={hub.reportSession ?? hub.activeSession}
+                capabilities={hub.capabilities}
+                verdict={hub.verdict}
+                enabledDraftCount={hub.enabledDraftCount}
+                isBusy={
+                  hub.isReviewRunning ||
+                  hub.isChatRunning ||
+                  hub.crossCheckRunning
+                }
+                autoReviewEnabled={hub.autoReviewEnabled}
+                autoReviewRunningPrIds={hub.autoReviewRunningPrIds}
+                onToggleAutoReview={() => void hub.handleToggleAutoReview()}
+                onToggleStar={(starred) => {
+                  if (prBundle) {
+                    void hub.handleToggleStar(
+                      {
+                        ...prBundle.pr,
+                        localState: prBundle.localState,
+                        activeDraftCount: hub.enabledDraftCount,
+                      },
+                      starred,
+                    );
+                  } else if (localBundle) {
+                    void hub.handleToggleLocalStar(
+                      {
+                        ...localBundle.target,
+                        localState: localBundle.localState,
+                        activeDraftCount: hub.enabledDraftCount,
+                        hasNewChanges: Boolean(localBundle.deltaInfo?.available),
+                        pinned: false,
+                      },
+                      starred,
+                    );
+                  }
+                }}
+                onToggleDismiss={
+                  prBundle
+                    ? (dismissed) =>
+                        void hub.handleToggleDismiss(prBundle.pr, dismissed)
+                    : undefined
+                }
+                onQuickApprove={prBundle ? hub.handleQuickApprove : undefined}
+              />
+            )}
             <HarnessToolbar
               activeTab={hub.activeTab}
               onSelectTab={hub.switchTab}
@@ -290,6 +456,12 @@ export function App() {
               onChangeLocalDiffMode={hub.handleChangeLocalDiffMode}
               onChangeLocalBaseRef={hub.handleChangeLocalBaseRef}
               onRefreshLocalTarget={hub.handleRefreshLocalTarget}
+              canCopyReport={Boolean(
+                hub.reportSession?.walkthroughMarkdown ||
+                  hub.reportSession?.summary ||
+                  hub.bundle.localState?.latestSummary,
+              )}
+              onCopyReport={hub.handleCopyReport}
             />
 
             <div className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -448,8 +620,8 @@ export function App() {
           suggestedResolveThreadIds={prBundle.suggestedResolveThreadIds}
           defaultBody={hub.reportSession?.summary ?? hub.activeSession?.summary ?? ''}
           canApprove={hub.capabilities.canApprove}
-          defaultAction={defaultPublishAction}
-          onClose={() => hub.setPublishMode(null)}
+          defaultAction={hub.preferredPublishAction ?? defaultPublishAction}
+          onClose={hub.closePublishModal}
           onConfirmPending={hub.handleConfirmPending}
           onConfirmPublish={hub.handleConfirmPublish}
         />

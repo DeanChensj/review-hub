@@ -1,12 +1,26 @@
-import type { ServerResponse } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { AutoReviewConfigSchema } from '@review-hub/shared';
+import { z } from 'zod';
+import { saveConfig } from '../config.js';
 import { assertValidSlug } from '../forge/github.js';
-import { HttpError, RouteContext, sendJson } from './context.js';
+import { HttpError, readJsonBody, RouteContext, sendJson } from './context.js';
+
+const UpdateAutoReviewBodySchema = z.object({
+  enabled: z.boolean(),
+  verifyOnNewCommits: z.boolean().optional(),
+  maxConcurrent: z.number().int().min(1).max(3).optional(),
+  maxPerPoll: z.number().int().min(1).max(10).optional(),
+  pollIntervalSeconds: z.number().int().min(30).max(3600).optional(),
+  harnessId: z.string().trim().min(1).optional(),
+  model: z.string().trim().min(1).optional(),
+});
 
 export async function handleHealthRoutes(
   ctx: RouteContext,
   method: string,
   pathname: string,
   urlObj: URL,
+  req: IncomingMessage,
   res: ServerResponse,
 ): Promise<boolean> {
   if (method === 'GET' && pathname === '/api/health') {
@@ -21,6 +35,30 @@ export async function handleHealthRoutes(
       auth,
       harnesses,
       config: ctx.config,
+      autoReviewStatus: ctx.getAutoReviewStatus?.(),
+    });
+    return true;
+  }
+
+  if (
+    (method === 'POST' || method === 'PATCH') &&
+    pathname === '/api/config/auto-review'
+  ) {
+    const body = UpdateAutoReviewBodySchema.parse(await readJsonBody(req));
+    const next = AutoReviewConfigSchema.parse({
+      ...ctx.config.autoReview,
+      ...body,
+    });
+    const nextConfig = { ...ctx.config, autoReview: next };
+    if (!ctx.demoMode) {
+      await saveConfig(nextConfig, ctx.configHomeDir);
+    }
+    ctx.config.autoReview = next;
+    ctx.onAutoReviewConfigChanged?.({ runImmediately: next.enabled });
+    sendJson(res, 200, {
+      autoReview: next,
+      config: ctx.config,
+      autoReviewStatus: ctx.getAutoReviewStatus?.(),
     });
     return true;
   }

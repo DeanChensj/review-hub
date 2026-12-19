@@ -53,6 +53,7 @@ export interface UpdateSessionPatch {
 
 export interface UpsertPrStatePatch {
   starred?: boolean;
+  dismissed?: boolean;
   lastReviewedSha?: string | null;
   lastReviewedAt?: string | null;
   latestVerdict?: ReviewVerdict | null;
@@ -97,6 +98,7 @@ export interface RecordPrecisionEventInput {
 interface PrStateRow {
   pr_id: string;
   starred: number;
+  dismissed?: number;
   last_reviewed_sha: string | null;
   last_reviewed_at: string | null;
   latest_verdict: string | null;
@@ -167,6 +169,7 @@ function mapPrStateRow(row: PrStateRow): PrLocalState {
   return {
     prId: row.pr_id,
     starred: row.starred === 1,
+    dismissed: row.dismissed === 1,
     lastReviewedSha: row.last_reviewed_sha,
     lastReviewedAt: row.last_reviewed_at,
     latestVerdict: row.latest_verdict as ReviewVerdict | null,
@@ -298,6 +301,7 @@ export class ReviewHubStore {
       CREATE TABLE IF NOT EXISTS pr_state (
         pr_id TEXT PRIMARY KEY,
         starred INTEGER NOT NULL DEFAULT 0,
+        dismissed INTEGER NOT NULL DEFAULT 0,
         last_reviewed_sha TEXT,
         last_reviewed_at TEXT,
         latest_verdict TEXT,
@@ -379,6 +383,15 @@ export class ReviewHubStore {
         WHERE draft_id IS NOT NULL;
     `);
 
+    const prStateCols = this.db
+      .prepare('PRAGMA table_info(pr_state)')
+      .all() as Array<{ name?: string }>;
+    if (!prStateCols.some((c) => c.name === 'dismissed')) {
+      this.db.exec(
+        'ALTER TABLE pr_state ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0;',
+      );
+    }
+
     const sessionCols = this.db
       .prepare('PRAGMA table_info(review_sessions)')
       .all() as Array<{ name?: string }>;
@@ -411,6 +424,7 @@ export class ReviewHubStore {
     const next: PrLocalState = {
       prId,
       starred: patch.starred ?? existing?.starred ?? false,
+      dismissed: patch.dismissed ?? existing?.dismissed ?? false,
       lastReviewedSha:
         patch.lastReviewedSha !== undefined
           ? patch.lastReviewedSha
@@ -436,11 +450,12 @@ export class ReviewHubStore {
 
     const stmt = this.db.prepare(`
       INSERT INTO pr_state (
-        pr_id, starred, last_reviewed_sha, last_reviewed_at,
+        pr_id, starred, dismissed, last_reviewed_sha, last_reviewed_at,
         latest_verdict, latest_risk, latest_summary, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(pr_id) DO UPDATE SET
         starred = excluded.starred,
+        dismissed = excluded.dismissed,
         last_reviewed_sha = excluded.last_reviewed_sha,
         last_reviewed_at = excluded.last_reviewed_at,
         latest_verdict = excluded.latest_verdict,
@@ -451,6 +466,7 @@ export class ReviewHubStore {
     stmt.run(
       next.prId,
       next.starred ? 1 : 0,
+      next.dismissed ? 1 : 0,
       next.lastReviewedSha,
       next.lastReviewedAt,
       next.latestVerdict,
@@ -464,6 +480,10 @@ export class ReviewHubStore {
 
   setStarred(prId: string, starred: boolean): PrLocalState {
     return this.upsertPrState(prId, { starred });
+  }
+
+  setDismissed(prId: string, dismissed: boolean): PrLocalState {
+    return this.upsertPrState(prId, { dismissed });
   }
 
   listPrStates(prIds?: string[]): PrLocalState[] {

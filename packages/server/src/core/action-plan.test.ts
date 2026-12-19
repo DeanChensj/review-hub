@@ -338,5 +338,8 @@ describe('action-plan parser & prompt builder', () => {
     });
     expect(adHoc).toContain('## Linked Issues');
     expect(adHoc).toContain('Make sure negative TTL throws an error.');
+    expect(initial).toContain('Before');
+    expect(initial).toContain('After');
+    expect(initial).toContain('```mermaid');
   });
 });

@@ -301,6 +301,7 @@ export type CrossCheckResult = z.infer<typeof CrossCheckResultSchema>;
 export const PrLocalStateSchema = z.object({
   prId: z.string(),
   starred: z.boolean(),
+  dismissed: z.boolean().optional(),
   lastReviewedSha: z.string().nullable(),
   lastReviewedAt: z.string().nullable(),
   latestVerdict: ReviewVerdictSchema.nullable(),
@@ -404,8 +405,25 @@ export const StreamEventSchema = z.discriminatedUnion('type', [
     prId: z.string(),
     result: CrossCheckResultSchema,
   }),
+  z.object({
+    type: z.literal('auto_review_status'),
+    enabled: z.boolean(),
+    runningPrIds: z.array(z.string()),
+    lastRunAt: z.string().optional(),
+  }),
 ]);
 export type StreamEvent = z.infer<typeof StreamEventSchema>;
+
+export const AutoReviewConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  verifyOnNewCommits: z.boolean().default(true),
+  maxConcurrent: z.number().int().min(1).max(3).default(1),
+  maxPerPoll: z.number().int().min(1).max(10).default(3),
+  pollIntervalSeconds: z.number().int().min(30).max(3600).default(180),
+  harnessId: z.string().optional(),
+  model: z.string().optional(),
+});
+export type AutoReviewConfig = z.infer<typeof AutoReviewConfigSchema>;
 
 export const CustomAcpHarnessConfigSchema = z.object({
   id: z.string().min(1),
@@ -427,6 +445,7 @@ export const ReviewHubConfigSchema = z.object({
     .default(['AGENTS.md', 'CLAUDE.md', '.github/review*.md']),
   discoverLocalContext: z.boolean().optional(),
   extraSkillDirs: z.array(z.string().trim().min(1)).optional(),
+  autoReview: AutoReviewConfigSchema.optional(),
 });
 export type ReviewHubConfig = z.infer<typeof ReviewHubConfigSchema>;
 

@@ -198,6 +198,10 @@ const OUTPUT_CONTRACT_INSTRUCTIONS = `
 ## Required Response Structure
 Please provide:
 1. A concise architecture walkthrough referencing the key files/symbols you inspected in the checked-out repository (do NOT repeat the Verdict, Risk, or 1-sentence Summary header in prose — those belong strictly in the trailing JSON block below).
+   - Lead with a brief mental-model summary and key failure modes / edge cases checked.
+   - For non-trivial logic, control-flow, or architecture changes, include a fenced \`\`\`mermaid flowchart diagram comparing \`Before\` vs \`After\` subgraphs (always quote node labels, e.g. \`A["Label (info)"]\`, to avoid syntax errors).
+   - When behavior or semantics change across multiple paths, include a compact Markdown **Before vs. After** comparison table covering Scenario, Before, After, and Backward Compatibility.
+   - For trivial or small diffs (docs, renames, tiny config tweaks), keep the walkthrough brief and skip diagrams/tables that add no signal.
 2. At the VERY END of your response, emit a fenced \`\`\`json:review_action_plan block matching this exact schema:
 
 \`\`\`json:review_action_plan

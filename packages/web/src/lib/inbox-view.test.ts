@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { InboxPullRequest } from './api.js';
 import {
+  computePrStackMap,
   filterInboxPrs,
   groupInboxPrs,
   listRepoOptions,
+  parseInboxSearchQuery,
   sortInboxPrs,
 } from './inbox-view.js';
 
@@ -278,5 +280,104 @@ describe('inbox-view helpers', () => {
     const flatGroups = groupInboxPrs([p1, p2], 'none');
     expect(flatGroups).toHaveLength(1);
     expect(flatGroups[0]?.key).toBe('__flat__');
+  });
+
+  it('parses structured search tokens and filters dismissed PRs and size tiers', () => {
+    const parsed = parseInboxSearchQuery(
+      'author:@alice size:L,XL ai:nits is:starred -is:draft retry',
+    );
+    expect(parsed.authors).toEqual(['alice']);
+    expect(parsed.sizes).toEqual(['L', 'XL']);
+    expect(parsed.aiVerdicts).toEqual(['LGTM with Nits']);
+    expect(parsed.isFlags.has('starred')).toBe(true);
+    expect(parsed.notIsFlags.has('draft')).toBe(true);
+    expect(parsed.freeTerms).toEqual(['retry']);
+
+    const p1 = makePr({
+      owner: 'acme',
+      repo: 'pay',
+      number: 1,
+      title: 'Fix retry loop',
+      author: { login: 'alice' },
+      additions: 220,
+      deletions: 40,
+      localState: {
+        prId: 'github:acme/pay#1',
+        starred: true,
+        dismissed: false,
+        lastReviewedSha: null,
+        lastReviewedAt: null,
+        latestVerdict: 'LGTM with Nits',
+        latestRisk: 'Low',
+        latestSummary: null,
+        updatedAt: '2026-12-18T10:00:00Z',
+      },
+    });
+    const pDismissed = makePr({
+      owner: 'acme',
+      repo: 'pay',
+      number: 2,
+      title: 'Noisy team ping',
+      author: { login: 'bob' },
+      additions: 5,
+      deletions: 2,
+      localState: {
+        prId: 'github:acme/pay#2',
+        starred: false,
+        dismissed: true,
+        lastReviewedSha: null,
+        lastReviewedAt: null,
+        latestVerdict: null,
+        latestRisk: null,
+        latestSummary: null,
+        updatedAt: '2026-12-18T11:00:00Z',
+      },
+    });
+
+    const baseOpts = {
+      statusFilter: 'All' as const,
+      repoFilter: null,
+      hideDrafts: false,
+    };
+
+    // Dismissed PR hidden by default
+    expect(filterInboxPrs([p1, pDismissed], { ...baseOpts, search: '' }).map((p) => p.number)).toEqual([1]);
+    // Shown when viewing Dismissed filter or is:dismissed
+    expect(
+      filterInboxPrs([p1, pDismissed], { ...baseOpts, statusFilter: 'Dismissed', search: '' }).map((p) => p.number),
+    ).toEqual([2]);
+    expect(
+      filterInboxPrs([p1, pDismissed], { ...baseOpts, search: 'is:dismissed' }).map((p) => p.number),
+    ).toEqual([2]);
+    // Structured query + sizeFilter
+    expect(
+      filterInboxPrs([p1, pDismissed], {
+        ...baseOpts,
+        search: 'author:alice size:L ai:nits is:starred retry',
+      }).map((p) => p.number),
+    ).toEqual([1]);
+    expect(
+      filterInboxPrs([p1, pDismissed], {
+        ...baseOpts,
+        search: '',
+        sizeFilter: 'XS',
+      }),
+    ).toEqual([]);
+  });
+
+  it('computes stacked PR chain positions safely including cyclic branches', () => {
+    const a = makePr({ owner: 'acme', repo: 'core', number: 1, baseRef: 'main', headRef: 'feat/1' });
+    const b = makePr({ owner: 'acme', repo: 'core', number: 2, baseRef: 'feat/1', headRef: 'feat/2' });
+    const c = makePr({ owner: 'acme', repo: 'core', number: 3, baseRef: 'feat/2', headRef: 'feat/3' });
+    const stacks = computePrStackMap([a, b, c]);
+    expect(stacks.get(a.id)).toEqual({ index: 1, total: 3 });
+    expect(stacks.get(b.id)).toEqual({ index: 2, total: 3, parentPrNumber: 1 });
+    expect(stacks.get(c.id)).toEqual({ index: 3, total: 3, parentPrNumber: 2 });
+
+    // Cycle guard
+    const cyc1 = makePr({ owner: 'acme', repo: 'cyc', number: 10, baseRef: 'b', headRef: 'a' });
+    const cyc2 = makePr({ owner: 'acme', repo: 'cyc', number: 11, baseRef: 'a', headRef: 'b' });
+    const cycStacks = computePrStackMap([cyc1, cyc2]);
+    expect(cycStacks.size).toBe(2);
   });
 });
