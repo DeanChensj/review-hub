@@ -497,8 +497,9 @@ export function useReviewHub() {
               const remaining = prev.sessions.filter((s) => s.id !== ev.session.id);
               return { ...prev, sessions: [ev.session, ...remaining] };
             });
-            if (isMatchingSession && wasChat && finishedText) {
-              setPendingChatAnswer(finishedText);
+            const fallbackAnswer = finishedText || ev.session.summary?.trim() || '';
+            if (isMatchingSession && wasChat && fallbackAnswer) {
+              setPendingChatAnswer(fallbackAnswer);
             } else {
               setPendingChatQuestion(null);
               setPendingChatAnswer(null);
@@ -810,6 +811,7 @@ export function useReviewHub() {
 
   const handleRunReview = useCallback(async () => {
     if (!selectedRef) return;
+    switchTab('report');
     setIsReviewRunning(true);
     setPendingChatAnswer(null);
     setCrossCheckResult(null);
@@ -833,10 +835,11 @@ export function useReviewHub() {
       setRunningJobId(null);
       showToast(err instanceof Error ? err.message : String(err));
     }
-  }, [selectedRef, selectedHarnessId, selectedModel, showToast]);
+  }, [selectedRef, selectedHarnessId, selectedModel, switchTab, showToast]);
 
   const handleVerifyFixes = useCallback(async () => {
     if (!selectedRef) return;
+    switchTab('report');
     setIsReviewRunning(true);
     setPendingChatAnswer(null);
     setCrossCheckResult(null);
@@ -865,11 +868,12 @@ export function useReviewHub() {
       setRunningJobId(null);
       showToast(err instanceof Error ? err.message : String(err));
     }
-  }, [selectedRef, selectedHarnessId, selectedModel, showToast]);
+  }, [selectedRef, selectedHarnessId, selectedModel, switchTab, showToast]);
 
   const handleRunCrossCheck = useCallback(
     async (harnessIds: string[]) => {
       if (!selectedRef) return;
+      switchTab('report');
       setCrossCheckRunning(true);
       setCrossCheckResult(null);
       setCrossCheckProgress(
@@ -903,7 +907,7 @@ export function useReviewHub() {
         showToast(err instanceof Error ? err.message : String(err));
       }
     },
-    [selectedRef, selectedModelByHarness, showToast],
+    [selectedRef, selectedModelByHarness, switchTab, showToast],
   );
 
   const handleOpenPrRef = useCallback(async (ref: string) => {
