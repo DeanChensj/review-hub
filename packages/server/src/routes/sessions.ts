@@ -6,6 +6,7 @@ import { HttpError, readJsonBody, RouteContext, sendJson } from './context.js';
 const FollowUpSchema = z.object({
   question: z.string().min(1),
   model: z.string().optional(),
+  harnessId: z.string().min(1).optional(),
 });
 
 export async function handleSessionRoutes(
@@ -23,6 +24,12 @@ export async function handleSessionRoutes(
       throw new HttpError(404, `Session '${sessionId}' not found`);
     }
     const body = FollowUpSchema.parse(await readJsonBody(req));
+    if (body.harnessId && body.harnessId !== session.harnessId) {
+      throw new HttpError(
+        409,
+        `Session '${session.id}' is locked to harness '${session.harnessId}' and cannot switch to '${body.harnessId}'`,
+      );
+    }
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
     ctx.activeJobs.set(jobId, {

@@ -1,6 +1,9 @@
 import type { ReviewSession, SessionMessage } from '@review-hub/shared';
 import { describe, expect, it } from 'vitest';
-import { deriveConversationState } from './conversation.js';
+import {
+  buildHarnessResumeInfo,
+  deriveConversationState,
+} from './conversation.js';
 
 function makeSession(mode: ReviewSession['mode']): ReviewSession {
   return {
@@ -316,5 +319,97 @@ describe('deriveConversationState', () => {
       assistantContent: null,
       isStreaming: true,
     });
+  });
+});
+
+describe('buildHarnessResumeInfo', () => {
+  it('returns null when session is missing or externalSessionId is empty', () => {
+    expect(buildHarnessResumeInfo({ session: null })).toBeNull();
+
+    const noExt = { ...makeSession('chat'), externalSessionId: null };
+    expect(buildHarnessResumeInfo({ session: noExt })).toBeNull();
+
+    const blankExt = { ...makeSession('chat'), externalSessionId: '   ' };
+    expect(buildHarnessResumeInfo({ session: blankExt })).toBeNull();
+  });
+
+  it('builds codex resume command with and without worktreePath', () => {
+    const session = {
+      ...makeSession('chat'),
+      harnessId: 'codex',
+      externalSessionId: '019c8e4a-7b3d',
+    };
+
+    const withWt = buildHarnessResumeInfo({
+      session,
+      worktreePath: '/Users/dev/.review-hub/worktrees/acme--api/pr-142',
+    });
+    expect(withWt).toEqual({
+      harnessId: 'codex',
+      sessionId: '019c8e4a-7b3d',
+      worktreePath: '/Users/dev/.review-hub/worktrees/acme--api/pr-142',
+      command:
+        'cd /Users/dev/.review-hub/worktrees/acme--api/pr-142 && codex resume 019c8e4a-7b3d',
+      primaryText:
+        'cd /Users/dev/.review-hub/worktrees/acme--api/pr-142 && codex resume 019c8e4a-7b3d',
+      primaryLabel: 'Copy resume cmd',
+      acpNote: null,
+    });
+
+    const withoutWt = buildHarnessResumeInfo({ session });
+    expect(withoutWt?.command).toBe('codex resume 019c8e4a-7b3d');
+    expect(withoutWt?.worktreePath).toBeNull();
+  });
+
+  it('builds claude resume command and respects explicit harnessKind', () => {
+    const session = {
+      ...makeSession('chat'),
+      harnessId: 'claude-custom',
+      externalSessionId: '6f9a2c18-4b7d',
+    };
+
+    const info = buildHarnessResumeInfo({
+      session,
+      harnessKind: 'claude',
+      worktreePath: '~/.review-hub/worktrees/acme--api/pr-7',
+    });
+    expect(info?.command).toBe(
+      'cd ~/.review-hub/worktrees/acme--api/pr-7 && claude --resume 6f9a2c18-4b7d',
+    );
+    expect(info?.primaryLabel).toBe('Copy resume cmd');
+    expect(info?.acpNote).toBeNull();
+  });
+
+  it('falls back to session ID copy for ACP harnesses', () => {
+    const session = {
+      ...makeSession('chat'),
+      harnessId: 'agy',
+      externalSessionId: 'sess_agy_9f2a',
+    };
+
+    const info = buildHarnessResumeInfo({
+      session,
+      worktreePath: '~/.review-hub/worktrees/acme--api/pr-9',
+    });
+    expect(info?.command).toBeNull();
+    expect(info?.primaryText).toBe('sess_agy_9f2a');
+    expect(info?.primaryLabel).toBe('Copy session ID');
+    expect(info?.acpNote).toContain('ACP agents');
+  });
+
+  it('shell-quotes worktree paths containing spaces or single quotes', () => {
+    const session = {
+      ...makeSession('chat'),
+      harnessId: 'codex',
+      externalSessionId: 'tid 123',
+    };
+
+    const info = buildHarnessResumeInfo({
+      session,
+      worktreePath: "/Users/dev's mac/worktrees/acme--api/pr-1",
+    });
+    expect(info?.command).toBe(
+      "cd '/Users/dev'\\''s mac/worktrees/acme--api/pr-1' && codex resume 'tid 123'",
+    );
   });
 });

@@ -229,6 +229,7 @@ export class ReviewHubServer {
       demoMode: this.demoMode,
       forge: this.forge,
       store: this.store,
+      worktrees: this.worktrees,
       harnesses: this.harnesses,
       config: this.config,
       configHomeDir: this.configHomeDir,

@@ -143,3 +143,66 @@ export function deriveConversationState({
     hasContent: turns.length > 0,
   };
 }
+
+export interface HarnessResumeInfo {
+  harnessId: string;
+  sessionId: string;
+  worktreePath: string | null;
+  command: string | null;
+  primaryText: string;
+  primaryLabel: string;
+  acpNote: string | null;
+}
+
+const SAFE_SHELL_ARG = /^[A-Za-z0-9._/~:-]+$/;
+const ACP_RESUME_NOTE =
+  'ACP agents do not expose a universal CLI resume flag — copy the session ID or worktree path instead.';
+
+function shellQuote(value: string): string {
+  if (SAFE_SHELL_ARG.test(value)) {
+    return value;
+  }
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+export function buildHarnessResumeInfo(input: {
+  session: ReviewSession | null;
+  worktreePath?: string | null;
+  harnessKind?: 'acp' | 'claude' | 'codex' | null;
+}): HarnessResumeInfo | null {
+  const session = input.session;
+  const sessionId = session?.externalSessionId?.trim() ?? '';
+  if (!session || !sessionId) {
+    return null;
+  }
+
+  const worktreePath = input.worktreePath?.trim() || null;
+  const kind =
+    input.harnessKind ??
+    (session.harnessId === 'codex'
+      ? 'codex'
+      : session.harnessId === 'claude'
+        ? 'claude'
+        : 'acp');
+
+  let command: string | null = null;
+  if (kind === 'codex') {
+    command = worktreePath
+      ? `cd ${shellQuote(worktreePath)} && codex resume ${shellQuote(sessionId)}`
+      : `codex resume ${shellQuote(sessionId)}`;
+  } else if (kind === 'claude') {
+    command = worktreePath
+      ? `cd ${shellQuote(worktreePath)} && claude --resume ${shellQuote(sessionId)}`
+      : `claude --resume ${shellQuote(sessionId)}`;
+  }
+
+  return {
+    harnessId: session.harnessId,
+    sessionId,
+    worktreePath,
+    command,
+    primaryText: command ?? sessionId,
+    primaryLabel: command ? 'Copy resume cmd' : 'Copy session ID',
+    acpNote: command ? null : ACP_RESUME_NOTE,
+  };
+}

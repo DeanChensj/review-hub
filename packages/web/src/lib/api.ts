@@ -72,6 +72,7 @@ export interface PullRequestBundleResponse {
   deltaInfo?: DeltaInfo;
   suggestedResolveThreadIds?: string[];
   capabilities?: ReviewCapabilities;
+  worktreePath?: string;
 }
 
 export interface LocalTargetBundleResponse {
@@ -483,7 +484,7 @@ export function triggerCrossCheck(
 
 export function sendSessionFollowUp(
   sessionId: string,
-  input: { question: string; model?: string },
+  input: { question: string; model?: string; harnessId?: string },
 ): Promise<{ started: boolean; jobId: string; sessionId: string }> {
   if (isStaticDemoMode()) return demoApi.demoSendSessionFollowUp(sessionId, input);
   return apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/followup`, {

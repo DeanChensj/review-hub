@@ -451,13 +451,32 @@ describe('ReviewHubServer', () => {
       keptVerbatim: 1,
     });
 
-    // Follow-up endpoint
+    // PR bundle includes worktreePath
+    const bundleRes = await fetch(`${baseUrl}/api/prs/acme/app/7`, {
+      headers: authHeaders,
+    });
+    expect(bundleRes.status).toBe(200);
+    const bundleData = (await bundleRes.json()) as { worktreePath?: string };
+    expect(bundleData.worktreePath).toMatch(/acme--app[\\/]+pr-7$/);
+
+    // Follow-up endpoint rejects mismatched harnessId (thread-locked)
+    const mismatchRes = await fetch(
+      `${baseUrl}/api/sessions/${completedSessionId}/followup`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ question: 'Switch harness?', harnessId: 'codex' }),
+      },
+    );
+    expect(mismatchRes.status).toBe(409);
+
+    // Follow-up endpoint accepts matching harnessId
     const followRes = await fetch(
       `${baseUrl}/api/sessions/${completedSessionId}/followup`,
       {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify({ question: 'Re-check line 1?' }),
+        body: JSON.stringify({ question: 'Re-check line 1?', harnessId: 'agy' }),
       },
     );
     expect(followRes.status).toBe(202);

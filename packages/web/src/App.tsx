@@ -260,13 +260,14 @@ export function App() {
               harnesses={hub.harnesses}
               selectedHarnessId={hub.selectedHarnessId}
               onSelectHarnessId={hub.setSelectedHarnessId}
-              selectedModel={hub.selectedModel}
-              onSelectModel={hub.handleSelectModel}
-              models={hub.selectedHarnessModels}
-              modelsLoading={hub.selectedHarnessModelsLoading}
-              modelsError={hub.selectedHarnessModelsError}
+              threadHarnessId={hub.threadHarnessId}
+              selectedModel={hub.toolbarSelectedModel}
+              onSelectModel={hub.handleSelectToolbarModel}
+              models={hub.toolbarModels}
+              modelsLoading={hub.toolbarModelsLoading}
+              modelsError={hub.toolbarModelsError}
               onEnsureModels={hub.ensureHarnessModelsLoaded}
-              onRefreshModels={hub.refreshSelectedModels}
+              onRefreshModels={hub.refreshToolbarModels}
               isRunning={hub.isReviewRunning}
               isChatRunning={hub.isChatRunning}
               crossCheckRunning={hub.crossCheckRunning}
@@ -344,6 +345,13 @@ export function App() {
                   pendingAnswer={hub.pendingChatAnswer}
                   streamingText={hub.streamingText}
                   liveActivity={hub.liveActivity}
+                  worktreePath={
+                    localBundle
+                      ? localBundle.target.repoPath
+                      : (prBundle?.worktreePath ?? null)
+                  }
+                  targetKind={localBundle ? 'local' : 'pr'}
+                  harnessKind={hub.activeSessionHarnessKind}
                 />
               )}
             </div>
@@ -352,6 +360,8 @@ export function App() {
               targetKind={localBundle ? 'local' : 'pr'}
               isChatRunning={hub.isChatRunning}
               disabled={hub.isReviewRunning || hub.crossCheckRunning}
+              threadHarnessId={hub.threadHarnessId}
+              selectedHarnessId={hub.selectedHarnessId}
               inputRef={hub.chatInputRef}
               quotes={hub.diffQuotes}
               onUpdateQuoteQuestion={hub.handleUpdateQuoteQuestion}

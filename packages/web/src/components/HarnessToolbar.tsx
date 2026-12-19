@@ -15,6 +15,7 @@ import {
   GitBranch,
   GitCompareArrows,
   Loader2,
+  Lock,
   MessageSquare,
   Play,
   RefreshCw,
@@ -37,6 +38,7 @@ interface HarnessToolbarProps {
   harnesses: HarnessInfo[];
   selectedHarnessId: string;
   onSelectHarnessId: (id: string) => void;
+  threadHarnessId?: string | null;
   selectedModel: string;
   onSelectModel: (modelId: string) => void;
   models: HarnessModelOption[];
@@ -88,6 +90,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   harnesses,
   selectedHarnessId,
   onSelectHarnessId,
+  threadHarnessId = null,
   selectedModel,
   onSelectModel,
   models,
@@ -130,8 +133,14 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
     () => harnesses.filter((h) => !h.available),
     [harnesses],
   );
-  const selectedHarnessAvailable = harnesses.some(
-    (h) => h.id === selectedHarnessId && h.available,
+  const engineLockedToThread =
+    activeTab === 'conversation' && Boolean(threadHarnessId);
+  const effectivePopoverHarnessId =
+    engineLockedToThread && threadHarnessId
+      ? threadHarnessId
+      : selectedHarnessId;
+  const effectiveHarnessAvailable = harnesses.some(
+    (h) => h.id === effectivePopoverHarnessId && h.available,
   );
 
   useEffect(() => {
@@ -174,9 +183,14 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   }, [localTarget?.workspaceId]);
 
   useEffect(() => {
-    if (!menuOpen || !selectedHarnessAvailable) return;
-    onEnsureModels(selectedHarnessId);
-  }, [menuOpen, selectedHarnessId, selectedHarnessAvailable, onEnsureModels]);
+    if (!menuOpen || !effectiveHarnessAvailable) return;
+    onEnsureModels(effectivePopoverHarnessId);
+  }, [
+    menuOpen,
+    effectivePopoverHarnessId,
+    effectiveHarnessAvailable,
+    onEnsureModels,
+  ]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -517,22 +531,39 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
               <div className="rh-popover-in absolute right-0 top-full z-40 mt-1.5 w-76 rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-3 text-xs shadow-[var(--rh-shadow-popover)]">
                 <div className="space-y-3">
                   <div>
-                    <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
-                      Engine
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
+                        Engine
+                      </span>
+                      {engineLockedToThread && threadHarnessId && (
+                        <span className="inline-flex items-center gap-1 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-[var(--rh-muted)]">
+                          <Lock className="h-2.5 w-2.5 shrink-0" />
+                          Locked to thread
+                        </span>
+                      )}
                     </div>
                     {availableHarnesses.length > 0 ? (
                       <div className="space-y-1">
                         {availableHarnesses.map((h) => {
-                          const active = h.id === selectedHarnessId;
+                          const active = h.id === effectivePopoverHarnessId;
+                          const lockedOut = engineLockedToThread && !active;
                           return (
                             <button
                               key={h.id}
                               type="button"
+                              disabled={lockedOut}
+                              title={
+                                lockedOut
+                                  ? `Current thread is locked to ${threadHarnessId}`
+                                  : undefined
+                              }
                               onClick={() => onSelectHarnessId(h.id)}
                               className={`flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left transition ${
                                 active
                                   ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-text)]'
-                                  : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
+                                  : lockedOut
+                                    ? 'cursor-not-allowed border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-muted)] opacity-50'
+                                    : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
                               }`}
                             >
                               <span className="flex min-w-0 items-center gap-2">
@@ -556,6 +587,26 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                       <div className="rounded-md border border-dashed border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-2 text-[11px] text-[var(--rh-muted)]">
                         No agent CLIs detected. Run <code>review-hub doctor</code>.
                       </div>
+                    )}
+
+                    {engineLockedToThread && threadHarnessId ? (
+                      <p className="mt-1.5 text-[10.5px] leading-snug text-[var(--rh-muted)]">
+                        Current thread is bound to{' '}
+                        <span className="font-mono text-[var(--rh-text-secondary)]">
+                          {threadHarnessId}
+                        </span>
+                        . Switch to Report or run a new review to use another engine.
+                      </p>
+                    ) : (
+                      threadHarnessId &&
+                      selectedHarnessId !== threadHarnessId && (
+                        <p className="mt-1.5 text-[10.5px] leading-snug text-[var(--rh-muted)]">
+                          Applies to new Run Review · current thread stays on{' '}
+                          <span className="font-mono text-[var(--rh-text-secondary)]">
+                            {threadHarnessId}
+                          </span>
+                        </p>
+                      )
                     )}
 
                     {unavailableHarnesses.length > 0 && (() => {
@@ -609,7 +660,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                   </div>
 
                   <ModelSelector
-                    harnessId={selectedHarnessId}
+                    harnessId={effectivePopoverHarnessId}
                     value={selectedModel}
                     onChange={onSelectModel}
                     models={models}

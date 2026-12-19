@@ -1,4 +1,4 @@
-import { Quote, Send, Square, X } from 'lucide-react';
+import { Lock, Quote, Send, Square, X } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   composeQuotedPrompt,
@@ -10,6 +10,8 @@ interface ChatPaneProps {
   targetKind?: 'pr' | 'local';
   isChatRunning: boolean;
   disabled?: boolean;
+  threadHarnessId?: string | null;
+  selectedHarnessId?: string;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
   quotes?: DiffQuote[];
   onUpdateQuoteQuestion?: (quoteId: string, question: string) => void;
@@ -32,6 +34,8 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   targetKind = 'pr',
   isChatRunning,
   disabled = false,
+  threadHarnessId = null,
+  selectedHarnessId,
   inputRef,
   quotes = [],
   onUpdateQuoteQuestion,
@@ -235,6 +239,16 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               : 'mx-auto flex max-w-[820px] items-end gap-2'
           }
         >
+          {threadHarnessId && (
+            <span
+              title={`Current thread is locked to ${threadHarnessId} — follow-ups always resume this session`}
+              className="inline-flex h-[32px] shrink-0 items-center gap-1 rounded-md border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-2 font-mono text-[11px] font-medium text-[var(--rh-text-secondary)]"
+            >
+              <Lock className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
+              <span>{threadHarnessId}</span>
+            </span>
+          )}
+
           <textarea
             ref={setTextareaRef}
             value={question}
@@ -242,9 +256,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             rows={1}
             disabled={inputDisabled}
             placeholder={
-              targetKind === 'local'
-                ? 'Ask AI about these local changes… (Enter to send)'
-                : 'Ask AI about this PR… (Enter to send)'
+              `Ask ${threadHarnessId || selectedHarnessId || 'AI'} about ${targetKind === 'local' ? 'these local changes' : 'this PR'}… (Enter to send)`
             }
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
