@@ -4,6 +4,7 @@ import {
   analyzeDraftPlacements,
   buildSplitRows,
   computeDefaultCollapsedFiles,
+  computeUnifiedWordDiffs,
   computeWordDiff,
   parsePatchHunks,
   sortDiffFilesByDrafts,
@@ -57,6 +58,42 @@ describe('web diff utilities', () => {
 
     const same = computeWordDiff('abc', 'abc');
     expect(same.left).toEqual([{ text: 'abc', changed: false }]);
+  });
+
+  it('computes unified intraline word-diff highlights for paired del/add blocks', () => {
+    const hunks = parsePatchHunks(
+      [
+        '@@ -1,3 +1,4 @@',
+        ' const header = true;',
+        '-const value = foo(bar);',
+        '-const oldOne = 1;',
+        '+const value = baz(bar);',
+        '+const newOne = 2;',
+        '+const extra = 3;',
+        ' return value;',
+      ].join('\n'),
+    );
+
+    const diffs = computeUnifiedWordDiffs(hunks[0]!.lines);
+    // Index 0 (context) and 6 (context) omitted; index 5 (unpaired extra add) omitted
+    expect(diffs.has(0)).toBe(false);
+    expect(diffs.has(5)).toBe(false);
+    expect(diffs.has(6)).toBe(false);
+
+    expect(diffs.get(1)?.some((w) => w.changed && w.text === 'foo')).toBe(true);
+    expect(diffs.get(3)?.some((w) => w.changed && w.text === 'baz')).toBe(true);
+    expect(diffs.get(2)?.some((w) => w.changed && w.text === 'oldOne')).toBe(true);
+    expect(diffs.get(4)?.some((w) => w.changed && w.text === 'newOne')).toBe(true);
+
+    // Standalone context / add / del blocks produce an empty map
+    const contextOnly = parsePatchHunks(['@@ -1,1 +1,1 @@', ' const a = 1;'].join('\n'));
+    expect(computeUnifiedWordDiffs(contextOnly[0]!.lines).size).toBe(0);
+
+    const addOnly = parsePatchHunks(['@@ -1,0 +1,2 @@', '+const a = 1;', '+const b = 2;'].join('\n'));
+    expect(computeUnifiedWordDiffs(addOnly[0]!.lines).size).toBe(0);
+
+    const delOnly = parsePatchHunks(['@@ -1,2 +1,0 @@', '-const a = 1;', '-const b = 2;'].join('\n'));
+    expect(computeUnifiedWordDiffs(delOnly[0]!.lines).size).toBe(0);
   });
 
   it('sorts drafted files first stably and computes default collapsed state', () => {

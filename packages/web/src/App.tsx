@@ -344,6 +344,7 @@ export function App() {
           <ReviewInbox
             groups={triage.groups}
             filteredPrCount={triage.filteredSorted.length}
+            totalPrCount={triage.totalPrCount}
             filteredLocalTargets={triage.filteredLocalTargets}
             stackMap={triage.stackMap}
             repoLabelBySlug={triage.repoLabelBySlug}
@@ -354,7 +355,20 @@ export function App() {
             collapsedGroups={triage.collapsedGroups}
             onToggleGroupCollapsed={triage.toggleGroupCollapsed}
             loading={hub.inboxLoading || hub.localTargetsLoading}
-            hasAnyFilter={triage.hasAnyFilter}
+            scope={hub.inboxScope}
+            search={triage.search}
+            statusFilter={triage.filter}
+            hideDrafts={triage.hideDrafts}
+            sizeFilter={triage.sizeFilter}
+            aiVerdictFilter={triage.aiVerdictFilter}
+            inboxLimit={hub.inboxLimit}
+            inboxTruncated={hub.inboxTruncated}
+            onLoadMoreInbox={hub.handleLoadMoreInbox}
+            onSwitchToAllScope={() => hub.setInboxScope('all')}
+            onRefresh={() => {
+              void hub.loadInbox();
+              void hub.loadLocalTargets();
+            }}
             onResetAllFilters={triage.resetAllFilters}
             onToggleRepoFilter={triage.toggleRepoFilter}
             onSelectPr={(pr) =>
@@ -508,6 +522,8 @@ export function App() {
                   showEngineBadges={hub.showEngineBadges}
                   jumpTarget={hub.diffJumpTarget}
                   autoScrollKey={`${activeBundleId}:${hub.filesTabVisitSeq}`}
+                  sidebarOpen={hub.sidebarOpen}
+                  onCollapseSidebarForSplit={() => hub.setSidebarOpen(false)}
                   onAddQuote={hub.handleAddDiffQuote}
                   onCreateDraft={hub.handleCreateDraft}
                   onUpdateDraft={hub.handleUpdateDraft}

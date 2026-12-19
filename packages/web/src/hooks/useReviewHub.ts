@@ -32,6 +32,7 @@ import {
   InboxLocalTarget,
   InboxPullRequest,
   isLocalBundle,
+  isStaticDemoMode,
   publishReview,
   removeLocalRepo,
   removeWatchedRepo,
@@ -129,6 +130,8 @@ const DEFAULT_PR_CAPABILITIES: ReviewCapabilities = {
   defaultPerspective: 'peer',
 };
 
+const FOCUS_REFRESH_COOLDOWN_MS = 30_000;
+
 function readInitialLocalWorkspaceParam(): string | null {
   if (typeof window === 'undefined') return null;
   const val = new URLSearchParams(window.location.search).get('local')?.trim();
@@ -163,6 +166,8 @@ export function useReviewHub() {
   const [inbox, setInbox] = useState<InboxPullRequest[]>([]);
   const [localTargets, setLocalTargets] = useState<InboxLocalTarget[]>([]);
   const [localTargetsLoading, setLocalTargetsLoading] = useState(false);
+  const localTargetsLoadingRef = useRef(localTargetsLoading);
+  localTargetsLoadingRef.current = localTargetsLoading;
   const [localRefsByWorkspace, setLocalRefsByWorkspace] = useState<
     Record<string, string[]>
   >({});
@@ -185,6 +190,14 @@ export function useReviewHub() {
   });
   const [watchedRepos, setWatchedRepos] = useState<string[]>([]);
   const [inboxLoading, setInboxLoading] = useState(false);
+  const [inboxLimit, setInboxLimit] = useState(30);
+  const [inboxTruncated, setInboxTruncated] = useState(false);
+  const inboxLimitRef = useRef(inboxLimit);
+  inboxLimitRef.current = inboxLimit;
+  const inboxLoadingRef = useRef(inboxLoading);
+  inboxLoadingRef.current = inboxLoading;
+  const lastAutoRefreshAtRef = useRef(0);
+  const prevInboxScopeRef = useRef<InboxScope>(inboxScope);
   const [batchProgress, setBatchProgress] = useState<BatchProgressState | null>(
     null,
   );
@@ -324,6 +337,7 @@ export function useReviewHub() {
 
   const handleAddDiffQuote = useCallback((input: DiffQuoteInput) => {
     setDiffQuotes((prev) => addOrReplaceQuote(prev, input));
+    chatInputRef.current?.focus({ preventScroll: true });
   }, []);
 
   const handleUpdateQuoteQuestion = useCallback(
@@ -358,9 +372,11 @@ export function useReviewHub() {
     }
   }, []);
 
-  const loadLocalTargets = useCallback(async () => {
+  const loadLocalTargets = useCallback(async (opts: { silent?: boolean } = {}) => {
     const reqId = ++localTargetsRequestIdRef.current;
-    setLocalTargetsLoading(true);
+    if (!opts.silent) {
+      setLocalTargetsLoading(true);
+    }
     try {
       const res = await fetchLocalTargets();
       if (localTargetsRequestIdRef.current !== reqId) return;
@@ -398,14 +414,22 @@ export function useReviewHub() {
   }, []);
 
   const loadInbox = useCallback(
-    async (scopeOverride?: InboxScope) => {
+    async (
+      scopeOverride?: InboxScope,
+      opts: { silent?: boolean; limit?: number } = {},
+    ) => {
       const reqId = ++inboxRequestIdRef.current;
       const effectiveScope = scopeOverride ?? inboxScope;
-      setInboxLoading(true);
+      const effectiveLimit = opts.limit ?? inboxLimitRef.current;
+      if (!opts.silent) {
+        setInboxLoading(true);
+      }
       try {
-        const res = await fetchInbox(30, effectiveScope);
+        const res = await fetchInbox(effectiveLimit, effectiveScope);
         if (inboxRequestIdRef.current !== reqId) return;
         setInbox(res.prs);
+        setInboxTruncated(Boolean(res.truncated));
+        lastAutoRefreshAtRef.current = Date.now();
         if (Array.isArray(res.watchedRepos)) {
           setWatchedRepos(res.watchedRepos);
         }
@@ -424,7 +448,7 @@ export function useReviewHub() {
           });
         }
       } catch (err) {
-        if (inboxRequestIdRef.current === reqId) {
+        if (inboxRequestIdRef.current === reqId && !opts.silent) {
           showToast(err instanceof Error ? err.message : String(err));
         }
       } finally {
@@ -435,6 +459,14 @@ export function useReviewHub() {
     },
     [inboxScope, showToast],
   );
+
+  const handleLoadMoreInbox = useCallback(() => {
+    const cur = inboxLimitRef.current;
+    const nextLimit = cur < 60 ? 60 : 100;
+    if (nextLimit === cur) return;
+    setInboxLimit(nextLimit);
+    void loadInbox(undefined, { limit: nextLimit });
+  }, [loadInbox]);
 
   const loadBundleForRef = useCallback(
     async (ref: SelectedTargetRef) => {
@@ -596,8 +628,43 @@ export function useReviewHub() {
   }, [loadLocalTargets]);
 
   useEffect(() => {
-    void loadInbox();
-  }, [loadInbox]);
+    const scopeChanged = prevInboxScopeRef.current !== inboxScope;
+    prevInboxScopeRef.current = inboxScope;
+    if (scopeChanged) {
+      setInboxLimit(30);
+      void loadInbox(inboxScope, { limit: 30 });
+    } else {
+      void loadInbox();
+    }
+  }, [inboxScope, loadInbox]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+      return;
+    }
+    const triggerSilentRefresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (isStaticDemoMode() || healthRef.current?.demoMode) return;
+      if (inboxLoadingRef.current && localTargetsLoadingRef.current) return;
+      const now = Date.now();
+      if (now - lastAutoRefreshAtRef.current < FOCUS_REFRESH_COOLDOWN_MS) {
+        return;
+      }
+      lastAutoRefreshAtRef.current = now;
+      if (!inboxLoadingRef.current) {
+        void loadInbox(undefined, { silent: true });
+      }
+      if (!localTargetsLoadingRef.current) {
+        void loadLocalTargets({ silent: true });
+      }
+    };
+    document.addEventListener('visibilitychange', triggerSilentRefresh);
+    window.addEventListener('focus', triggerSilentRefresh);
+    return () => {
+      document.removeEventListener('visibilitychange', triggerSilentRefresh);
+      window.removeEventListener('focus', triggerSilentRefresh);
+    };
+  }, [loadInbox, loadLocalTargets]);
 
   useEffect(() => {
     setDiffJumpTarget(null);
@@ -1935,6 +2002,9 @@ export function useReviewHub() {
     setInboxScope,
     watchedRepos,
     inboxLoading,
+    inboxLimit,
+    inboxTruncated,
+    handleLoadMoreInbox,
     batchRunning,
     batchProgress,
     jobStatusByPrId,

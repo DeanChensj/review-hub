@@ -181,6 +181,8 @@ export function fetchInbox(
   prs: InboxPullRequest[];
   scope?: InboxScope;
   watchedRepos?: string[];
+  limit?: number;
+  truncated?: boolean;
 }> {
   if (isStaticDemoMode()) return demoApi.demoFetchInbox(limit, scope);
   return apiRequest(

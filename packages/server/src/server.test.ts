@@ -711,14 +711,29 @@ describe('ReviewHubServer', () => {
     const scopedBody = (await scopedRes.json()) as {
       scope: string;
       watchedRepos: string[];
+      limit: number;
+      truncated: boolean;
     };
     expect(scopedBody.scope).toBe('my_repos');
     expect(scopedBody.watchedRepos).toEqual(['oss/upstream']);
+    expect(scopedBody.limit).toBe(30);
+    expect(scopedBody.truncated).toBe(false);
     expect(inboxCallOpts.at(-1)).toEqual({
       limit: 30,
       scope: 'my_repos',
       watchedRepos: ['oss/upstream'],
     });
+
+    const cappedRes = await fetch(`${baseUrl}/api/inbox?limit=1`, {
+      headers: authHeaders,
+    });
+    expect(cappedRes.status).toBe(200);
+    const cappedBody = (await cappedRes.json()) as {
+      limit: number;
+      truncated: boolean;
+    };
+    expect(cappedBody.limit).toBe(1);
+    expect(cappedBody.truncated).toBe(true);
 
     const persisted1 = JSON.parse(
       await fs.readFile(path.join(tmpRoot, 'rh-home', 'config.json'), 'utf8'),

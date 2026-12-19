@@ -1,29 +1,117 @@
 import type { CommentSide } from '@review-hub/shared';
-import { Plus } from 'lucide-react';
-import React from 'react';
-import type { ParsedDiffLine, SplitDiffRow, WordSegment } from '../../lib/diff.js';
+import { MessageSquarePlus, Sparkles } from 'lucide-react';
+import React, { useMemo } from 'react';
+import {
+  computeUnifiedWordDiffs,
+  type ParsedDiffLine,
+  type SplitDiffRow,
+  type WordSegment,
+} from '../../lib/diff.js';
 import { DiffQuote, isLineQuoted } from '../../lib/diff-quotes.js';
+import {
+  detectSyntaxLang,
+  mergeWordDiffAndSyntax,
+  type SyntaxLang,
+} from '../../lib/syntax.js';
 
-function renderSegments(
-  segments: WordSegment[] | undefined,
-  fallback: string,
-  highlightVar: string,
+function renderCodeLine(
+  content: string,
+  words: WordSegment[] | undefined,
+  highlightVar: string | null,
+  lang: SyntaxLang | null,
 ) {
-  if (!segments) return fallback;
-  return segments.map((seg, i) =>
-    seg.changed ? (
+  if (!content) return '';
+  const runs = mergeWordDiffAndSyntax(content, words, lang);
+  if (runs.length === 1 && runs[0]!.token === 'plain' && !(runs[0]!.changed && highlightVar)) {
+    return content;
+  }
+  return runs.map((run, i) => {
+    const cls = run.token !== 'plain' ? `rh-syn-${run.token}` : '';
+    const isChanged = run.changed && Boolean(highlightVar);
+    if (!cls && !isChanged) {
+      return <React.Fragment key={i}>{run.text}</React.Fragment>;
+    }
+    return (
       <span
         key={i}
-        style={{ backgroundColor: highlightVar }}
-        className="rounded-[2px]"
+        style={isChanged ? { backgroundColor: highlightVar! } : undefined}
+        className={`${cls}${isChanged ? ' rounded-[2px]' : ''}`}
       >
-        {seg.text}
+        {run.text}
       </span>
-    ) : (
-      <React.Fragment key={i}>{seg.text}</React.Fragment>
-    ),
-  );
+    );
+  });
 }
+
+function codeCellPadding(
+  hasQuote: boolean,
+  hasComment: boolean,
+  noneClass: string,
+): string {
+  if (hasQuote && hasComment) return 'pl-11';
+  if (hasQuote || hasComment) return 'pl-6';
+  return noneClass;
+}
+
+interface LineHoverActionsProps {
+  canQuote: boolean;
+  isQuoted: boolean;
+  onQuote?: (e: React.MouseEvent) => void;
+  onComment?: () => void;
+  lineNum: number;
+  sideLabel?: string;
+  visibilityClass: string;
+}
+
+const LineHoverActions: React.FC<LineHoverActionsProps> = ({
+  canQuote,
+  isQuoted,
+  onQuote,
+  onComment,
+  lineNum,
+  sideLabel,
+  visibilityClass,
+}) => {
+  if (!((canQuote && onQuote) || onComment)) return null;
+  return (
+    <span className="absolute left-1 top-0.5 flex items-center gap-0.5">
+      {canQuote && onQuote && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onQuote(e);
+          }}
+          title="Quote line for AI · Shift+Click for range"
+          aria-label={`Quote line ${lineNum} for AI`}
+          className={`inline-flex h-4 w-4 items-center justify-center rounded bg-[var(--rh-accent)] text-white shadow-xs transition hover:opacity-95 focus:opacity-100 ${
+            isQuoted ? 'opacity-90' : `opacity-0 ${visibilityClass}`
+          }`}
+        >
+          <Sparkles className="h-2.5 w-2.5" />
+        </button>
+      )}
+      {onComment && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onComment();
+          }}
+          title={
+            sideLabel
+              ? `Add private draft comment (${sideLabel})`
+              : 'Add private draft comment'
+          }
+          aria-label={`Add draft comment on line ${lineNum}`}
+          className={`inline-flex h-4 w-4 items-center justify-center rounded border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] text-[var(--rh-text-secondary)] shadow-xs transition hover:border-[var(--rh-accent)] hover:text-[var(--rh-accent)] focus:opacity-100 opacity-0 ${visibilityClass}`}
+        >
+          <MessageSquarePlus className="h-2.5 w-2.5" />
+        </button>
+      )}
+    </span>
+  );
+};
 
 interface DiffHunkTableProps {
   filePath: string;
@@ -87,7 +175,14 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
   onLineNumberClick,
   onStartComment,
   renderAttachmentRow,
-}) => (
+}) => {
+  const syntaxLang = useMemo(() => detectSyntaxLang(filePath), [filePath]);
+  const unifiedWordDiffs = useMemo(
+    () => (viewMode === 'unified' ? computeUnifiedWordDiffs(hunkLines) : null),
+    [viewMode, hunkLines],
+  );
+
+  return (
   <div className="border-t border-[var(--rh-border)] first:border-t-0">
     <div className="bg-[var(--rh-surface-2)]/40 px-3 py-1 font-mono text-[11px] text-[var(--rh-muted)]">
       {hunkHeader}
@@ -161,24 +256,54 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                       {line.rightLine ?? ''}
                     </td>
                     <td
-                      className={`relative whitespace-pre py-0.5 pr-2.5 align-top ${onStartComment && targetLine !== null ? 'pl-6' : 'px-2.5'}`}
+                      className={`relative whitespace-pre py-0.5 pr-2.5 align-top ${codeCellPadding(
+                        canQuote && targetLine !== null,
+                        Boolean(onStartComment) && targetLine !== null,
+                        'px-2.5',
+                      )}`}
                     >
-                      {onStartComment && targetLine !== null && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onStartComment(filePath, targetSide, targetLine);
-                          }}
-                          title="Add inline draft comment"
-                          aria-label={`Add inline comment on line ${targetLine}`}
-                          className="absolute left-1 top-0.5 inline-flex h-4 w-4 items-center justify-center rounded bg-[var(--rh-accent)] text-white opacity-0 shadow-xs transition hover:opacity-95 focus:opacity-100 group-hover:opacity-100"
-                        >
-                          <Plus className="h-3 w-3" />
-                        </button>
+                      {targetLine !== null && (
+                        <LineHoverActions
+                          canQuote={canQuote}
+                          isQuoted={isLineQuoted(
+                            quotes,
+                            filePath,
+                            targetSide,
+                            targetLine,
+                          )}
+                          onQuote={
+                            canQuote
+                              ? (e) =>
+                                  onLineNumberClick(
+                                    e,
+                                    filePath,
+                                    targetSide,
+                                    targetLine,
+                                    hunkLines,
+                                    hIdx,
+                                  )
+                              : undefined
+                          }
+                          onComment={
+                            onStartComment
+                              ? () => onStartComment(filePath, targetSide, targetLine)
+                              : undefined
+                          }
+                          lineNum={targetLine}
+                          visibilityClass="group-hover:opacity-100"
+                        />
                       )}
-                      <span className="select-none opacity-60">{prefix}</span>
-                      {line.content}
+                      <span className="inline-block w-3 select-none opacity-60">{prefix}</span>
+                      {renderCodeLine(
+                        line.content,
+                        unifiedWordDiffs?.get(lIdx),
+                        line.type === 'add'
+                          ? 'var(--rh-add-word)'
+                          : line.type === 'del'
+                            ? 'var(--rh-del-word)'
+                            : null,
+                        syntaxLang,
+                      )}
                     </td>
                   </tr>
                   {renderAttachmentRow(
@@ -253,27 +378,50 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                       {leftLineNum ?? ''}
                     </td>
                     <td
-                      className={`group/left relative whitespace-pre-wrap [overflow-wrap:anywhere] border-r border-[var(--rh-border)] py-0.5 pr-2 align-top transition-colors ${onStartComment && leftLineNum !== null ? 'pl-6' : 'px-2'} ${leftBgClass}`}
+                      className={`group/left relative whitespace-pre-wrap [overflow-wrap:anywhere] border-r border-[var(--rh-border)] py-0.5 pr-2 align-top transition-colors ${codeCellPadding(
+                        canQuote && leftLineNum !== null,
+                        Boolean(onStartComment) && leftLineNum !== null,
+                        'px-2',
+                      )} ${leftBgClass}`}
                     >
-                      {onStartComment && leftLineNum !== null && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onStartComment(filePath, 'LEFT', leftLineNum);
-                          }}
-                          title="Add inline draft comment (LEFT)"
-                          aria-label={`Add inline comment on left line ${leftLineNum}`}
-                          className="absolute left-1 top-0.5 inline-flex h-4 w-4 items-center justify-center rounded bg-[var(--rh-accent)] text-white opacity-0 shadow-xs transition hover:opacity-95 focus:opacity-100 group-hover/left:opacity-100"
-                        >
-                          <Plus className="h-3 w-3" />
-                        </button>
+                      {leftLineNum !== null && (
+                        <LineHoverActions
+                          canQuote={canQuote}
+                          isQuoted={isLineQuoted(
+                            quotes,
+                            filePath,
+                            'LEFT',
+                            leftLineNum,
+                          )}
+                          onQuote={
+                            canQuote
+                              ? (e) =>
+                                  onLineNumberClick(
+                                    e,
+                                    filePath,
+                                    'LEFT',
+                                    leftLineNum,
+                                    hunkLines,
+                                    hIdx,
+                                  )
+                              : undefined
+                          }
+                          onComment={
+                            onStartComment
+                              ? () => onStartComment(filePath, 'LEFT', leftLineNum)
+                              : undefined
+                          }
+                          lineNum={leftLineNum}
+                          sideLabel="LEFT"
+                          visibilityClass="group-hover:opacity-100"
+                        />
                       )}
                       {row.left
-                        ? renderSegments(
-                            row.leftWords,
+                        ? renderCodeLine(
                             row.left.content,
-                            'var(--rh-del-word)',
+                            row.leftWords,
+                            row.left.type === 'del' ? 'var(--rh-del-word)' : null,
+                            syntaxLang,
                           )
                         : ''}
                     </td>
@@ -314,27 +462,50 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                       {rightLineNum ?? ''}
                     </td>
                     <td
-                      className={`group/right relative whitespace-pre-wrap [overflow-wrap:anywhere] py-0.5 pr-2 align-top transition-colors ${onStartComment && rightLineNum !== null ? 'pl-6' : 'px-2'} ${rightBgClass}`}
+                      className={`group/right relative whitespace-pre-wrap [overflow-wrap:anywhere] py-0.5 pr-2 align-top transition-colors ${codeCellPadding(
+                        canQuote && rightLineNum !== null,
+                        Boolean(onStartComment) && rightLineNum !== null,
+                        'px-2',
+                      )} ${rightBgClass}`}
                     >
-                      {onStartComment && rightLineNum !== null && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onStartComment(filePath, 'RIGHT', rightLineNum);
-                          }}
-                          title="Add inline draft comment (RIGHT)"
-                          aria-label={`Add inline comment on right line ${rightLineNum}`}
-                          className="absolute left-1 top-0.5 inline-flex h-4 w-4 items-center justify-center rounded bg-[var(--rh-accent)] text-white opacity-0 shadow-xs transition hover:opacity-95 focus:opacity-100 group-hover/right:opacity-100"
-                        >
-                          <Plus className="h-3 w-3" />
-                        </button>
+                      {rightLineNum !== null && (
+                        <LineHoverActions
+                          canQuote={canQuote}
+                          isQuoted={isLineQuoted(
+                            quotes,
+                            filePath,
+                            'RIGHT',
+                            rightLineNum,
+                          )}
+                          onQuote={
+                            canQuote
+                              ? (e) =>
+                                  onLineNumberClick(
+                                    e,
+                                    filePath,
+                                    'RIGHT',
+                                    rightLineNum,
+                                    hunkLines,
+                                    hIdx,
+                                  )
+                              : undefined
+                          }
+                          onComment={
+                            onStartComment
+                              ? () => onStartComment(filePath, 'RIGHT', rightLineNum)
+                              : undefined
+                          }
+                          lineNum={rightLineNum}
+                          sideLabel="RIGHT"
+                          visibilityClass="group-hover:opacity-100"
+                        />
                       )}
                       {row.right
-                        ? renderSegments(
-                            row.rightWords,
+                        ? renderCodeLine(
                             row.right.content,
-                            'var(--rh-add-word)',
+                            row.rightWords,
+                            row.right.type === 'add' ? 'var(--rh-add-word)' : null,
+                            syntaxLang,
                           )
                         : ''}
                     </td>
@@ -354,4 +525,5 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
       )}
     </div>
   </div>
-);
+  );
+};

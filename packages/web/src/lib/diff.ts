@@ -241,6 +241,49 @@ export function buildSplitRows(lines: ParsedDiffLine[]): SplitDiffRow[] {
 }
 
 /**
+ * Computes intraline word-diff segments for unified hunk lines by pairing
+ * contiguous deletion and addition runs (identical pairing to `buildSplitRows`).
+ * Returns a map keyed by line index into `lines`.
+ */
+export function computeUnifiedWordDiffs(
+  lines: ParsedDiffLine[],
+): Map<number, WordSegment[]> {
+  const result = new Map<number, WordSegment[]>();
+  let i = 0;
+
+  while (i < lines.length) {
+    const cur = lines[i]!;
+    if (cur.type === 'context') {
+      i += 1;
+      continue;
+    }
+
+    const dels: Array<{ index: number; line: ParsedDiffLine }> = [];
+    while (i < lines.length && lines[i]?.type === 'del') {
+      dels.push({ index: i, line: lines[i]! });
+      i += 1;
+    }
+
+    const adds: Array<{ index: number; line: ParsedDiffLine }> = [];
+    while (i < lines.length && lines[i]?.type === 'add') {
+      adds.push({ index: i, line: lines[i]! });
+      i += 1;
+    }
+
+    const pairCount = Math.min(dels.length, adds.length);
+    for (let k = 0; k < pairCount; k++) {
+      const delItem = dels[k]!;
+      const addItem = adds[k]!;
+      const words = computeWordDiff(delItem.line.content, addItem.line.content);
+      result.set(delItem.index, words.left);
+      result.set(addItem.index, words.right);
+    }
+  }
+
+  return result;
+}
+
+/**
  * Stably sorts diff files so files with active draft comments appear first,
  * preserving relative order within drafted and non-drafted groups.
  */
