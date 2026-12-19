@@ -28,7 +28,6 @@
 <p align="center">
   <a href="https://deanchensj.github.io/review-hub/"><strong>▶ Try 10-Second Interactive Demo</strong></a> ·
   <a href="#why-review-hub">Why</a> ·
-  <a href="#real-open-source-pr-case-study">Real PR Case Study</a> ·
   <a href="#what-works-today">Harnesses</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#workflow">Workflow</a> ·
@@ -85,25 +84,11 @@
 
 ## Why Review Hub?
 
-- **Stop spamming teammates with noisy AI bot comments** — AI walkthroughs, inline draft comments, and follow-up chats stay strictly in your local SQLite database. Cut the fluff, rewrite in your own voice, or flip a comment to `nit:` before a single byte ever reaches GitHub.
-- **Bring the agents you already pay for** — Reuses your existing `gh` CLI login and local `claude`, `codex`, `agy`, or custom ACP CLIs. Zero extra API markups, zero cloud subscriptions.
-- **Never dirty your active working branch** — Checks out each PR's exact `headSha` into a detached, read-only git worktree under `~/.review-hub/worktrees/`, automatically feeds the repo's own `AGENTS.md`, `CLAUDE.md`, and `.github/review*.md` rules, and blocks file writes or destructive commands.
-- **Two heads beat one (`Cross-Check`)** — Launch two or more harnesses concurrently on the same PR worktree. Overlapping bugs get promoted to **Consensus Findings**, while one-off hunches stay clearly labeled by engine.
-- **Know what actually got fixed (`Delta Verify Fixes`)** — When an author pushes follow-up commits, Review Hub diffs `lastReviewedSha..headSha` alongside unresolved threads and pre-checks **AI verified fixed** threads inside the publish modal.
-
----
-
-## Real Open-Source PR Case Study
-
-We ran a real Cross-Check inside Review Hub on **[`honojs/hono#5509`](https://github.com/honojs/hono/pull/5509)** (*"fix(proxy): process headers inherited from Request inputs"*, commit `09c1cae`, +122/−10 across 2 files) using two local read-only engines concurrently: **OpenAI Codex CLI (`codex`)** and **Antigravity CLI (`agy acp`)**.
-
-| Engine | Verdict | Risk | Finding |
-| :--- | :--- | :--- | :--- |
-| **OpenAI Codex** (`codex`) | `LGTM` | Low | Verified hop-by-hop header filtering and strict `Connection` validation on inherited `Request` headers with explicit override and `raw` precedence. |
-| **Antigravity** (`agy acp`) | `LGTM with Nits` | Low | **`src/helper/proxy/index.ts:175` (nit):** Passing both `raw` and `{ headers: undefined }` overwrites `raw`'s processed headers with `undefined`, causing `new Request(input, ...)` to inherit unprocessed `input.headers` while `!raw` skips `processRequestHeaders`. |
-| **Cross-Check Combined** | **`LGTM with Nits`** | Low | **0 consensus · 1 single-harness finding** — surfaced a subtle real-world bypass missed by the first engine without generating duplicate noise. |
-
-*(Zero comments were posted to `honojs/hono` — everything ran in an isolated temporary SQLite store and detached read-only worktree.)*
+- **Private drafts by default** — AI summaries, inline comments, and follow-up chats stay strictly on your machine. Edit, trim, or rewrite them in your own voice—nothing reaches GitHub until you explicitly publish, keeping bot noise out of team PRs.
+- **Bring your own tools** — Runs directly on the local CLIs you already use (`claude`, `codex`, `agy`, and other ACP agents) alongside your existing `gh` login. No third-party cloud accounts or extra API markups.
+- **Isolated read-only workspace** — Checks out each PR into a separate read-only copy in the background and loads your repo's review guidelines automatically. Your active branch and uncommitted work stay untouched, with file writes and destructive commands blocked.
+- **Multi-agent cross-check** — Run two or more engines concurrently on the same PR. Issues they agree on are merged and surfaced first, while single-engine notes remain clearly attributed so real bugs stand out from hallucinations.
+- **Incremental fix verification** — When an author pushes follow-up commits, Review Hub highlights the update, scopes the check to new changes and open discussions, and verifies whether earlier feedback was actually resolved.
 
 ---
 

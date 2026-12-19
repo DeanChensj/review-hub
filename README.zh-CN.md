@@ -28,7 +28,6 @@
 <p align="center">
   <a href="https://deanchensj.github.io/review-hub/"><strong>▶ 10 秒在线可点 Demo</strong></a> ·
   <a href="#为什么做-review-hub">为什么用</a> ·
-  <a href="#真实开源-pr-实测案例">真实 PR 实测</a> ·
   <a href="#目前支持什么">支持引擎</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#日常审阅流程">审阅流程</a> ·
@@ -85,25 +84,11 @@
 
 ## 为什么做 Review Hub
 
-- **不再让 AI Bot 在团队 PR 里刷屏** — AI 写的 Walkthrough、行内草稿和追问对话全部只存在本机 SQLite。删掉废话、改成你自己的语气、顺手点一下 `nit:`，在你按下确认前，GitHub 上不会多一个字。
-- **直接用你已经买过的 Agent，不交二次税** — 自动复用本机 `gh` CLI 登录态以及已经装好的 `claude`、`codex`、`agy`（或自定义 ACP CLI），零额外 API 加价、零第三方云账号。
-- **绝不弄脏你当前写代码的目录** — 自动把 PR 精确的 `headSha` 检出到 `~/.review-hub/worktrees/` 下的游离只读 git worktree，同时读入仓库里的 `AGENTS.md`、`CLAUDE.md`、`.github/review*.md` 规则，严格禁止文件写入和危险命令。
-- **两个脑子交叉验毒（Cross-Check）** — 一键让 2 个及以上引擎同时审同一个 PR worktree。两边都抓到的真问题直接合并成 **Consensus（共识）** 草稿，单边脑补也能按引擎一眼分辨。
-- **作者补提交后，只验“到底修没修好”（Delta Verify Fixes）** — 新 commit 一推送进来，收件箱立即亮起 `Delta` 标记；只看 `lastReviewedSha..headSha` 的增量改动和未解决线程，并在发布弹窗里帮你把已修好的线程标上 **AI verified fixed**。
-
----
-
-## 真实开源 PR 实测案例
-
-我们直接在 Review Hub 里对 **[`honojs/hono#5509`](https://github.com/honojs/hono/pull/5509)**（*fix(proxy): process headers inherited from Request inputs*，commit `09c1cae`，2 个文件 `+122/−10`）并发运行了两个本机只读引擎：**OpenAI Codex CLI（`codex`）** 与 **Antigravity CLI（`agy acp`）**。
-
-| 引擎 | 结论 | 风险 | 实际发现 |
-| :--- | :--- | :--- | :--- |
-| **OpenAI Codex** (`codex`) | `LGTM` | Low | 确认继承自 `Request` 的 hop-by-hop 头过滤与严格模式 `Connection` 校验逻辑正确，且保留了显式覆盖与 `raw` 优先级。 |
-| **Antigravity** (`agy acp`) | `LGTM with Nits` | Low | **`src/helper/proxy/index.ts:175`（nit）：** 当调用方同时传入 `raw` 和 `{ headers: undefined }` 时，`preprocessRequestInit(requestInit)` 会把 `raw` 已处理过的 `headers` 覆盖成 `undefined`，导致 `new Request(input, ...)` 重新继承未处理的 `input.headers`，同时 `!raw` 又跳过了 `processRequestHeaders`。 |
-| **Cross-Check 合并结果** | **`LGTM with Nits`** | Low | **0 共识 · 1 单引擎发现** — 在第一个引擎判定 `LGTM` 的情况下，第二个引擎精准抓出一个真实的边界绕过，且零重复噪音。 |
-
-*（全程未向 `honojs/hono` 发送任何评论，所有结果均在临时隔离 SQLite 与只读游离 worktree 中生成。）*
+- **草稿留在本地** — AI 生成的总结、行内评论与追问记录全部保存在本机。你可以先筛选删改、调整语气，只有确认后的内容才会发往 GitHub，避免机器评论在团队 PR 中制造噪音。
+- **复用本机工具** — 直接调用已安装的 Claude Code、Codex、Antigravity 等本地 CLI 与现有 GitHub 登录态，无需注册第三方账号，也没有额外的 API 或订阅费用。
+- **独立只读环境** — 后台会自动为 PR 检出独立的只读副本，并载入仓库自带的评审规范。你当前正在开发的分支和未提交改动不受影响，AI 也无法修改文件或执行危险命令。
+- **多引擎交叉验证** — 一键让多个模型并发审阅同一个 PR：共同指出的问题自动归并优先展示，单引擎发现则单独标注，轻松分辨真实缺陷与模型幻觉。
+- **增量复核新提交** — 作者推送新提交后自动提示变更，只聚焦新增改动与尚未关闭的讨论，快速确认之前提出的问题是否已经修复，无需从头重审整个 PR。
 
 ---
 
