@@ -367,7 +367,7 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
                   transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoomScale})`,
                   transformOrigin: 'center center',
                 }}
-                className={`pointer-events-none will-change-transform [&_svg]:max-h-[75vh] [&_svg]:max-w-[82vw] ${
+                className={`pointer-events-none flex w-full items-center justify-center will-change-transform [&_svg]:h-auto [&_svg]:max-h-[76vh] [&_svg]:w-full [&_svg]:max-w-[82vw] ${
                   isDragging ? '' : 'transition-transform duration-75 ease-out'
                 }`}
                 dangerouslySetInnerHTML={{ __html: svg }}

@@ -23,6 +23,8 @@ interface DiffToolbarProps {
   activeDraftIndex: number;
   onStepDraft: (delta: 1 | -1) => void;
   isNarrow: boolean;
+  splitDisabled?: boolean;
+  willCollapseSidebar?: boolean;
   viewMode: 'split' | 'unified';
   onSetPreferredMode: (mode: 'split' | 'unified') => void;
 }
@@ -61,6 +63,8 @@ export const DiffToolbar: React.FC<DiffToolbarProps> = ({
   activeDraftIndex,
   onStepDraft,
   isNarrow,
+  splitDisabled,
+  willCollapseSidebar = false,
   viewMode,
   onSetPreferredMode,
 }) => {
@@ -103,7 +107,7 @@ export const DiffToolbar: React.FC<DiffToolbarProps> = ({
   }, [files]);
 
   return (
-    <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)]/95 px-3 py-1.5 backdrop-blur-md">
+    <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)]/95 px-3 py-1.5 backdrop-blur-md">
       <div className="flex min-w-0 items-center gap-1.5">
         <div className="relative" ref={menuRef}>
           <button
@@ -246,7 +250,7 @@ export const DiffToolbar: React.FC<DiffToolbarProps> = ({
         {isNarrow && (
           <span
             className="rounded-md border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--rh-muted)]"
-            title="Viewport narrower than 920px; automatically switched to Unified diff"
+            title="Viewport narrower than 720px; automatically switched to Unified diff"
           >
             Auto Unified
           </span>
@@ -265,12 +269,14 @@ export const DiffToolbar: React.FC<DiffToolbarProps> = ({
           </button>
           <button
             type="button"
-            disabled={isNarrow}
+            disabled={splitDisabled ?? isNarrow}
             onClick={() => onSetPreferredMode('split')}
             title={
-              isNarrow
-                ? 'Widen pane (>= 920px) for Split view'
-                : 'Side-by-side Split diff'
+              (splitDisabled ?? isNarrow)
+                ? 'Widen pane (>= 560px) for Split view'
+                : willCollapseSidebar
+                  ? 'Switch to Split diff (collapses sidebar)'
+                  : 'Side-by-side Split diff'
             }
             className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-40 ${
               viewMode === 'split'

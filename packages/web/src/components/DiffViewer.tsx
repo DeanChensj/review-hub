@@ -38,6 +38,8 @@ interface DiffViewerProps {
   showEngineBadges?: boolean;
   jumpTarget?: DiffJumpTarget | null;
   autoScrollKey?: string;
+  sidebarOpen?: boolean;
+  onCollapseSidebarForSplit?: () => void;
   onActiveFileChange?: (filePath: string) => void;
   onAddQuote?: (input: DiffQuoteInput) => void;
   onCreateDraft?: (input: {
@@ -59,7 +61,8 @@ interface DiffViewerProps {
   onDeleteDraft: (draftId: string) => Promise<void>;
 }
 
-const NARROW_SPLIT_THRESHOLD_PX = 920;
+const NARROW_SPLIT_THRESHOLD_PX = 720;
+const HARD_MIN_SPLIT_PX = 560;
 const DIFF_VIEW_MODE_STORAGE_KEY = 'rh-diff-view-mode';
 
 function readStoredDiffViewMode(): 'split' | 'unified' {
@@ -132,6 +135,8 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   showEngineBadges = false,
   jumpTarget,
   autoScrollKey,
+  sidebarOpen,
+  onCollapseSidebarForSplit,
   onActiveFileChange,
   onAddQuote,
   onCreateDraft,
@@ -187,8 +192,27 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     return () => observer.disconnect();
   }, []);
 
-  const isNarrow = containerWidth > 0 && containerWidth < NARROW_SPLIT_THRESHOLD_PX;
-  const viewMode: 'split' | 'unified' = isNarrow ? 'unified' : preferredMode;
+  const canAutoCollapseForSplit = Boolean(sidebarOpen && onCollapseSidebarForSplit);
+  const isTooNarrowForSplit =
+    containerWidth > 0 &&
+    containerWidth <
+      (canAutoCollapseForSplit ? NARROW_SPLIT_THRESHOLD_PX : HARD_MIN_SPLIT_PX);
+  const splitDisabled =
+    containerWidth > 0 &&
+    containerWidth < HARD_MIN_SPLIT_PX &&
+    !canAutoCollapseForSplit;
+  const viewMode: 'split' | 'unified' = isTooNarrowForSplit
+    ? 'unified'
+    : preferredMode;
+  const handleSelectViewMode = useCallback(
+    (mode: 'split' | 'unified') => {
+      setPreferredMode(mode);
+      if (mode === 'split' && isTooNarrowForSplit && canAutoCollapseForSplit) {
+        onCollapseSidebarForSplit!();
+      }
+    },
+    [isTooNarrowForSplit, canAutoCollapseForSplit, onCollapseSidebarForSplit],
+  );
   const attachmentMaxWidth =
     containerWidth > 0 ? Math.max(320, containerWidth - 28) : undefined;
 
@@ -610,9 +634,11 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
         orderedDraftCount={orderedDrafts.length}
         activeDraftIndex={activeDraftIndex}
         onStepDraft={stepDraft}
-        isNarrow={isNarrow}
+        isNarrow={isTooNarrowForSplit}
+        splitDisabled={splitDisabled}
+        willCollapseSidebar={isTooNarrowForSplit && canAutoCollapseForSplit}
         viewMode={viewMode}
-        onSetPreferredMode={setPreferredMode}
+        onSetPreferredMode={handleSelectViewMode}
       />
 
       <div className="space-y-3 p-3.5">

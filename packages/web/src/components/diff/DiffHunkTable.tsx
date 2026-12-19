@@ -293,7 +293,7 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                           visibilityClass="group-hover:opacity-100"
                         />
                       )}
-                      <span className="select-none opacity-60">{prefix}</span>
+                      <span className="inline-block w-3 select-none opacity-60">{prefix}</span>
                       {renderCodeLine(
                         line.content,
                         unifiedWordDiffs?.get(lIdx),
@@ -413,7 +413,7 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                           }
                           lineNum={leftLineNum}
                           sideLabel="LEFT"
-                          visibilityClass="group-hover/left:opacity-100"
+                          visibilityClass="group-hover:opacity-100"
                         />
                       )}
                       {row.left
@@ -497,7 +497,7 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                           }
                           lineNum={rightLineNum}
                           sideLabel="RIGHT"
-                          visibilityClass="group-hover/right:opacity-100"
+                          visibilityClass="group-hover:opacity-100"
                         />
                       )}
                       {row.right

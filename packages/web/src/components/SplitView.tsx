@@ -17,6 +17,8 @@ interface SplitViewProps {
   showEngineBadges?: boolean;
   jumpTarget?: DiffJumpTarget | null;
   autoScrollKey?: string;
+  sidebarOpen?: boolean;
+  onCollapseSidebarForSplit?: () => void;
   onAddQuote?: (input: DiffQuoteInput) => void;
   onCreateDraft?: (input: {
     file: string;
@@ -45,6 +47,8 @@ export const SplitView: React.FC<SplitViewProps> = ({
   showEngineBadges = false,
   jumpTarget,
   autoScrollKey,
+  sidebarOpen,
+  onCollapseSidebarForSplit,
   onAddQuote,
   onCreateDraft,
   onUpdateDraft,
@@ -60,6 +64,8 @@ export const SplitView: React.FC<SplitViewProps> = ({
         showEngineBadges={showEngineBadges}
         jumpTarget={jumpTarget}
         autoScrollKey={autoScrollKey}
+        sidebarOpen={sidebarOpen}
+        onCollapseSidebarForSplit={onCollapseSidebarForSplit}
         onAddQuote={onAddQuote}
         onCreateDraft={onCreateDraft}
         onUpdateDraft={onUpdateDraft}

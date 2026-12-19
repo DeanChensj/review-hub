@@ -522,6 +522,8 @@ export function App() {
                   showEngineBadges={hub.showEngineBadges}
                   jumpTarget={hub.diffJumpTarget}
                   autoScrollKey={`${activeBundleId}:${hub.filesTabVisitSeq}`}
+                  sidebarOpen={hub.sidebarOpen}
+                  onCollapseSidebarForSplit={() => hub.setSidebarOpen(false)}
                   onAddQuote={hub.handleAddDiffQuote}
                   onCreateDraft={hub.handleCreateDraft}
                   onUpdateDraft={hub.handleUpdateDraft}
