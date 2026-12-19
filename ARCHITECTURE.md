@@ -68,7 +68,7 @@ packages/
     ├── lib/
     │   ├── api.ts              # Authenticated HTTP + SSE client (auto-delegates to `demo-api.ts` in demo mode)
     │   ├── demo-api.ts         # Stateful in-memory API + SSE bus for GitHub Pages interactive demo
-    │   ├── conversation.ts     # Conversation message derivation, pending deduplication, & count helper
+    │   ├── conversation.ts     # Conversation turn grouping, numbering, & pending deduplication helper
     │   ├── diff.ts             # Intraline diff helpers & file tree builder
     │   ├── diff-quotes.ts      # `#1/#2` numbered diff quote helpers & prompt composer
     │   ├── markdown.ts         # Safe Markdown renderer helpers (XSS-guarded URLs)
@@ -84,7 +84,7 @@ packages/
         ├── DiffViewer.tsx      # Unified & Split diff orchestrator with `#1/#2` line quoting
         ├── diff/               # `DiffToolbar`, `DiffHunkTable`, `DiffThreadBox`
         ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, `Quote`, `nit:` toggle, delete
-        ├── ConversationView.tsx# Full-height contextual PR conversation tab with streaming output
+        ├── ConversationView.tsx# Full-height contextual PR conversation tab grouped by Turn with streaming output
         ├── ChatPane.tsx        # Single persistent bottom AI composer bar + `#1/#2` Quote Tray
         ├── PrivateStickyBar.tsx# Explicit local-to-GitHub action bar
         ├── PublishModal.tsx    # Confirm Pending or Publish/Approve + AI-suggested thread resolution

@@ -238,6 +238,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
             <span>Conversation</span>
             {conversationCount > 0 && (
               <span
+                title={`${conversationCount} ${conversationCount === 1 ? 'turn' : 'turns'}`}
                 className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
                   activeTab === 'conversation' || isChatRunning
                     ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'

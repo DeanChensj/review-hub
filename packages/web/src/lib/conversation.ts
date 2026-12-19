@@ -8,6 +8,14 @@ export interface LiveActivityItem {
   detail?: string;
 }
 
+export interface ConversationTurn {
+  id: string;
+  turnNumber: number;
+  userContent: string | null;
+  assistantContent: string | null;
+  isStreaming: boolean;
+}
+
 export interface DeriveConversationInput {
   session: ReviewSession | null;
   messages: SessionMessage[];
@@ -18,9 +26,10 @@ export interface DeriveConversationInput {
 
 export interface ConversationState {
   messages: SessionMessage[];
+  turns: ConversationTurn[];
+  turnCount: number;
   showPendingQuestion: boolean;
   showPendingAnswer: boolean;
-  displayCount: number;
   hasContent: boolean;
 }
 
@@ -45,6 +54,7 @@ export function deriveConversationState({
     const alreadyLastUser =
       last?.role === 'user' && last.content.trim() === trimmedPendingQuestion;
     const alreadyBeforeAssistant =
+      !isChatRunning &&
       last?.role === 'assistant' &&
       prev?.role === 'user' &&
       prev.content.trim() === trimmedPendingQuestion;
@@ -60,16 +70,76 @@ export function deriveConversationState({
     );
   }
 
-  const displayCount =
-    visibleMessages.length +
-    (showPendingQuestion ? 1 : 0) +
-    (showPendingAnswer ? 1 : 0);
+  const turns: ConversationTurn[] = [];
+  for (const msg of visibleMessages) {
+    if (msg.role === 'user') {
+      turns.push({
+        id: msg.id,
+        turnNumber: turns.length + 1,
+        userContent: msg.content,
+        assistantContent: null,
+        isStreaming: false,
+      });
+    } else {
+      const last = turns.at(-1);
+      if (last && last.userContent !== null && last.assistantContent === null) {
+        last.assistantContent = msg.content;
+      } else {
+        turns.push({
+          id: msg.id,
+          turnNumber: turns.length + 1,
+          userContent: null,
+          assistantContent: msg.content,
+          isStreaming: false,
+        });
+      }
+    }
+  }
+
+  if (showPendingQuestion && pendingQuestion) {
+    turns.push({
+      id: `pending-turn-${turns.length + 1}`,
+      turnNumber: turns.length + 1,
+      userContent: pendingQuestion,
+      assistantContent: null,
+      isStreaming: isChatRunning,
+    });
+  }
+
+  if (isChatRunning) {
+    const last = turns.at(-1);
+    if (last && last.assistantContent === null) {
+      last.isStreaming = true;
+    } else {
+      turns.push({
+        id: `pending-turn-${turns.length + 1}`,
+        turnNumber: turns.length + 1,
+        userContent: null,
+        assistantContent: null,
+        isStreaming: true,
+      });
+    }
+  } else if (showPendingAnswer && pendingAnswer) {
+    const last = turns.at(-1);
+    if (last && last.assistantContent === null) {
+      last.assistantContent = pendingAnswer;
+    } else {
+      turns.push({
+        id: `pending-answer-${turns.length + 1}`,
+        turnNumber: turns.length + 1,
+        userContent: null,
+        assistantContent: pendingAnswer,
+        isStreaming: false,
+      });
+    }
+  }
 
   return {
     messages: visibleMessages,
+    turns,
+    turnCount: turns.length,
     showPendingQuestion,
     showPendingAnswer,
-    displayCount,
-    hasContent: displayCount > 0 || isChatRunning,
+    hasContent: turns.length > 0,
   };
 }
