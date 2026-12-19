@@ -1,4 +1,5 @@
 import {
+  appendFollowUpToWalkthrough,
   createDemoDataset,
   DEMO_MODELS_BY_HARNESS,
   DemoDataset,
@@ -449,10 +450,18 @@ async function runDemoChatTurn(
     createdAt: new Date().toISOString(),
   };
   list.push(assistantMsg);
+  if (session.mode !== 'chat') {
+    session.walkthroughMarkdown = appendFollowUpToWalkthrough(
+      session.walkthroughMarkdown,
+      question,
+      reply,
+    );
+  }
+  session.updatedAt = new Date().toISOString();
   emit({
     type: 'session_completed',
     sessionId: session.id,
-    session: { ...session, updatedAt: new Date().toISOString() },
+    session: { ...session },
   });
 }
 

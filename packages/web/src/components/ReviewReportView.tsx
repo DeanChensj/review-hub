@@ -27,7 +27,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { sanitizeUrl } from '../lib/markdown.js';
 import { stripRedundantReportHeader } from '../lib/report.js';
 import {
@@ -35,7 +35,6 @@ import {
   RawTraceInput,
   summarizeToolTrace,
 } from '../lib/tool-trace.js';
-import { ReportSectionRail } from './ReportSectionRail.js';
 import { RichMarkdown } from './RichMarkdown.js';
 
 interface ReviewReportViewProps {
@@ -191,7 +190,6 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   const [newDraftBody, setNewDraftBody] = useState('');
   const [savingNewDraft, setSavingNewDraft] = useState(false);
   const [newDraftError, setNewDraftError] = useState<string | null>(null);
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const anyRunning = isRunning || crossCheckRunning;
 
   useEffect(() => {
@@ -308,17 +306,10 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   const verdictStyle = verdict ? verdictBadgeClass(verdict) : null;
 
   return (
-    <div className="relative flex min-h-0 flex-1 overflow-hidden">
-      <div
-        ref={scrollContainerRef}
-        className="min-h-0 flex-1 overflow-y-auto bg-[var(--rh-bg)] lg:pr-10"
-      >
-        <div className="mx-auto max-w-[820px] space-y-5 px-6 py-6">
-          {linkedIssues.length > 0 && (
-            <section
-              data-report-section="Linked Issues"
-              className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-3 text-xs"
-            >
+    <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--rh-bg)]">
+      <div className="mx-auto max-w-[820px] space-y-5 px-6 py-6">
+        {linkedIssues.length > 0 && (
+          <section className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-3 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--rh-muted)]">
                 <CircleDot className="h-3.5 w-3.5 text-emerald-500" />
@@ -453,10 +444,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
 
         {/* Unified Report Surface (Flattened Editorial Card) */}
         {hasReportBody ? (
-          <section
-            data-report-section="Summary"
-            className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)]"
-          >
+          <section className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)]">
             {(verdict || summary) && (
               <div className="p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -719,10 +707,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
         )}
 
         {/* Action Plan Checklist */}
-        <section
-          data-report-section="Action Plan"
-          className="overflow-hidden rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)]"
-        >
+        <section className="overflow-hidden rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)]">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rh-border)] px-5 py-3">
             <div className="flex items-center gap-2 text-xs font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
               <ListChecks className="h-4 w-4 text-[var(--rh-accent)]" />
@@ -986,12 +971,6 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
           )}
         </section>
       </div>
-      </div>
-
-      <ReportSectionRail
-        scrollContainerRef={scrollContainerRef}
-        contentKey={`${pr?.id ?? localTarget?.id ?? ''}:${session?.id ?? ''}:${cleanedWalkthrough.length}:${linkedIssues.length}:${drafts.length}`}
-      />
     </div>
   );
 };

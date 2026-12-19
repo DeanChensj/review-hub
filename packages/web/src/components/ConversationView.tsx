@@ -1,4 +1,4 @@
-import type { ReviewSession, SessionMessage } from '@review-hub/shared';
+import { summarizeQuestionLabel, type ReviewSession, type SessionMessage } from '@review-hub/shared';
 import {
   Check,
   ChevronDown,
@@ -14,6 +14,7 @@ import {
   LiveActivityItem,
 } from '../lib/conversation.js';
 import { formatToolTraceEntry } from '../lib/tool-trace.js';
+import { ConversationTurnRail } from './ConversationTurnRail.js';
 import { RichMarkdown } from './RichMarkdown.js';
 
 interface ConversationViewProps {
@@ -77,6 +78,19 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
 
   const lastTurnAssistantContent = state.turns.at(-1)?.assistantContent ?? null;
 
+  const railTurns = useMemo(
+    () =>
+      state.turns.map((turn) => ({
+        id: turn.id,
+        turnNumber: turn.turnNumber,
+        label: turn.userContent
+          ? summarizeQuestionLabel(turn.userContent, 64)
+          : `Turn ${turn.turnNumber}`,
+        isStreaming: turn.isStreaming,
+      })),
+    [state.turns],
+  );
+
   useEffect(() => {
     setDetailsOpen(false);
     setCopiedKey(null);
@@ -127,11 +141,14 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
   }
 
   return (
-    <div
-      ref={scrollRef}
-      className="min-h-0 flex-1 overflow-y-auto bg-[var(--rh-bg)]"
-    >
-      <div className="mx-auto max-w-[820px] space-y-4 px-6 py-6">
+    <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div
+        ref={scrollRef}
+        className={`min-h-0 flex-1 overflow-y-auto bg-[var(--rh-bg)] ${
+          railTurns.length >= 2 ? 'lg:pr-10' : ''
+        }`}
+      >
+        <div className="mx-auto max-w-[820px] space-y-4 px-6 py-6">
         <div className="space-y-2.5 border-b border-[var(--rh-border)] pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
@@ -314,8 +331,9 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
           {state.turns.map((turn) => (
             <section
               key={turn.id}
+              data-turn-id={turn.id}
               aria-label={`Turn ${turn.turnNumber}`}
-              className="space-y-2"
+              className="scroll-mt-4 space-y-2"
             >
               <div className="flex items-center gap-2">
                 <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--rh-muted)]">
@@ -378,6 +396,12 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
           ))}
         </div>
       </div>
+      </div>
+
+      <ConversationTurnRail
+        scrollContainerRef={scrollRef}
+        turns={railTurns}
+      />
     </div>
   );
 };

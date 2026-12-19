@@ -60,7 +60,7 @@ packages/
 │   │   ├── worktree.ts         # Detached read-only git worktree pool (`~/.review-hub/worktrees`) & bare repo cache
 │   │   ├── rules.ts            # Smart repo + user-local review skill, scoped rule, & agent MD discovery
 │   │   ├── action-plan.ts      # State-machine `json:review_action_plan` extractor, Before/After Mermaid prompt guidance, & draft reconciler
-│   │   ├── review-runner.ts    # PR review orchestration, follow-up Q&A, & multi-harness Cross-Check
+│   │   ├── review-runner.ts    # PR review orchestration, follow-up Q&A (updates report walkthrough), & multi-harness Cross-Check
 │   │   └── delta.ts            # `lastReviewedSha..headSha` incremental Verify Fixes & thread verification
 │   └── store/
 │       └── db.ts               # Zero-native-build SQLite persistence (`node:sqlite`)
@@ -88,13 +88,13 @@ packages/
         ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, Copy report, Local context pill, single Engine/Model picker, Run Review / Verify Fixes / Compare popover
         ├── ModelSelector.tsx   # Lazy-loaded native model select with L2 Custom model fallback
         ├── ReviewReportView.tsx# Verdict/risk/Delta cards, Cross-Check consensus, single tool trace, Action Plan
-        ├── ReportSectionRail.tsx # Floating right-edge section progress tick rail (`N/M`) with hover TOC popover
+        ├── ConversationTurnRail.tsx # Floating right-edge conversation turn progress tick rail (`N/M`) with hover mini-TOC popover
         ├── RichMarkdown.tsx    # Safe Markdown + Mermaid diagram cards with persistent Expand/Source/Copy toolbar
         ├── SplitView.tsx       # Diff viewport container
         ├── DiffViewer.tsx      # Unified & Split diff orchestrator with `#1/#2` line quoting
         ├── diff/               # `DiffToolbar`, `DiffHunkTable`, `DiffThreadBox`
         ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, `Quote`, `nit:` toggle, delete
-        ├── ConversationView.tsx# Full-height contextual PR conversation tab grouped by Turn, Compact Split resume copy, & harness lock
+        ├── ConversationView.tsx# Full-height contextual PR conversation tab grouped by Turn, `ConversationTurnRail`, Compact Split resume copy, & harness lock
         ├── ChatPane.tsx        # Single persistent bottom AI composer bar with thread-locked harness badge & `#1/#2` Quote Tray
         ├── PrivateStickyBar.tsx# Capability-driven bar (`Copy Fix Prompt` for local/self, Pending/Publish for PRs)
         ├── PublishModal.tsx    # Confirm Pending or Publish/Approve + AI-suggested thread resolution
