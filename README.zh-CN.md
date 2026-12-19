@@ -72,7 +72,7 @@
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="./docs/assets/conversation.png" width="420" alt="独立的 Conversation 对话页：展开终端续聊命令、Session ID 与只读 worktree 路径，展示三轮多轮问答与右侧轮次导航" />
+        <img src="./docs/assets/conversation.png" width="420" alt="独立的 Conversation 对话页：展开终端续聊命令、Session ID 与只读 worktree 路径，展示三轮追问对话与右侧轮次导航" />
       </td>
       <td align="center" width="50%">
         <img src="./docs/assets/delta-publish.png" width="420" alt="发布 GitHub Review 确认弹窗，核对启用的草稿与 AI 已验证修复的讨论线程" />

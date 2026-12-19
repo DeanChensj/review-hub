@@ -264,6 +264,10 @@ export function createDemoDataset(): DemoDataset {
     'Should `redis.del(lockKey)` be wrapped in `finally` if `applyPaymentEvent` throws?';
   const pr1FollowUp2A =
     'Yes — wrap lines 98–99 in `try { ... } finally { await deps.redis.del(lockKey); }` so a transient DB timeout releases the lock immediately instead of pinning retries on `409` for 60 seconds.';
+  const pr1FollowUp3Q =
+    'What single regression test best guards against the missing NX lock bug?';
+  const pr1FollowUp3A =
+    'Fire two concurrent `Promise.all([handleStripeWebhook(reqA, deps), handleStripeWebhook(reqB, deps)])` calls with the same `event.id` and assert one returns `200`, the other `409`, and `applyPaymentEvent` runs exactly once.';
 
   const pr1Session: ReviewSession = {
     id: 'demo-sess-142-main',
@@ -278,12 +282,16 @@ export function createDemoDataset(): DemoDataset {
     summary: pr1ActionPlan.summary,
     walkthroughMarkdown: appendFollowUpToWalkthrough(
       appendFollowUpToWalkthrough(
-        pr1InitialWalkthrough,
-        pr1FollowUp1Q,
-        pr1FollowUp1A,
+        appendFollowUpToWalkthrough(
+          pr1InitialWalkthrough,
+          pr1FollowUp1Q,
+          pr1FollowUp1A,
+        ),
+        pr1FollowUp2Q,
+        pr1FollowUp2A,
       ),
-      pr1FollowUp2Q,
-      pr1FollowUp2A,
+      pr1FollowUp3Q,
+      pr1FollowUp3A,
     ),
     actionPlan: pr1ActionPlan,
     toolTrace: [
@@ -333,7 +341,7 @@ export function createDemoDataset(): DemoDataset {
         codex:
           'Pass nx: true to deps.redis.set(lockKey, "1", { ex: 60, nx: true }). Without NX, two concurrent webhook retries both overwrite the key, receive truthy "OK", and bypass the idempotency lock.',
         agy:
-          '`redis.set` without `NX` unconditionally overwrites the lock key and returns truthy `"OK"` for both racing webhook retries.',
+          'redis.set without NX unconditionally overwrites the lock key and returns truthy "OK" for both racing webhook retries.',
       },
       status: 'active',
       createdAt: DEMO_EARLIER,
@@ -756,6 +764,20 @@ export function createDemoDataset(): DemoDataset {
               sessionId: pr1Session.id,
               role: 'assistant',
               content: pr1FollowUp2A,
+              createdAt: DEMO_NOW,
+            },
+            {
+              id: 'demo-msg-7',
+              sessionId: pr1Session.id,
+              role: 'user',
+              content: pr1FollowUp3Q,
+              createdAt: DEMO_NOW,
+            },
+            {
+              id: 'demo-msg-8',
+              sessionId: pr1Session.id,
+              role: 'assistant',
+              content: pr1FollowUp3A,
               createdAt: DEMO_NOW,
             },
           ],
