@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/@review-hub/cli"><img src="https://img.shields.io/npm/v/%40review-hub%2Fcli?logo=npm&logoColor=white&color=CB3837" alt="npm version" /></a>
+  <a href="https://www.npmjs.com/package/@review-hub/cli"><img src="https://img.shields.io/npm/v/@review-hub/cli?logo=npm&logoColor=white&color=CB3837" alt="npm version" /></a>
   <a href="https://github.com/DeanChensj/review-hub/actions/workflows/ci.yml"><img src="https://github.com/DeanChensj/review-hub/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.0.0-339933?logo=nodedotjs&logoColor=white" alt="Node.js >= 22.0.0" />
@@ -236,7 +236,7 @@ npm run test:watch  # Run Vitest in watch mode
 Review Hub is designed to keep your code and review drafts on your own machine:
 
 - **Loopback only + per-session auth** — The HTTP/SSE server binds strictly to `127.0.0.1` and guards every `/api/*` route with a cryptographically random per-session Bearer token plus `Origin` and `Sec-Fetch-Site` validation.
-- **Read-only agent sandboxing** — Harnesses execute inside detached worktrees with read-only flags/permissions enabled; file-write and destructive shell requests are rejected by default.
+- **Read-only agent sandboxing** — Harnesses execute with read-only flags/permissions enabled (inside detached worktrees for GitHub PRs, or directly on your local workspace for Local Self-Review); file-write and destructive shell requests are rejected by default.
 - **No shell interpolation** — External tools (`git`, `gh`, agent CLIs) run via `execFile` / `spawn` with argument arrays (`shell: false`), and input slugs/SHAs are strictly validated.
 - **Zero external telemetry** — Local per-harness acceptance counts (`kept_verbatim`, `edited`, `dropped`) live solely in your local SQLite database (`review-hub stats`) and are never transmitted off-machine.
 
