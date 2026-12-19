@@ -269,14 +269,17 @@ export async function handlePrRoutes(
   if (action === 'verify-fixes') {
     const body = VerifyFixesSchema.parse(await readJsonBody(req));
     const localState = ctx.store.getPrState(prId);
-    const fromSha = body.baseSha ?? localState?.lastReviewedSha ?? null;
+    const pr = await ctx.forge.getPullRequest(owner, repo, number);
+    const fromSha =
+      body.baseSha ??
+      localState?.lastReviewedSha ??
+      (hasExternalReviewDelta(pr) ? (pr.viewerReviewedSha ?? null) : null);
     if (!fromSha) {
       throw new HttpError(
         400,
         `No last_reviewed_sha recorded for ${prId}. Run an initial review first or provide baseSha.`,
       );
     }
-    const pr = await ctx.forge.getPullRequest(owner, repo, number);
     if (fromSha.toLowerCase() === pr.headSha.toLowerCase()) {
       throw new HttpError(
         400,

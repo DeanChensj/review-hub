@@ -145,12 +145,15 @@ export async function runTrackedJob(
     });
     return true;
   } catch (err) {
-    ctx.broadcast({
-      type: 'job_failed',
-      jobId,
-      prId,
-      error: err instanceof Error ? err.message : String(err),
-    });
+    const wasAborted = Boolean(ctx.activeJobs.get(jobId)?.controller.signal.aborted);
+    if (!wasAborted) {
+      ctx.broadcast({
+        type: 'job_failed',
+        jobId,
+        prId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
     return false;
   } finally {
     ctx.activeJobs.delete(jobId);

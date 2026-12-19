@@ -28,6 +28,8 @@ describe('ReviewHubServer', () => {
   let inboxCallOpts: ListReviewRequestsOptions[] = [];
   let modelFetchCalls = 0;
   let recordedModelsByHarness: Record<string, string | undefined> = {};
+  let prReviewStateOverride: 'NONE' | 'CHANGES_REQUESTED' | null = null;
+  let prViewerReviewedShaOverride: string | undefined;
 
   beforeEach(async () => {
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'review-hub-srv-'));
@@ -58,6 +60,8 @@ describe('ReviewHubServer', () => {
     inboxCallOpts = [];
     modelFetchCalls = 0;
     recordedModelsByHarness = {};
+    prReviewStateOverride = null;
+    prViewerReviewedShaOverride = undefined;
 
     const mockForge: ForgeProvider = {
       name: 'github',
@@ -113,7 +117,10 @@ describe('ReviewHubServer', () => {
           deletions: 0,
           changedFiles: 1,
           ciStatus: 'SUCCESS',
-          reviewState: 'NONE',
+          reviewState: prReviewStateOverride ?? 'NONE',
+          ...(prViewerReviewedShaOverride
+            ? { viewerReviewedSha: prViewerReviewedShaOverride }
+            : {}),
           createdAt: '2026-12-17T00:00:00Z',
           updatedAt: '2026-12-17T00:00:00Z',
           labels: [],
@@ -1243,5 +1250,43 @@ describe('ReviewHubServer', () => {
     expect(healthRes.status).toBe(200);
     const health = (await healthRes.json()) as { activeJobs?: unknown[] };
     expect(health.activeJobs).toEqual([]);
+  });
+
+  it('falls back to viewerReviewedSha for deltaInfo and verify-fixes on externally reviewed PRs', async () => {
+    const oldSha = '1111111111111111111111111111111111111111';
+    prReviewStateOverride = 'CHANGES_REQUESTED';
+    prViewerReviewedShaOverride = oldSha;
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    const bundleRes = await fetch(`${baseUrl}/api/prs/acme/app/7`, {
+      headers: authHeaders,
+    });
+    expect(bundleRes.status).toBe(200);
+    const bundle = (await bundleRes.json()) as {
+      deltaInfo?: { available: boolean; lastReviewedSha: string | null; headSha: string };
+    };
+    expect(bundle.deltaInfo).toEqual({
+      available: true,
+      lastReviewedSha: oldSha,
+      headSha,
+    });
+
+    const verifyRes = await fetch(`${baseUrl}/api/prs/acme/app/7/verify-fixes`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({}),
+    });
+    expect(verifyRes.status).toBe(202);
+    const started = (await verifyRes.json()) as {
+      started: boolean;
+      fromSha: string;
+      headSha: string;
+    };
+    expect(started.started).toBe(true);
+    expect(started.fromSha).toBe(oldSha);
+    expect(started.headSha).toBe(headSha);
   });
 });

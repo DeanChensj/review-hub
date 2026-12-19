@@ -4,11 +4,12 @@ import {
   createEmptyPrJobState,
   deriveJobStatusByPrId,
   hydrateJobsFromActiveList,
+  reconcileJobsWithActiveList,
   updatePrJob,
 } from './job-state.js';
 
 describe('job-state helpers', () => {
-  it('hydrates active jobs by kind and ignores batch jobs', () => {
+  it('hydrates active jobs including per-PR batch jobs and ignores placeholder batch', () => {
     const existing = updatePrJob({}, 'o/r#1', (prev) => ({
       ...prev,
       jobId: 'job-1',
@@ -45,10 +46,16 @@ describe('job-state helpers', () => {
           startedAt: '2026-12-19T00:00:03.000Z',
         },
         {
+          jobId: 'batch-pr-5',
+          prId: 'o/r#5',
+          kind: 'batch',
+          startedAt: '2026-12-19T00:00:04.000Z',
+        },
+        {
           jobId: 'batch-1',
           prId: 'batch',
           kind: 'batch',
-          startedAt: '2026-12-19T00:00:04.000Z',
+          startedAt: '2026-12-19T00:00:05.000Z',
         },
       ],
       existing,
@@ -87,7 +94,79 @@ describe('job-state helpers', () => {
       isChatRunning: false,
       crossCheckRunning: true,
     });
+    expect(hydrated['o/r#5']).toMatchObject({
+      status: 'running',
+      kind: 'batch',
+      jobId: 'batch-pr-5',
+      isReviewRunning: true,
+      isChatRunning: false,
+      crossCheckRunning: false,
+    });
     expect(hydrated.batch).toBeUndefined();
+  });
+
+  it('reconciles stale running PRs on reconnect while preserving failed state and crossCheckResult', () => {
+    const fakeResult = {
+      prId: 'o/r#1',
+      headSha: 'abc1234',
+      harnessIds: ['claude', 'codex'],
+      sessionIds: {},
+      consensusFindings: [],
+      singleHarnessFindings: [],
+      combinedVerdict: 'LGTM' as const,
+      combinedRisk: 'Low' as const,
+      createdAt: '2026-12-19T00:00:00.000Z',
+    };
+    const existing = {
+      'o/r#1': {
+        ...createEmptyPrJobState('o/r#1'),
+        status: 'running' as const,
+        kind: 'review' as const,
+        jobId: 'stale-job',
+        isReviewRunning: true,
+        streamingText: 'partial',
+        crossCheckResult: fakeResult,
+      },
+      'o/r#2': {
+        ...createEmptyPrJobState('o/r#2'),
+        status: 'failed' as const,
+        kind: 'verify' as const,
+        lastError: 'quota exceeded',
+      },
+    };
+
+    const reconciled = reconcileJobsWithActiveList(
+      [
+        {
+          jobId: 'new-job',
+          prId: 'o/r#3',
+          kind: 'batch',
+          startedAt: '2026-12-19T00:01:00.000Z',
+        },
+      ],
+      existing,
+    );
+
+    expect(reconciled['o/r#1']).toMatchObject({
+      status: 'idle',
+      isReviewRunning: false,
+      isChatRunning: false,
+      crossCheckRunning: false,
+      jobId: null,
+      streamingText: '',
+      crossCheckResult: fakeResult,
+    });
+    expect(reconciled['o/r#2']).toMatchObject({
+      status: 'failed',
+      kind: 'verify',
+      lastError: 'quota exceeded',
+    });
+    expect(reconciled['o/r#3']).toMatchObject({
+      status: 'running',
+      kind: 'batch',
+      jobId: 'new-job',
+      isReviewRunning: true,
+    });
   });
 
   it('clears streaming buffer when hydrating a different jobId for same PR', () => {

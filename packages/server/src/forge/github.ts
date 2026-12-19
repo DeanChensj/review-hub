@@ -609,7 +609,7 @@ const GET_PR_DETAIL_QUERY = `
               pushedDate
               statusCheckRollup {
                 state
-                contexts(first: 30) {
+                contexts(first: 100) {
                   nodes {
                     __typename
                     ... on CheckRun {

@@ -20,6 +20,7 @@ import {
   createHumanDraft,
   createLocalHumanDraft,
   deleteDraft,
+  fetchActiveJobs,
   fetchHarnessModels,
   fetchHealth,
   fetchInbox,
@@ -66,6 +67,7 @@ import {
   deriveJobStatusByPrId,
   hydrateJobsFromActiveList,
   PrJobState,
+  reconcileJobsWithActiveList,
   updatePrJob,
 } from '../lib/job-state.js';
 import type { RawTraceInput } from '../lib/tool-trace.js';
@@ -84,6 +86,20 @@ function isEditableElement(target: EventTarget | null): boolean {
 function stripActionPlanFence(text: string): string {
   const match = /```\s*json\s*:\s*review_action_plan\b/i.exec(text);
   return (match ? text.slice(0, match.index) : text).trim();
+}
+
+function isCancellationError(message: string): boolean {
+  return /\baborted by caller\b/i.test(message);
+}
+
+function recordCappedId(set: Set<string>, id: string, limit = 100): void {
+  if (set.size >= limit) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) {
+      set.delete(oldest);
+    }
+  }
+  set.add(id);
 }
 
 export type SelectedTargetRef =
@@ -234,6 +250,19 @@ export function useReviewHub() {
   const jobsByPrIdRef = useRef<Record<string, PrJobState>>(jobsByPrId);
   jobsByPrIdRef.current = jobsByPrId;
   const sessionIdToPrIdRef = useRef<Map<string, string>>(new Map());
+  const cancelledJobIdsRef = useRef<Set<string>>(new Set());
+  const cancelledSessionIdsRef = useRef<Set<string>>(new Set());
+  const wasDisconnectedRef = useRef(false);
+  const pendingBatchEventsRef = useRef<
+    Map<
+      string,
+      Array<{
+        batchId: string;
+        prId: string;
+        status: 'started' | 'completed' | 'failed';
+      }>
+    >
+  >(new Map());
 
   const patchPrJob = useCallback(
     (prId: string, updater: (prev: PrJobState) => PrJobState) => {
@@ -713,6 +742,19 @@ export function useReviewHub() {
           }
         } else if (ev.type === 'session_error') {
           const prId = resolvePrIdForSession(ev.sessionId);
+          const wasCancelled =
+            cancelledSessionIdsRef.current.has(ev.sessionId) ||
+            isCancellationError(ev.error);
+          if (wasCancelled) {
+            cancelledSessionIdsRef.current.delete(ev.sessionId);
+            if (prId && !jobsByPrIdRef.current[prId]?.crossCheckRunning) {
+              patchPrJob(prId, (prev) => ({
+                ...createEmptyPrJobState(prId),
+                crossCheckResult: prev.crossCheckResult,
+              }));
+            }
+            return;
+          }
           if (prId && !jobsByPrIdRef.current[prId]?.crossCheckRunning) {
             patchPrJob(prId, (prev) => ({
               ...prev,
@@ -733,6 +775,17 @@ export function useReviewHub() {
           }
         } else if (ev.type === 'job_failed') {
           const prId = ev.prId;
+          const wasCancelled =
+            cancelledJobIdsRef.current.has(ev.jobId) ||
+            isCancellationError(ev.error);
+          if (wasCancelled) {
+            cancelledJobIdsRef.current.delete(ev.jobId);
+            patchPrJob(prId, (prev) => ({
+              ...createEmptyPrJobState(prId),
+              crossCheckResult: prev.crossCheckResult,
+            }));
+            return;
+          }
           patchPrJob(prId, (prev) => ({
             ...prev,
             status: 'failed',
@@ -776,6 +829,27 @@ export function useReviewHub() {
             }));
           }
 
+          if (
+            !batchProgressRef.current ||
+            batchProgressRef.current.batchId !== ev.batchId
+          ) {
+            const pending = pendingBatchEventsRef.current;
+            if (!pending.has(ev.batchId) && pending.size >= 10) {
+              const oldestKey = pending.keys().next().value;
+              if (oldestKey !== undefined) {
+                pending.delete(oldestKey);
+              }
+            }
+            const list = pending.get(ev.batchId) ?? [];
+            list.push({
+              batchId: ev.batchId,
+              prId: ev.prId,
+              status: ev.status,
+            });
+            pending.set(ev.batchId, list);
+            return;
+          }
+
           const outcome = applyBatchProgressEvent(batchProgressRef.current, ev);
           if (outcome.finished) {
             batchProgressRef.current = null;
@@ -792,7 +866,63 @@ export function useReviewHub() {
           }
         }
       },
-      (connected) => setSseState(connected ? 'connected' : 'disconnected'),
+      (connected) => {
+        if (!connected) {
+          wasDisconnectedRef.current = true;
+          setSseState('disconnected');
+          return;
+        }
+        setSseState('connected');
+        if (!wasDisconnectedRef.current) {
+          return;
+        }
+        wasDisconnectedRef.current = false;
+        void (async () => {
+          try {
+            const res = await fetchActiveJobs();
+            for (const job of res.jobs) {
+              if (job.sessionId && job.prId !== 'batch') {
+                sessionIdToPrIdRef.current.set(job.sessionId, job.prId);
+              }
+            }
+            const cur = selectedRefCurrent.current;
+            const prevCurJob = cur ? jobsByPrIdRef.current[cur.prId] : undefined;
+            const wasCurRunning = Boolean(
+              prevCurJob &&
+                (prevCurJob.isReviewRunning ||
+                  prevCurJob.isChatRunning ||
+                  prevCurJob.crossCheckRunning ||
+                  prevCurJob.status === 'running'),
+            );
+            const reconciled = reconcileJobsWithActiveList(
+              res.jobs,
+              jobsByPrIdRef.current,
+            );
+            jobsByPrIdRef.current = reconciled;
+            setJobsByPrId(reconciled);
+            if (cur && wasCurRunning) {
+              const nowCurJob = reconciled[cur.prId];
+              const stillRunning = Boolean(
+                nowCurJob &&
+                  (nowCurJob.isReviewRunning ||
+                    nowCurJob.isChatRunning ||
+                    nowCurJob.crossCheckRunning ||
+                    nowCurJob.status === 'running'),
+              );
+              if (!stillRunning) {
+                void loadBundleForRef(cur);
+                if (cur.kind === 'local') {
+                  void loadLocalTargets();
+                } else {
+                  void loadInbox();
+                }
+              }
+            }
+          } catch {
+            // Reconnect reconciliation is best-effort
+          }
+        })();
+      },
     );
   }, [
     loadBundleForRef,
@@ -862,7 +992,9 @@ export function useReviewHub() {
     [currentJob?.liveActivity],
   );
   const currentJobError =
-    currentJob?.status === 'failed' ? currentJob.lastError : null;
+    currentJob?.status === 'failed' && currentJob.kind !== 'chat'
+      ? currentJob.lastError
+      : null;
   const jobStatusByPrId = useMemo(
     () => deriveJobStatusByPrId(jobsByPrId),
     [jobsByPrId],
@@ -965,10 +1097,9 @@ export function useReviewHub() {
             harnessId: activeSession.harnessId,
             model: selectedModelByHarness[activeSession.harnessId] || undefined,
           });
-          patchPrJob(targetPrId, (prev) => ({
-            ...prev,
-            jobId: started.jobId,
-          }));
+          patchPrJob(targetPrId, (prev) =>
+            prev.status === 'running' ? { ...prev, jobId: started.jobId } : prev,
+          );
         } else if (target.kind === 'local') {
           const started = await sendLocalChat(target.workspaceId, {
             mode: target.diffMode,
@@ -977,10 +1108,9 @@ export function useReviewHub() {
             harnessId: selectedHarnessId,
             model: selectedModel || undefined,
           });
-          patchPrJob(targetPrId, (prev) => ({
-            ...prev,
-            jobId: started.jobId,
-          }));
+          patchPrJob(targetPrId, (prev) =>
+            prev.status === 'running' ? { ...prev, jobId: started.jobId } : prev,
+          );
         } else {
           const started = await sendPrChat(
             target.owner,
@@ -992,10 +1122,9 @@ export function useReviewHub() {
               model: selectedModel || undefined,
             },
           );
-          patchPrJob(targetPrId, (prev) => ({
-            ...prev,
-            jobId: started.jobId,
-          }));
+          patchPrJob(targetPrId, (prev) =>
+            prev.status === 'running' ? { ...prev, jobId: started.jobId } : prev,
+          );
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1029,6 +1158,12 @@ export function useReviewHub() {
     const target = selectedRefCurrent.current;
     if (!target) return;
     const job = jobsByPrIdRef.current[target.prId];
+    if (job?.jobId) {
+      recordCappedId(cancelledJobIdsRef.current, job.jobId);
+    }
+    if (job?.sessionId) {
+      recordCappedId(cancelledSessionIdsRef.current, job.sessionId);
+    }
     try {
       if (job?.jobId) {
         await cancelJob(job.jobId);
@@ -1208,10 +1343,9 @@ export function useReviewHub() {
                     model,
                   },
                 );
-          patchPrJob(targetPrId, (prev) => ({
-            ...prev,
-            jobId: started.jobId,
-          }));
+          patchPrJob(targetPrId, (prev) =>
+            prev.status === 'running' ? { ...prev, jobId: started.jobId } : prev,
+          );
           showToast(
             started.fromSha && started.headSha
               ? `Verifying fixes since ${started.fromSha.slice(0, 7)} → ${started.headSha.slice(0, 7)}`
@@ -1235,10 +1369,9 @@ export function useReviewHub() {
                     model,
                   },
                 );
-          patchPrJob(targetPrId, (prev) => ({
-            ...prev,
-            jobId: started.jobId,
-          }));
+          patchPrJob(targetPrId, (prev) =>
+            prev.status === 'running' ? { ...prev, jobId: started.jobId } : prev,
+          );
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1319,10 +1452,9 @@ export function useReviewHub() {
                     : {}),
                 },
               );
-        patchPrJob(targetPrId, (prev) => ({
-          ...prev,
-          jobId: started.jobId,
-        }));
+        patchPrJob(targetPrId, (prev) =>
+          prev.status === 'running' ? { ...prev, jobId: started.jobId } : prev,
+        );
         showToast(`Started Cross-Check: ${harnessIds.join(' + ')}`);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1484,13 +1616,40 @@ export function useReviewHub() {
           harnessId: selectedHarnessId,
           model: selectedModel || undefined,
         });
-        const nextBatch: BatchProgressState = {
+        let nextBatch: BatchProgressState | null = {
           batchId: res.batchId,
           total: prsToReview.length,
           completedPrIds: [],
           failedPrIds: [],
           prIds: prsToReview.map((p) => p.id),
         };
+        const buffered = pendingBatchEventsRef.current.get(res.batchId);
+        if (buffered && buffered.length > 0) {
+          pendingBatchEventsRef.current.delete(res.batchId);
+          let finished = false;
+          let completedCount = 0;
+          let failedCount = 0;
+          for (const bufferedEv of buffered) {
+            const outcome = applyBatchProgressEvent(nextBatch, bufferedEv);
+            nextBatch = outcome.next;
+            completedCount = outcome.completedCount;
+            failedCount = outcome.failedCount;
+            if (outcome.finished) {
+              finished = true;
+            }
+          }
+          if (finished) {
+            batchProgressRef.current = null;
+            setBatchProgress(null);
+            showToast(
+              `Batch review finished: ${completedCount} succeeded${
+                failedCount > 0 ? `, ${failedCount} failed` : ''
+              }`,
+            );
+            void loadInbox();
+            return;
+          }
+        }
         batchProgressRef.current = nextBatch;
         setBatchProgress(nextBatch);
         showToast(`Started batch review on ${prsToReview.length} PR(s)`);
@@ -1500,7 +1659,7 @@ export function useReviewHub() {
         showToast(err instanceof Error ? err.message : String(err));
       }
     },
-    [selectedHarnessId, selectedModel, showToast],
+    [selectedHarnessId, selectedModel, loadInbox, showToast],
   );
 
   const handleCreateDraft = useCallback(

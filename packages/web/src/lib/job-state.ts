@@ -79,12 +79,13 @@ export function hydrateJobsFromActiveList(
   let next: Record<string, PrJobState> = { ...existing };
 
   for (const job of activeJobs) {
-    if (job.kind === 'batch' || job.prId === 'batch') {
+    if (job.prId === 'batch') {
       continue;
     }
     const prev = next[job.prId] ?? createEmptyPrJobState(job.prId);
     const sameJob = prev.jobId === job.jobId;
-    const isReview = job.kind === 'review' || job.kind === 'verify';
+    const isReview =
+      job.kind === 'review' || job.kind === 'verify' || job.kind === 'batch';
     const isChat = job.kind === 'chat';
     const isCrossCheck = job.kind === 'crosscheck';
 
@@ -105,6 +106,32 @@ export function hydrateJobsFromActiveList(
   }
 
   return next;
+}
+
+export function reconcileJobsWithActiveList(
+  activeJobs: ActiveJobInfo[],
+  existing: Record<string, PrJobState>,
+): Record<string, PrJobState> {
+  const activePrIds = new Set(
+    activeJobs.filter((job) => job.prId !== 'batch').map((job) => job.prId),
+  );
+  const cleaned: Record<string, PrJobState> = { ...existing };
+
+  for (const [prId, job] of Object.entries(existing)) {
+    const isRunning =
+      job.isReviewRunning ||
+      job.isChatRunning ||
+      job.crossCheckRunning ||
+      job.status === 'running';
+    if (isRunning && !activePrIds.has(prId)) {
+      cleaned[prId] = {
+        ...createEmptyPrJobState(prId),
+        crossCheckResult: job.crossCheckResult,
+      };
+    }
+  }
+
+  return hydrateJobsFromActiveList(activeJobs, cleaned);
 }
 
 export function applyBatchProgressEvent(

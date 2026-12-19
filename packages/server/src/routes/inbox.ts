@@ -242,11 +242,13 @@ export async function handleInboxRoutes(
       }
     });
     const batchId = crypto.randomUUID();
-    void runBatchReviews(ctx, batchId, validatedPrs, body.harnessId, body.model);
     sendJson(res, 202, {
       started: true,
       batchId,
       count: validatedPrs.length,
+    });
+    setImmediate(() => {
+      void runBatchReviews(ctx, batchId, validatedPrs, body.harnessId, body.model);
     });
     return true;
   }
