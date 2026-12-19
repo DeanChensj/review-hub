@@ -84,11 +84,11 @@
 
 ## Why Review Hub?
 
-- **Review AI suggestions privately before anyone sees them** — Most PR bots flood team threads with noisy comments. Review Hub keeps AI summaries, draft comments, and follow-up questions strictly on your machine so you can cut the fluff, rewrite in your own voice, and only post what you approve.
-- **Use the coding agents you already pay for** — Works directly with the local tools you already have installed (`claude`, `codex`, `agy`, and other ACP CLIs) and your existing `gh` login. No extra cloud accounts or API markups.
-- **Never touch your active working branch** — Each PR is checked out into a separate read-only copy in the background, along with the repo's own review guidelines. Your half-finished work stays untouched, and the AI can't modify files or run risky commands.
-- **Get a second opinion to filter out hallucinations** — Any single model can miss a bug or invent a nitpick. Run two or more tools on the same PR at once: issues they agree on surface first, while single-model notes stay clearly separated.
-- **Re-check fixes without re-reading the whole PR** — When the author pushes new commits, Review Hub flags the update, focuses on what changed since your last review, and checks whether your earlier comments were actually addressed.
+- **Private drafts by default** — AI summaries, inline comments, and follow-up chats stay strictly on your machine. Edit, trim, or rewrite them in your own voice—nothing reaches GitHub until you explicitly publish, keeping bot noise out of team PRs.
+- **Bring your own tools** — Runs directly on the local CLIs you already use (`claude`, `codex`, `agy`, and other ACP agents) alongside your existing `gh` login. No third-party cloud accounts or extra API markups.
+- **Isolated read-only workspace** — Checks out each PR into a separate read-only copy in the background and loads your repo's review guidelines automatically. Your active branch and uncommitted work stay untouched, with file writes and destructive commands blocked.
+- **Multi-agent cross-check** — Run two or more engines concurrently on the same PR. Issues they agree on are merged and surfaced first, while single-engine notes remain clearly attributed so real bugs stand out from hallucinations.
+- **Incremental fix verification** — When an author pushes follow-up commits, Review Hub highlights the update, scopes the check to new changes and open discussions, and verifies whether earlier feedback was actually resolved.
 
 ---
 
