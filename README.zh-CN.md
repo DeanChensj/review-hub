@@ -5,11 +5,12 @@
 <h1 align="center">Review Hub</h1>
 
 <p align="center">
-  <strong>把你本机的 Claude Code、Codex 和 Antigravity 变成一个私人 GitHub PR 审阅驾驶舱。</strong><br />
-  没有 SaaS 账号、没有 API 加价、不会在团队 PR 里刷屏、也不碰你改到一半的本地分支——所有 AI 草稿先留在本地 SQLite，等你亲手改好、点确认再发给 GitHub。
+  <strong>把你本机的 Claude Code、Codex 和 Antigravity 变成一个私人 GitHub PR 与本地自审驾驶舱。</strong><br />
+  既能审团队 PR，也能在推送前自审本地分支与未提交改动——没有 SaaS 账号、没有 API 加价、不会在团队 PR 里刷屏，所有 AI 草稿先留在本地 SQLite，等你亲手确认后再发布或一键复制 Fix Prompt。
 </p>
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/@review-hub/cli"><img src="https://img.shields.io/npm/v/@review-hub/cli?logo=npm&logoColor=white&color=CB3837" alt="npm version" /></a>
   <a href="https://github.com/DeanChensj/review-hub/actions/workflows/ci.yml"><img src="https://github.com/DeanChensj/review-hub/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.0.0-339933?logo=nodedotjs&logoColor=white" alt="Node.js >= 22.0.0" />
@@ -26,7 +27,7 @@
 </p>
 
 <p align="center">
-  <a href="https://deanchensj.github.io/review-hub/"><strong>▶ 10 秒在线可点 Demo</strong></a> ·
+  <a href="https://deanchen.me/review-hub"><strong>▶ 10 秒在线可点 Demo</strong></a> ·
   <a href="#为什么做-review-hub">为什么用</a> ·
   <a href="#目前支持什么">支持引擎</a> ·
   <a href="#快速开始">快速开始</a> ·
@@ -85,6 +86,7 @@
 ## 为什么做 Review Hub
 
 - **草稿留在本地** — AI 生成的总结、行内评论与追问记录全部保存在本机。你可以先筛选删改、调整语气，只有确认后的内容才会发往 GitHub，避免机器评论在团队 PR 中制造噪音。
+- **推送前本地自审（Local Self-Review）** — 无需 GitHub 登录，直接用 `review-hub local` 审阅本地分支、关联 worktree、未提交或暂存（staged）改动。同样支持 Cross-Check、`#1/#2` 引用追问、Delta 复核，并可一键 **Copy Fix Prompt** 把筛选后的修复清单交回你的 Coding Agent。
 - **复用本机工具** — 直接调用已安装的 Claude Code、Codex、Antigravity 等本地 CLI 与现有 GitHub 登录态，无需注册第三方账号，也没有额外的 API 或订阅费用。
 - **独立只读环境** — 后台会自动为 PR 检出独立的只读副本，并载入仓库自带的评审规范。你当前正在开发的分支和未提交改动不受影响，AI 也无法修改文件或执行危险命令。
 - **多引擎交叉验证** — 一键让多个模型并发审阅同一个 PR：共同指出的问题自动归并优先展示，单引擎发现则单独标注，轻松分辨真实缺陷与模型幻觉。
@@ -94,7 +96,7 @@
 
 ## 工作原理
 
-Review Hub 在你本机 `127.0.0.1` 上启动一个轻量的 Node.js 守护进程和 React 驾驶舱界面。点开任意 PR 时，它通过本机 `gh` CLI 拉取 diff 与评论线程，把目标提交检出到一个隔离只读 worktree，再在其中拉起你选定的 Coding Agent CLI。分析结果通过 SSE 实时流回界面并落进本地 SQLite 草稿——在你点击 **Save Pending Review** 或 **Publish Review** 并二次确认前，GitHub 端完全无感知。
+Review Hub 在你本机 `127.0.0.1` 上启动一个轻量的 Node.js 守护进程和 React 驾驶舱界面。点开 GitHub PR 时，它通过本机 `gh` CLI 拉取 diff 与评论线程，把目标提交检出到一个隔离只读 worktree；使用 **Local Self-Review**（`review-hub local`，或在仓库内启动 `serve` 自动发现本地工作区）时，则无需 `gh` 登录，直接读取本地分支、关联 worktree 或未提交 diff。你选定的 Coding Agent CLI 以只读模式运行，分析结果通过 SSE 实时流回界面并落进本地 SQLite 草稿——在你点击 **Save Pending Review** 或 **Publish Review** 并二次确认前，GitHub 端完全无感知（本地与自审场景则提供 **Copy Fix Prompt**）。
 
 ---
 
@@ -110,17 +112,21 @@ Review Hub 在你本机 `127.0.0.1` 上启动一个轻量的 Node.js 守护进�
 | **GitHub Copilot CLI** (`copilot --acp`) | 内置 ACP 预设 | 自动探测只读 ACP 审阅、Cross-Check、追问对话 | **已就绪** |
 | **自定义 ACP CLI** | 配置里的 `customAcpHarnesses` | 接入任意兼容 ACP 协议的编码 Agent CLI | **已就绪** |
 | **GitHub** | 本机 `gh` 登录态 + REST / GraphQL | 多仓库收件箱、Diff 行号校验、`PENDING` 与正式发布、线程 Resolve | **已就绪** |
+| **本地 Git 与 Worktree**（`review-hub local`） | 本地 git diff（`branch` / `uncommitted` / `staged`） | 无需 `gh` 登录的自审、自动发现有改动的 worktree、Cross-Check、Delta Verify、**Copy Fix Prompt** | **已就绪** |
 | **GitLab / Bitbucket** | `ForgeProvider` 抽象接口 | 核心流程已通过 `forge/provider.ts` 解耦 | **计划中** — 欢迎贡献 |
 
 ---
 
 ## 快速开始
 
-**环境要求：** Node.js `>= 22.0.0`（使用内置 `node:sqlite`，零 C++ 原生编译）、`git`、已完成 `gh auth login` 的 GitHub CLI，以及至少一个本地 Agent CLI（`claude`、`codex`、`agy`、`gemini`、`opencode`、`copilot` 或自定义 ACP）。
+**环境要求：** Node.js `>= 22.0.0`（使用内置 `node:sqlite`，零 C++ 原生编译）、`git`、至少一个本地 Agent CLI（`claude`、`codex`、`agy`、`gemini`、`opencode`、`copilot` 或自定义 ACP），以及已完成 `gh auth login` 的 GitHub CLI（仅使用本地自审时可选）。
 
 ```bash
 # 无需登录 gh 或安装 Agent，先用内置模拟数据秒起体验
 npx @review-hub/cli serve --demo
+
+# 直接自审当前本地分支或未提交改动（无需 gh 登录）
+npx @review-hub/cli local
 
 # 检查 gh 登录态与本机自动检测到的 Agent 引擎
 npx @review-hub/cli doctor
@@ -129,7 +135,7 @@ npx @review-hub/cli doctor
 npx @review-hub/cli
 ```
 
-也可以直接点击 **[▶ 10 秒在线可点 Demo](https://deanchensj.github.io/review-hub/)** 在浏览器里体验（GitHub Pages 静态构建，零安装）。
+也可以直接打开 **[▶ 10 秒在线可点 Demo（deanchen.me/review-hub）](https://deanchen.me/review-hub)** 在浏览器里直接体验（零安装）。
 
 <details>
 <summary>从源码运行（git clone）</summary>
@@ -152,7 +158,8 @@ npm start
 
 | 命令 | 说明 |
 | :--- | :--- |
-| `review-hub [serve] [--port <n>] [--no-open] [--demo]` | 启动本地服务与 Web UI（默认端口 `4317`；macOS 与 Linux 默认自动打开浏览器，传入 `--no-open` 可关闭；`--demo` 使用内置模拟数据体验） |
+| `review-hub [serve] [--port <n>] [--no-open] [--demo]` | 启动本地服务与 Web UI（默认端口 `4317`；在仓库内启动时自动发现当前 git 仓库与 worktree；macOS 与 Linux 默认自动打开浏览器，传入 `--no-open` 可关闭；`--demo` 使用内置模拟数据体验） |
+| `review-hub local [path] [--base <ref>] [--branch\|--uncommitted\|--staged] [--cli] [--harness <id>] [--model <id>] [--port <n>] [--no-open]` | 对本地仓库 / worktree 打开本地自审界面（传入 `--cli` 可在终端无头运行）——在有领先提交的特性分支默认 `Branch` 模式，在默认分支默认 `Uncommitted` 模式 |
 | `review-hub doctor` | 检查 `gh` 登录态与本机可用的编码 Agent 引擎 |
 | `review-hub inbox [--limit <n>] [--scope <all\|requested\|my_repos\|authored>]` | 在终端列出 GitHub PR 收件箱 |
 | `review-hub pr <url\|owner/repo#num> [--harness <id>] [--model <id>]` | 对指定 PR 运行一次单引擎 AI Review |
@@ -217,10 +224,10 @@ npm run test:watch  # 以监听模式运行 Vitest
 
 ## 日常审阅流程
 
-1. **分诊多仓库收件箱** — 在 `All`、`Requested`、`My Repos`、`Authored` 间切换，添加自己关注的仓库，并一眼锁定带 `Delta` 标记的新增提交 PR。
+1. **分诊多仓库收件箱与本地工作区** — 在 `All`、`Requested`、`My Repos`、`Authored` 间切换，添加自己关注的仓库，查看自动发现的本地 git 工作区，并一眼锁定带 `Delta` 标记的新增提交 PR。
 2. **单引擎速审或双引擎 Cross-Check** — 查看 AI 给出的整体 Verdict / Risk、Walkthrough、可折叠的只读工具调用轨迹，以及 **Action Plan Checklist**。
 3. **在 Split Diff 里改草稿、用 `#1/#2` 引用行号直问 AI** — 点进 `Files` 对照源码，点击任意行号（含 `-` 删除行、`Shift+Click` 多行范围）或草稿上的 **Quote** 按钮，即可把带 `#1/#2` 编号和独立输入框的引用卡片挂在底部 AI 栏上方；也能随手开关评论、切 `nit:` 语气，或按 `c` 直接对着只读 worktree 追问逻辑漏洞。
-4. **先存 Pending 或确认后直接发布** — 在底部私密栏点发布，统一核对所有启用的评论与 **AI verified fixed** 线程后再真正提交到 GitHub。
+4. **复制 Fix Prompt 或确认后发布** — 本地自审（及自己的 PR）可直接在底部私密栏点击 **Copy Fix Prompt**；审阅团队 PR 时则先存 Pending 或统一核对所有启用评论与 **AI verified fixed** 线程后再真正提交到 GitHub。
 
 ---
 
@@ -229,13 +236,17 @@ npm run test:watch  # 以监听模式运行 Vitest
 Review Hub 从架构层确保你的代码与审阅草稿只留在自己的机器上：
 
 - **严格回环绑定 + 每会话鉴权** — HTTP/SSE 服务仅监听 `127.0.0.1`，所有 `/api/*` 请求均强制校验每次启动随机生成的 Bearer Token，以及 `Origin` 和 `Sec-Fetch-Site` 来源头。
-- **只读沙箱执行** — 所有 Agent 均在游离 worktree 中以只读权限启动，默认拒绝文件修改和危险 Shell 请求。
+- **只读沙箱执行** — 所有 Agent 均以只读权限启动（GitHub PR 在游离 worktree 中隔离运行，本地自审直接在工作区只读运行），默认拒绝文件修改和危险 Shell 请求。
 - **零 Shell 字符串拼接** — `git`、`gh` 与各 Agent CLI 均通过 `execFile` / `spawn`（`shell: false`）以参数数组调用，并对仓库名、PR 号和 SHA 做严格格式校验。
 - **零外部遥测** — 本机各引擎的采纳率统计（`kept_verbatim`、`edited`、`dropped`）只保存在本地 SQLite 中（可通过 `review-hub stats` 查看），绝不向外发送任何数据。
 
 ---
 
 ## 常见问题
+
+### 还没提 GitHub PR，可以先自审自己本地的代码改动吗？
+
+可以。在任意 git 仓库内运行 `review-hub local`（或直接运行 `review-hub serve`）即可自审当前特性分支、关联 worktree、未提交改动或 `--staged` 暂存区 diff——无需 `gh` 登录。Agent 依然严格只读运行，你同样可以用 Cross-Check、`#1/#2` 引用追问和 Delta Verify 持续迭代，并在底部栏点击 **Copy Fix Prompt** 把筛选后的修复指令直接粘贴回 Claude Code、Codex 或 Antigravity。
 
 ### Review Hub 会把我的私有代码发给第三方中转服务器吗？
 

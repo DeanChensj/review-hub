@@ -5,11 +5,12 @@
 <h1 align="center">Review Hub</h1>
 
 <p align="center">
-  <strong>Turn your local Claude Code, Codex, and Antigravity CLIs into a private GitHub PR review cockpit.</strong><br />
-  No SaaS accounts, no API markups, no bot spam on team PRs, and no messing up your working branch — every AI draft stays in local SQLite until you review, edit, and publish it yourself.
+  <strong>Turn your local Claude Code, Codex, and Antigravity CLIs into a private GitHub PR &amp; local self-review cockpit.</strong><br />
+  Review team PRs or self-review your own local branches and uncommitted changes before pushing — no SaaS accounts, no API markups, no bot spam, and every AI draft stays in local SQLite until you publish or copy a Fix Prompt.
 </p>
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/@review-hub/cli"><img src="https://img.shields.io/npm/v/@review-hub/cli?logo=npm&logoColor=white&color=CB3837" alt="npm version" /></a>
   <a href="https://github.com/DeanChensj/review-hub/actions/workflows/ci.yml"><img src="https://github.com/DeanChensj/review-hub/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/Node.js-%3E%3D22.0.0-339933?logo=nodedotjs&logoColor=white" alt="Node.js >= 22.0.0" />
@@ -26,7 +27,7 @@
 </p>
 
 <p align="center">
-  <a href="https://deanchensj.github.io/review-hub/"><strong>▶ Try 10-Second Interactive Demo</strong></a> ·
+  <a href="https://deanchen.me/review-hub"><strong>▶ Try 10-Second Interactive Demo</strong></a> ·
   <a href="#why-review-hub">Why</a> ·
   <a href="#what-works-today">Harnesses</a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -85,6 +86,7 @@
 ## Why Review Hub?
 
 - **Private drafts by default** — AI summaries, inline comments, and follow-up chats stay strictly on your machine. Edit, trim, or rewrite them in your own voice—nothing reaches GitHub until you explicitly publish, keeping bot noise out of team PRs.
+- **Local self-review before you push** — Review your own local git branches, linked worktrees, and uncommitted or staged changes (`review-hub local`) with zero GitHub auth required. Run Cross-Check, quote lines, verify fixes as you iterate, and click **Copy Fix Prompt** to hand curated fixes straight back to your coding agent.
 - **Bring your own tools** — Runs directly on the local CLIs you already use (`claude`, `codex`, `agy`, and other ACP agents) alongside your existing `gh` login. No third-party cloud accounts or extra API markups.
 - **Isolated read-only workspace** — Checks out each PR into a separate read-only copy in the background and loads your repo's review guidelines automatically. Your active branch and uncommitted work stay untouched, with file writes and destructive commands blocked.
 - **Multi-agent cross-check** — Run two or more engines concurrently on the same PR. Issues they agree on are merged and surfaced first, while single-engine notes remain clearly attributed so real bugs stand out from hallucinations.
@@ -94,7 +96,7 @@
 
 ## How it works
 
-Review Hub runs a lightweight Node.js daemon strictly on `127.0.0.1` paired with a fast React cockpit UI. When you open a PR, it fetches the diff and threads through your local `gh` CLI, checks out the PR commit into an isolated read-only worktree, and runs your chosen coding agent CLI inside that folder. Structured findings stream over SSE into local SQLite drafts — nothing touches GitHub until you click **Save Pending Review** or **Publish Review**.
+Review Hub runs a lightweight Node.js daemon strictly on `127.0.0.1` paired with a fast React cockpit UI. For GitHub PRs, it fetches the diff and threads through your local `gh` CLI and checks out the PR commit into an isolated read-only worktree. For **Local Self-Review** (`review-hub local` or auto-discovered git workspaces when starting `serve`), it reads your local branch, linked worktrees, or uncommitted diff directly with no `gh` login required. Your chosen coding agent CLI runs strictly read-only, streaming structured findings over SSE into local SQLite drafts — nothing touches GitHub until you click **Save Pending Review** or **Publish Review** (or **Copy Fix Prompt** for local/self-reviews).
 
 ---
 
@@ -110,17 +112,21 @@ Review Hub runs a lightweight Node.js daemon strictly on `127.0.0.1` paired with
 | **GitHub Copilot CLI** (`copilot --acp`) | Built-in ACP preset | Auto-detected read-only ACP review, Cross-Check, follow-up Q&A | **Ready** |
 | **Custom ACP CLIs** | `customAcpHarnesses` in config | Plug in any ACP-compatible coding agent CLI | **Ready** |
 | **GitHub** | Local `gh` CLI auth + REST/GraphQL | Multi-repo inbox, diff hunks, `PENDING` & published reviews, thread resolution | **Ready** |
+| **Local Git & Worktrees** (`review-hub local`) | Direct local git diff (`branch` / `uncommitted` / `staged`) | Zero-`gh` self-review, auto-discovered dirty worktrees, Cross-Check, Delta Verify, **Copy Fix Prompt** | **Ready** |
 | **GitLab / Bitbucket** | `ForgeProvider` abstraction | Core engine is forge-agnostic via `forge/provider.ts` | **Coming Soon** — Contributors Welcome |
 
 ---
 
 ## Quick Start
 
-**Prerequisites:** Node.js `>= 22.0.0` (uses built-in `node:sqlite`, zero native builds), `git`, `gh` signed in via `gh auth login`, and at least one local agent CLI (`claude`, `codex`, `agy`, `gemini`, `opencode`, `copilot`, or custom ACP).
+**Prerequisites:** Node.js `>= 22.0.0` (uses built-in `node:sqlite`, zero native builds), `git`, at least one local agent CLI (`claude`, `codex`, `agy`, `gemini`, `opencode`, `copilot`, or custom ACP), and `gh` signed in via `gh auth login` (optional for Local Self-Review).
 
 ```bash
 # Try immediately with simulated demo data (no gh login or agent CLI required)
 npx @review-hub/cli serve --demo
+
+# Self-review your current local branch or uncommitted changes (no gh login required)
+npx @review-hub/cli local
 
 # Check gh authentication and auto-detected local agent harnesses
 npx @review-hub/cli doctor
@@ -129,7 +135,7 @@ npx @review-hub/cli doctor
 npx @review-hub/cli
 ```
 
-Or click **[▶ Try the 10-Second Interactive Demo](https://deanchensj.github.io/review-hub/)** right in your browser (static GitHub Pages build, zero install).
+Or click **[▶ Try the 10-Second Interactive Demo (deanchen.me/review-hub)](https://deanchen.me/review-hub)** right in your browser (zero install).
 
 <details>
 <summary>Run from Source (git clone)</summary>
@@ -152,7 +158,8 @@ Optional: link `review-hub` globally so you can run it from any repository: `npm
 
 | Command | Description |
 | :--- | :--- |
-| `review-hub [serve] [--port <n>] [--no-open] [--demo]` | Start localhost daemon & UI (default port: `4317`; auto-opens browser on macOS and Linux unless `--no-open`; `--demo` launches with simulated PRs & streams) |
+| `review-hub [serve] [--port <n>] [--no-open] [--demo]` | Start localhost daemon & UI (default port: `4317`; auto-discovers the current git repo/worktrees when run inside a repository; auto-opens browser on macOS and Linux unless `--no-open`; `--demo` launches with simulated PRs & streams) |
+| `review-hub local [path] [--base <ref>] [--branch\|--uncommitted\|--staged] [--cli] [--harness <id>] [--model <id>] [--port <n>] [--no-open]` | Open Local Self-Review in the cockpit (or run headless in terminal with `--cli`) for a local repo/worktree — defaults to `Branch` on feature branches with commits ahead, or `Uncommitted` on the default branch |
 | `review-hub doctor` | Check `gh` auth and detected coding agent harnesses |
 | `review-hub inbox [--limit <n>] [--scope <all\|requested\|my_repos\|authored>]` | List GitHub PRs in the terminal |
 | `review-hub pr <url\|owner/repo#num> [--harness <id>] [--model <id>]` | Run a single-PR AI review |
@@ -217,10 +224,10 @@ npm run test:watch  # Run Vitest in watch mode
 
 ## Workflow
 
-1. **Triage your multi-repo inbox** — Filter by `All`, `Requested`, `My Repos`, or `Authored`, add watched repositories, and spot `Delta` badges on PRs with new commits.
+1. **Triage your multi-repo inbox & local workspaces** — Filter GitHub PRs by `All`, `Requested`, `My Repos`, or `Authored`, add watched repositories, inspect auto-discovered local git workspaces, and spot `Delta` badges on PRs with new commits.
 2. **Run a single agent or Cross-Check** — Review the structured Walkthrough, Risk/Verdict pills, collapsible read-only tool trace, and **Action Plan Checklist**.
 3. **Edit inline in Split Diff, quote lines (`#1/#2`) & chat anytime** — Jump straight to any finding in `Files`, click any line number (including `-` deleted lines or `Shift+Click` ranges) or a draft's **Quote** button to pin numbered `#1/#2` cards above the bottom AI bar with optional per-quote questions, toggle comments on/off, flip tone with `nit:`, or press `c` to ask anything against the real checked-out codebase.
-4. **Save Pending or Publish cleanly** — Review every enabled comment and any **AI verified fixed** threads in one confirmation modal before sending anything to GitHub.
+4. **Copy Fix Prompt or Publish cleanly** — Click **Copy Fix Prompt** for local self-reviews (and your own PRs), or review every enabled comment and any **AI verified fixed** threads in one confirmation modal before saving pending or publishing to GitHub.
 
 ---
 
@@ -229,13 +236,17 @@ npm run test:watch  # Run Vitest in watch mode
 Review Hub is designed to keep your code and review drafts on your own machine:
 
 - **Loopback only + per-session auth** — The HTTP/SSE server binds strictly to `127.0.0.1` and guards every `/api/*` route with a cryptographically random per-session Bearer token plus `Origin` and `Sec-Fetch-Site` validation.
-- **Read-only agent sandboxing** — Harnesses execute inside detached worktrees with read-only flags/permissions enabled; file-write and destructive shell requests are rejected by default.
+- **Read-only agent sandboxing** — Harnesses execute with read-only flags/permissions enabled (inside detached worktrees for GitHub PRs, or directly on your local workspace for Local Self-Review); file-write and destructive shell requests are rejected by default.
 - **No shell interpolation** — External tools (`git`, `gh`, agent CLIs) run via `execFile` / `spawn` with argument arrays (`shell: false`), and input slugs/SHAs are strictly validated.
 - **Zero external telemetry** — Local per-harness acceptance counts (`kept_verbatim`, `edited`, `dropped`) live solely in your local SQLite database (`review-hub stats`) and are never transmitted off-machine.
 
 ---
 
 ## FAQ
+
+### Can I review my own local changes before opening a GitHub PR?
+
+Yes. Run `review-hub local` inside any git repository (or start `review-hub serve` there) to self-review your feature branch, linked worktrees, uncommitted edits, or `--staged` diff — no `gh` login needed. Agents still run strictly read-only, you get the full Cross-Check, `#1/#2` quote chat, and Delta Verify workflow as you iterate, and the bottom bar provides **Copy Fix Prompt** so you can paste curated fixes back into Claude Code, Codex, or Antigravity.
 
 ### Does Review Hub send my private code through a third-party server?
 
