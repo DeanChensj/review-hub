@@ -1,14 +1,23 @@
+import type { InboxScope } from '@review-hub/shared';
 import { ChevronDown, ChevronRight, Filter } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import type { InboxLocalTarget, InboxPullRequest } from '../lib/api.js';
-import type { InboxGroup, PrStackInfo } from '../lib/inbox-view.js';
+import type { PrSizeTier } from '../lib/format-meta.js';
+import type {
+  InboxAiVerdictFilter,
+  InboxGroup,
+  InboxStatusFilter,
+  PrStackInfo,
+} from '../lib/inbox-view.js';
 import type { PrCardJobStatus } from '../lib/job-state.js';
+import { EmptyResultGuard } from './inbox/EmptyResultGuard.js';
 import { InboxLocalCard } from './inbox/InboxLocalCard.js';
 import { InboxPrCard } from './inbox/InboxPrCard.js';
 
 interface ReviewInboxProps {
   groups: InboxGroup[];
   filteredPrCount: number;
+  totalPrCount?: number;
   filteredLocalTargets: InboxLocalTarget[];
   stackMap: Map<string, PrStackInfo>;
   repoLabelBySlug: Map<string, string>;
@@ -20,6 +29,17 @@ interface ReviewInboxProps {
   onToggleGroupCollapsed?: (key: string) => void;
   loading: boolean;
   hasAnyFilter: boolean;
+  scope?: InboxScope;
+  search?: string;
+  statusFilter?: InboxStatusFilter;
+  hideDrafts?: boolean;
+  sizeFilter?: PrSizeTier | null;
+  aiVerdictFilter?: InboxAiVerdictFilter | null;
+  inboxLimit?: number;
+  inboxTruncated?: boolean;
+  onLoadMoreInbox?: () => void;
+  onSwitchToAllScope?: () => void;
+  onRefresh?: () => void;
   onResetAllFilters: () => void;
   onToggleRepoFilter: (slug: string) => void;
   onSelectPr: (pr: InboxPullRequest) => void;
@@ -54,6 +74,7 @@ function writeStored(key: string, value: string): void {
 export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   groups,
   filteredPrCount,
+  totalPrCount = filteredPrCount,
   filteredLocalTargets,
   stackMap,
   repoLabelBySlug,
@@ -64,7 +85,18 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   collapsedGroups: externalCollapsedGroups,
   onToggleGroupCollapsed: externalToggleGroupCollapsed,
   loading,
-  hasAnyFilter,
+  hasAnyFilter: _hasAnyFilter,
+  scope = 'all',
+  search = '',
+  statusFilter = 'All',
+  hideDrafts = false,
+  sizeFilter = null,
+  aiVerdictFilter = null,
+  inboxLimit = 30,
+  inboxTruncated = false,
+  onLoadMoreInbox,
+  onSwitchToAllScope,
+  onRefresh,
   onResetAllFilters,
   onToggleRepoFilter,
   onSelectPr,
@@ -143,33 +175,21 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
           </div>
         )}
         {filteredPrCount === 0 ? (
-          filteredLocalTargets.length === 0 ? (
-            <div className="space-y-2 p-5 text-center text-xs text-[var(--rh-muted)]">
-              <p>{loading ? 'Loading PR inbox...' : 'No matching pull requests.'}</p>
-              {!loading && hasAnyFilter && (
-                <button
-                  type="button"
-                  onClick={onResetAllFilters}
-                  className="rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-hover)]"
-                >
-                  Reset filters
-                </button>
-              )}
-            </div>
-          ) : (
-            !loading &&
-            hasAnyFilter && (
-              <div className="p-3 text-center">
-                <button
-                  type="button"
-                  onClick={onResetAllFilters}
-                  className="rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-hover)]"
-                >
-                  Reset PR filters
-                </button>
-              </div>
-            )
-          )
+          <EmptyResultGuard
+            loading={loading}
+            totalPrCount={totalPrCount}
+            scope={scope}
+            search={search}
+            statusFilter={statusFilter}
+            repoFilter={effectiveRepoFilter}
+            hideDrafts={hideDrafts}
+            sizeFilter={sizeFilter}
+            aiVerdictFilter={aiVerdictFilter}
+            compact={filteredLocalTargets.length > 0}
+            onResetAllFilters={onResetAllFilters}
+            onSwitchToAllScope={onSwitchToAllScope}
+            onRefresh={onRefresh}
+          />
         ) : (
           groups.map((group) => {
             const isFlat = group.key === '__flat__';
@@ -242,6 +262,27 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
               </div>
             );
           })
+        )}
+        {inboxTruncated && !loading && filteredPrCount > 0 && (
+          <div className="flex flex-col items-center gap-1.5 bg-[var(--rh-surface-2)]/35 px-3 py-2.5 text-center text-[11px] text-[var(--rh-muted)]">
+            {inboxLimit < 100 && onLoadMoreInbox ? (
+              <>
+                <span>Showing latest {totalPrCount} PRs</span>
+                <button
+                  type="button"
+                  onClick={onLoadMoreInbox}
+                  className="rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-hover)]"
+                >
+                  Load more
+                </button>
+              </>
+            ) : (
+              <span>
+                Showing latest {totalPrCount} PRs (GitHub 100-item cap). Narrow
+                by repo or scope.
+              </span>
+            )}
+          </div>
         )}
       </div>
     </aside>

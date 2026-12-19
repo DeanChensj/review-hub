@@ -76,28 +76,31 @@ packages/
     │   ├── api.ts              # Authenticated HTTP + SSE client (auto-delegates to `demo-api.ts` in demo mode)
     │   ├── demo-api.ts         # Stateful in-memory API + SSE bus for GitHub Pages interactive demo
     │   ├── conversation.ts     # Conversation turn grouping, numbering, & pending deduplication helper
-    │   ├── diff.ts             # Intraline diff helpers & file tree builder
+    │   ├── diff.ts             # Unified/split intraline word-diff helpers & file tree builder
     │   ├── diff-quotes.ts      # `#1/#2` numbered diff quote helpers & prompt composer
+    │   ├── empty-guard.ts      # Empty inbox state classifier & active filter guidance helper
     │   ├── fix-prompt.ts       # High-signal Markdown Fix Prompt generator for self-review handoff
     │   ├── format-meta.ts      # T-shirt size tiers, relative timestamps, & stacked-base detection
     │   ├── inbox-view.ts       # Structured search query parser (`author:`, `ai:`, `size:`, `is:`), stack map, filter/sort/group
     │   ├── job-state.ts        # Per-`prId` concurrent job state, active-job hydration, & `batch_progress` reducers
     │   ├── markdown.ts         # Safe Markdown renderer helpers (XSS-guarded URLs)
+    │   ├── mermaid-style.ts    # Theme-aware Mermaid config & Before/After side-by-side subgraph styling
     │   ├── publish-guardrails.ts # APPROVE empty-body default & CJK language check helpers
     │   ├── report.ts           # Walkthrough header normalization
+    │   ├── syntax.ts           # Zero-dependency line tokenizer & word-diff/syntax merger
     │   └── tool-trace.ts       # Collapsible 1-line tool/permission trace formatter
     └── components/
-        ├── ReviewInbox.tsx     # Pure collapsible PR & Local workspace queue sidebar
-        ├── inbox/              # `InboxTriageBar` (human turn-taking pills `Needs Review`/`Waiting`/`Approved`/`All`, structured search, `Verdict`/`Size` filters, view/watched-repos popover, open/refresh), `InboxLocalCard`, `InboxPrCard` (size, age, stack badge, `Approved` & `AI:` badges)
+        ├── ReviewInbox.tsx     # Pure collapsible PR & Local workspace queue sidebar (incl. truncation banner & Load more)
+        ├── inbox/              # `InboxTriageBar` (human turn-taking pills `Needs Review`/`Waiting`/`Approved`/`All`, structured search, `Verdict`/`Size` filters, view/watched-repos popover, open/refresh), `EmptyResultGuard`, `InboxLocalCard`, `InboxPrCard` (size, age, stack badge, `Approved` & `AI:` badges)
         ├── TargetDetailHeader.tsx # Calm 2-row PR/Local triage header (size, `Conflict` & clickable failed CI checks, metadata strip, session copy, Star)
         ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, Copy report, Local context pill, single Engine/Model picker, Run Review / Verify Fixes / Compare popover
         ├── ModelSelector.tsx   # Lazy-loaded native model select with L2 Custom model fallback
         ├── ReviewReportView.tsx# Persistent failure recovery banner (`Retry` / `Switch Engine`), verdict/risk/Delta cards, Cross-Check consensus, single tool trace, Action Plan
         ├── ConversationTurnRail.tsx # Floating right-edge conversation turn progress tick rail (`N/M`) with hover mini-TOC popover
-        ├── RichMarkdown.tsx    # Safe Markdown + Mermaid diagram cards with persistent Expand/Source/Copy toolbar
+        ├── RichMarkdown.tsx    # Safe Markdown + themed Mermaid diagram cards (Before/After side-by-side palette) with Expand zoom/pan lightbox, Source & Copy toolbar
         ├── SplitView.tsx       # Diff viewport container
-        ├── DiffViewer.tsx      # Unified & Split diff orchestrator with `#1/#2` line quoting & out-of-hunk snap
-        ├── diff/               # `DiffToolbar`, `DiffHunkTable` (hover `+`), `DiffThreadBox`, `InlineDraftComposer`
+        ├── DiffViewer.tsx      # Unified & Split diff orchestrator (persisted view mode via `rh-diff-view-mode`), `#1/#2` line quoting & out-of-hunk snap
+        ├── diff/               # `DiffToolbar`, `DiffHunkTable` (Unified/Split intraline word-diff, lightweight syntax highlighting, hover `+`), `DiffThreadBox`, `InlineDraftComposer`
         ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, collapsible multi-agent original compare/switch (`harnessMessages`), `Quote`, `nit:` toggle, delete
         ├── ConversationView.tsx# Full-height contextual PR conversation tab grouped by Turn, `ConversationTurnRail`, Compact Split resume copy, & harness lock
         ├── ChatPane.tsx        # Single persistent bottom AI composer bar with thread-locked harness badge & `#1/#2` Quote Tray
@@ -129,7 +132,7 @@ flowchart LR
 ```
 
 ### End-to-End Review Lifecycle
-1. **Inbox Triage (`GET /api/inbox`)**: Calls `GitHubProvider.listReviewRequests()`, merges local SQLite `pr_state` + active draft counts, and computes `hasNewCommits` when `lastReviewedSha !== headSha` (falling back to `hasExternalReviewDelta()` using `viewerReviewedSha` / `viewerReviewedAt` vs head commit timestamps when reviewed on GitHub Web). PR detail (`GET /api/prs/...`) also surfaces `mergeable === 'CONFLICTING'` and clickable `failedChecks` (`statusCheckRollup.contexts` filtered to sanitized `https?://` links).
+1. **Inbox Triage (`GET /api/inbox`)**: Calls `GitHubProvider.listReviewRequests()`, merges local SQLite `pr_state` + active draft counts, returns `limit` and `truncated` metadata (backing the sidebar `Load more` button up to the 100-item cap), and computes `hasNewCommits` when `lastReviewedSha !== headSha` (falling back to `hasExternalReviewDelta()` using `viewerReviewedSha` / `viewerReviewedAt` vs head commit timestamps when reviewed on GitHub Web). Returning focus to the browser tab triggers a silent background refresh (30s cooldown, disabled in demo mode) without flashing spinners. PR detail (`GET /api/prs/...`) also surfaces `mergeable === 'CONFLICTING'` and clickable `failedChecks` (`statusCheckRollup.contexts` filtered to sanitized `https?://` links).
    - **Concurrent Jobs & Recovery (`GET /api/jobs`, `health.activeJobs`)**: Active jobs (`review`, `verify`, `chat`, `crosscheck`, `batch`) are exposed by the server with `kind` and `startedAt`. The frontend tracks running/streaming/crosscheck/chat/failure state per `prId` (`job-state.ts`), consumes live `batch_progress` events, hydrates active jobs on reload, and shows `Running`/`Failed` indicators on inbox cards without dropping state when switching PRs.
 2. **Worktree Isolation (`WorktreeManager`)**:
    - Checks user-configured/discovered local clones first, or maintains a bare clone cache under `~/.review-hub/repos/`.

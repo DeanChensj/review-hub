@@ -60,6 +60,19 @@ interface DiffViewerProps {
 }
 
 const NARROW_SPLIT_THRESHOLD_PX = 920;
+const DIFF_VIEW_MODE_STORAGE_KEY = 'rh-diff-view-mode';
+
+function readStoredDiffViewMode(): 'split' | 'unified' {
+  try {
+    const saved = localStorage.getItem(DIFF_VIEW_MODE_STORAGE_KEY);
+    if (saved === 'split' || saved === 'unified') {
+      return saved;
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return 'unified';
+}
 
 function statusBadge(status: DiffFile['status']): { label: string; cls: string } {
   switch (status) {
@@ -125,7 +138,16 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   onUpdateDraft,
   onDeleteDraft,
 }) => {
-  const [preferredMode, setPreferredMode] = useState<'split' | 'unified'>('unified');
+  const [preferredMode, setPreferredMode] = useState<'split' | 'unified'>(
+    readStoredDiffViewMode,
+  );
+  useEffect(() => {
+    try {
+      localStorage.setItem(DIFF_VIEW_MODE_STORAGE_KEY, preferredMode);
+    } catch {
+      // ignore storage quota/access errors
+    }
+  }, [preferredMode]);
   const [containerWidth, setContainerWidth] = useState(0);
   const [collapsedOverrides, setCollapsedOverrides] = useState<
     Record<string, boolean>

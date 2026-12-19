@@ -143,6 +143,8 @@ export async function handleInboxRoutes(
       prs: enriched,
       scope,
       watchedRepos: ctx.config.watchedRepos,
+      limit,
+      truncated: enriched.length >= limit,
     });
     return true;
   }

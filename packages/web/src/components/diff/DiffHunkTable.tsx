@@ -1,28 +1,46 @@
 import type { CommentSide } from '@review-hub/shared';
 import { Plus } from 'lucide-react';
-import React from 'react';
-import type { ParsedDiffLine, SplitDiffRow, WordSegment } from '../../lib/diff.js';
+import React, { useMemo } from 'react';
+import {
+  computeUnifiedWordDiffs,
+  type ParsedDiffLine,
+  type SplitDiffRow,
+  type WordSegment,
+} from '../../lib/diff.js';
 import { DiffQuote, isLineQuoted } from '../../lib/diff-quotes.js';
+import {
+  detectSyntaxLang,
+  mergeWordDiffAndSyntax,
+  type SyntaxLang,
+} from '../../lib/syntax.js';
 
-function renderSegments(
-  segments: WordSegment[] | undefined,
-  fallback: string,
-  highlightVar: string,
+function renderCodeLine(
+  content: string,
+  words: WordSegment[] | undefined,
+  highlightVar: string | null,
+  lang: SyntaxLang | null,
 ) {
-  if (!segments) return fallback;
-  return segments.map((seg, i) =>
-    seg.changed ? (
+  if (!content) return '';
+  const runs = mergeWordDiffAndSyntax(content, words, lang);
+  if (runs.length === 1 && runs[0]!.token === 'plain' && !(runs[0]!.changed && highlightVar)) {
+    return content;
+  }
+  return runs.map((run, i) => {
+    const cls = run.token !== 'plain' ? `rh-syn-${run.token}` : '';
+    const isChanged = run.changed && Boolean(highlightVar);
+    if (!cls && !isChanged) {
+      return <React.Fragment key={i}>{run.text}</React.Fragment>;
+    }
+    return (
       <span
         key={i}
-        style={{ backgroundColor: highlightVar }}
-        className="rounded-[2px]"
+        style={isChanged ? { backgroundColor: highlightVar! } : undefined}
+        className={`${cls}${isChanged ? ' rounded-[2px]' : ''}`}
       >
-        {seg.text}
+        {run.text}
       </span>
-    ) : (
-      <React.Fragment key={i}>{seg.text}</React.Fragment>
-    ),
-  );
+    );
+  });
 }
 
 interface DiffHunkTableProps {
@@ -87,7 +105,14 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
   onLineNumberClick,
   onStartComment,
   renderAttachmentRow,
-}) => (
+}) => {
+  const syntaxLang = useMemo(() => detectSyntaxLang(filePath), [filePath]);
+  const unifiedWordDiffs = useMemo(
+    () => (viewMode === 'unified' ? computeUnifiedWordDiffs(hunkLines) : null),
+    [viewMode, hunkLines],
+  );
+
+  return (
   <div className="border-t border-[var(--rh-border)] first:border-t-0">
     <div className="bg-[var(--rh-surface-2)]/40 px-3 py-1 font-mono text-[11px] text-[var(--rh-muted)]">
       {hunkHeader}
@@ -178,7 +203,16 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                         </button>
                       )}
                       <span className="select-none opacity-60">{prefix}</span>
-                      {line.content}
+                      {renderCodeLine(
+                        line.content,
+                        unifiedWordDiffs?.get(lIdx),
+                        line.type === 'add'
+                          ? 'var(--rh-add-word)'
+                          : line.type === 'del'
+                            ? 'var(--rh-del-word)'
+                            : null,
+                        syntaxLang,
+                      )}
                     </td>
                   </tr>
                   {renderAttachmentRow(
@@ -270,10 +304,11 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                         </button>
                       )}
                       {row.left
-                        ? renderSegments(
-                            row.leftWords,
+                        ? renderCodeLine(
                             row.left.content,
-                            'var(--rh-del-word)',
+                            row.leftWords,
+                            row.left.type === 'del' ? 'var(--rh-del-word)' : null,
+                            syntaxLang,
                           )
                         : ''}
                     </td>
@@ -331,10 +366,11 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                         </button>
                       )}
                       {row.right
-                        ? renderSegments(
-                            row.rightWords,
+                        ? renderCodeLine(
                             row.right.content,
-                            'var(--rh-add-word)',
+                            row.rightWords,
+                            row.right.type === 'add' ? 'var(--rh-add-word)' : null,
+                            syntaxLang,
                           )
                         : ''}
                     </td>
@@ -354,4 +390,5 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
       )}
     </div>
   </div>
-);
+  );
+};

@@ -1,9 +1,31 @@
-import { Check, Code2, Copy, Maximize2, Workflow, X } from 'lucide-react';
-import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  Code2,
+  Copy,
+  Maximize2,
+  RotateCcw,
+  Workflow,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   createSafeMarkdownHtml,
   splitMermaidSegments,
 } from '../lib/markdown.js';
+import {
+  enhanceBeforeAfterMermaid,
+  getMermaidThemeConfig,
+} from '../lib/mermaid-style.js';
+
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 3;
+const ZOOM_STEP = 0.25;
+
+function clampZoom(scale: number): number {
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(scale * 100) / 100));
+}
 
 export function detectMermaidDiagramLabel(code: string): string {
   const lines = code
@@ -30,6 +52,16 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [zoomed, setZoomed] = useState(false);
+  const [zoomScale, setZoomScale] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -40,9 +72,10 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
     void (async () => {
       try {
         const mermaid = (await import('mermaid')).default;
+        const themeConfig = getMermaidThemeConfig(theme);
         mermaid.initialize({
           startOnLoad: false,
-          theme: theme === 'dark' ? 'dark' : 'default',
+          ...themeConfig,
           securityLevel: 'strict',
           flowchart: {
             useMaxWidth: true,
@@ -52,8 +85,18 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
             padding: 10,
           },
         });
+        const enhanced = enhanceBeforeAfterMermaid(code, theme);
         const id = `rh-mermaid-${Math.random().toString(36).slice(2, 10)}`;
-        const rendered = await mermaid.render(id, code);
+        let rendered;
+        try {
+          rendered = await mermaid.render(id, enhanced.code);
+        } catch (renderErr) {
+          if (!enhanced.enhanced) {
+            throw renderErr;
+          }
+          const fallbackId = `rh-mermaid-fb-${Math.random().toString(36).slice(2, 10)}`;
+          rendered = await mermaid.render(fallbackId, code);
+        }
         if (!cancelled) {
           setSvg(rendered.svg);
           setError(null);
@@ -71,15 +114,73 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
 
   useEffect(() => {
     if (!zoomed) return;
+    setZoomScale(1);
+    setPan({ x: 0, y: 0 });
+    setIsDragging(false);
+    dragRef.current = null;
+  }, [zoomed]);
+
+  useEffect(() => {
+    if (!zoomed) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         setZoomed(false);
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        setZoomScale((s) => clampZoom(s + ZOOM_STEP));
+      } else if (e.key === '-') {
+        e.preventDefault();
+        setZoomScale((s) => clampZoom(s - ZOOM_STEP));
+      } else if (e.key === '0') {
+        e.preventDefault();
+        setZoomScale(1);
+        setPan({ x: 0, y: 0 });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [zoomed]);
+
+  const handleResetView = () => {
+    setZoomScale(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.15 : -0.15;
+    setZoomScale((s) => clampZoom(s + delta));
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: pan.x,
+      origY: pan.y,
+    };
+    setIsDragging(true);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    setPan({
+      x: drag.origX + (e.clientX - drag.startX),
+      y: drag.origY + (e.clientY - drag.startY),
+    });
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    setIsDragging(false);
+  };
 
   const handleCopy = () => {
     void navigator.clipboard?.writeText(code).then(() => {
@@ -173,22 +274,92 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
 
       {zoomed && svg && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label={label}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px] sm:p-6"
           onClick={() => setZoomed(false)}
         >
           <div
-            className="rh-popover-in relative max-h-[90vh] max-w-[92vw] overflow-auto rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-6 shadow-[var(--rh-shadow-modal)]"
+            className="rh-popover-in flex h-[88vh] w-[92vw] flex-col overflow-hidden rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] shadow-[var(--rh-shadow-modal)]"
             onClick={(e) => e.stopPropagation()}
           >
-            <button
-              type="button"
-              onClick={() => setZoomed(false)}
-              aria-label="Close zoomed diagram"
-              className="absolute right-3 top-3 rounded-md p-1 text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <Workflow className="h-3.5 w-3.5 shrink-0 text-[var(--rh-accent)]" />
+                <span className="truncate text-xs font-semibold text-[var(--rh-text)]">
+                  {label}
+                </span>
+                <span className="hidden text-[11px] text-[var(--rh-muted)] sm:inline">
+                  Scroll to zoom · Drag to pan
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setZoomScale((s) => clampZoom(s - ZOOM_STEP))}
+                  disabled={zoomScale <= MIN_ZOOM}
+                  title="Zoom out (-)"
+                  aria-label="Zoom out"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] transition hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)] disabled:opacity-40"
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
+                <span className="min-w-[3rem] text-center font-mono text-[11px] tabular-nums text-[var(--rh-text-secondary)]">
+                  {Math.round(zoomScale * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setZoomScale((s) => clampZoom(s + ZOOM_STEP))}
+                  disabled={zoomScale >= MAX_ZOOM}
+                  title="Zoom in (+)"
+                  aria-label="Zoom in"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] transition hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)] disabled:opacity-40"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetView}
+                  title="Reset zoom and position (0)"
+                  aria-label="Reset zoom and position"
+                  className="ml-1 inline-flex h-7 items-center gap-1 rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 text-[11px] font-medium text-[var(--rh-text-secondary)] transition hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span className="hidden sm:inline">Reset</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoomed(false)}
+                  title="Close (Esc)"
+                  aria-label="Close zoomed diagram"
+                  className="ml-1 inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div
+              onWheel={handleWheel}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              className={`relative flex flex-1 touch-none items-center justify-center overflow-hidden bg-[var(--rh-bg)]/40 p-6 select-none ${
+                isDragging ? 'cursor-grabbing' : 'cursor-grab'
+              }`}
             >
-              <X className="h-4 w-4" />
-            </button>
-            <div dangerouslySetInnerHTML={{ __html: svg }} />
+              <div
+                style={{
+                  transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoomScale})`,
+                  transformOrigin: 'center center',
+                }}
+                className={`pointer-events-none will-change-transform [&_svg]:max-h-[75vh] [&_svg]:max-w-[82vw] ${
+                  isDragging ? '' : 'transition-transform duration-75 ease-out'
+                }`}
+                dangerouslySetInnerHTML={{ __html: svg }}
+              />
+            </div>
           </div>
         </div>
       )}

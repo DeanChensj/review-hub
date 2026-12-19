@@ -151,19 +151,21 @@ export async function demoFetchInbox(
   prs: InboxPullRequest[];
   scope?: InboxScope;
   watchedRepos?: string[];
+  limit?: number;
+  truncated?: boolean;
 }> {
   const state = getState();
   const watchedSet = new Set(state.watchedRepos.map((r) => r.toLowerCase()));
-  const prs: InboxPullRequest[] = state.dataset.prs
-    .filter((item) => {
-      if (scope === 'my_repos' && watchedSet.size > 0) {
-        return watchedSet.has(`${item.pr.owner}/${item.pr.repo}`.toLowerCase());
-      }
-      if (scope === 'authored') {
-        return item.pr.author.login === state.dataset.username;
-      }
-      return true;
-    })
+  const matched = state.dataset.prs.filter((item) => {
+    if (scope === 'my_repos' && watchedSet.size > 0) {
+      return watchedSet.has(`${item.pr.owner}/${item.pr.repo}`.toLowerCase());
+    }
+    if (scope === 'authored') {
+      return item.pr.author.login === state.dataset.username;
+    }
+    return true;
+  });
+  const prs: InboxPullRequest[] = matched
     .slice(0, limit)
     .map((item) => {
       const {
@@ -188,7 +190,13 @@ export async function demoFetchInbox(
       };
     });
 
-  return { prs, scope, watchedRepos: [...state.watchedRepos] };
+  return {
+    prs,
+    scope,
+    watchedRepos: [...state.watchedRepos],
+    limit,
+    truncated: matched.length > limit,
+  };
 }
 
 export async function demoAddWatchedRepo(ref: string): Promise<{
