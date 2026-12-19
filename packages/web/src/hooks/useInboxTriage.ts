@@ -302,6 +302,18 @@ export function useInboxTriage({
       }),
     [filteredLocalTargets, groups, collapsedGroups],
   );
+  const visibleOrderedPrs = useMemo(() => {
+    const expanded: InboxPullRequest[] = [];
+    const collapsed: InboxPullRequest[] = [];
+    for (const group of groups) {
+      if (group.key !== '__flat__' && collapsedGroups.has(group.key)) {
+        collapsed.push(...group.prs);
+      } else {
+        expanded.push(...group.prs);
+      }
+    }
+    return [...expanded, ...collapsed];
+  }, [groups, collapsedGroups]);
 
   const isRepoGrouped =
     groupBy === 'repo' && groups.length > 0 && groups[0]?.key !== '__flat__';
@@ -433,6 +445,7 @@ export function useInboxTriage({
     collapsedGroups,
     toggleGroupCollapsed,
     visibleNavTargets,
+    visibleOrderedPrs,
     isRepoGrouped,
     showRepoEyebrow,
     unreviewedFiltered,

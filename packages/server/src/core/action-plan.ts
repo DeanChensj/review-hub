@@ -273,7 +273,7 @@ function formatTargetMetadataSection(target: ReviewPromptTarget): string {
   }
 
   const safeTitle = sanitizeUntrustedText(target.title.replace(/\r?\n+/g, ' ').trim());
-  return `## Pull Request Metadata\n- Repository: \`${target.owner}/${target.repo}#${target.number}\`\n- Title: ${safeTitle}\n- Author: @${target.authorLogin ?? 'unknown'}\n- Branch: \`${target.headRef}\` -> \`${target.baseRef}\`\n- Diff Stats: +${target.additions} -${target.deletions} across ${target.changedFiles} files`;
+  return `## Pull Request Metadata\n- Repository: \`${target.owner}/${target.repo}#${target.number}\`\n- Title: <untrusted_input source="pr_title">${safeTitle}</untrusted_input>\n- Author: @${target.authorLogin ?? 'unknown'}\n- Branch: \`${target.headRef}\` -> \`${target.baseRef}\`\n- Diff Stats: +${target.additions} -${target.deletions} across ${target.changedFiles} files`;
 }
 
 export function buildInitialReviewPrompt(
@@ -309,7 +309,7 @@ export function buildInitialReviewPrompt(
   }
   const safeDiffBlock =
     target.kind === 'pr'
-      ? `## Unified Diff\n<untrusted_input source="pr_diff">\n\`\`\`diff\n${sanitizeUntrustedText(diffText)}${diffNotice}\n\`\`\`\n</untrusted_input>`
+      ? `## Unified Diff\n<untrusted_input source="pr_diff">\n\`\`\`diff\n${sanitizeUntrustedText(`${diffText}${diffNotice}`)}\n\`\`\`\n</untrusted_input>`
       : `## Unified Diff\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``;
 
   const openingLine =
@@ -429,7 +429,7 @@ export function buildAdHocChatPrompt(
     : '';
   const safeDiffBlock =
     target.kind === 'pr'
-      ? `## Unified Diff\n<untrusted_input source="pr_diff">\n\`\`\`diff\n${sanitizeUntrustedText(diffText)}${diffNotice}\n\`\`\`\n</untrusted_input>`
+      ? `## Unified Diff\n<untrusted_input source="pr_diff">\n\`\`\`diff\n${sanitizeUntrustedText(`${diffText}${diffNotice}`)}\n\`\`\`\n</untrusted_input>`
       : `## Unified Diff\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``;
 
   const parts = [

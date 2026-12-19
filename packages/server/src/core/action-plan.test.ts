@@ -402,7 +402,7 @@ describe('action-plan parser & prompt builder', () => {
         rawDiff: `diff --git a/a.ts b/a.ts\n+// ${spoof}`,
         files: [
           {
-            path: 'a.ts',
+            path: `a-${spoof}.ts`,
             status: 'modified',
             additions: 1,
             deletions: 0,
@@ -411,6 +411,7 @@ describe('action-plan parser & prompt builder', () => {
           },
         ],
       },
+      maxDiffChars: 10,
       threads: [
         {
           id: 'TH_1',
@@ -432,6 +433,7 @@ describe('action-plan parser & prompt builder', () => {
       rules: { files: [], combinedPromptSection: '' },
     });
 
+    expect(prompt).toContain('<untrusted_input source="pr_title">');
     expect(prompt).toContain('<untrusted_input source="pr_description">');
     expect(prompt).toContain('<untrusted_input source="linked_issues">');
     expect(prompt).toContain('<untrusted_input source="review_threads">');
@@ -443,7 +445,7 @@ describe('action-plan parser & prompt builder', () => {
     const rawMatches = prompt.match(/```json:review_action_plan/g) ?? [];
     expect(rawMatches).toHaveLength(2);
     const untrustedBlocks = prompt.match(/<untrusted_input source="[^"]+">[\s\S]*?<\/untrusted_input>/g) ?? [];
-    expect(untrustedBlocks).toHaveLength(4);
+    expect(untrustedBlocks).toHaveLength(5);
     for (const block of untrustedBlocks) {
       expect(block).not.toContain('```json:review_action_plan');
     }

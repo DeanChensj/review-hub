@@ -48,7 +48,7 @@ export function App() {
     onAddLocalRepo: hub.handleAddLocalRepo,
   });
   hub.visibleNavTargetsRef.current = triage.visibleNavTargets;
-  hub.orderedPrsRef.current = triage.filteredSorted;
+  hub.orderedPrsRef.current = triage.visibleOrderedPrs;
   const isDemo = isStaticDemoMode() || Boolean(hub.health?.demoMode);
   const localBundle = hub.bundle && isLocalBundle(hub.bundle) ? hub.bundle : null;
   const prBundle = hub.bundle && !isLocalBundle(hub.bundle) ? hub.bundle : null;

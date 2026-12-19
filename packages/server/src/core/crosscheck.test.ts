@@ -151,4 +151,68 @@ describe('crosscheck similarity clustering', () => {
       ),
     ).toEqual({ matched: true, score: 1 });
   });
+
+  it('clusters semantically similar Chinese review comments using CJK bigrams and separates unrelated ones', () => {
+    const similar = clusterCrossCheckFindings([
+      {
+        harnessId: 'agy',
+        comments: [
+          {
+            file: 'src/user.ts',
+            line: 18,
+            side: 'RIGHT',
+            severity: 'nit',
+            message: '缺少空值检查，可能导致空指针异常',
+          },
+        ],
+      },
+      {
+        harnessId: 'codex',
+        comments: [
+          {
+            file: 'src/user.ts',
+            line: 19,
+            side: 'RIGHT',
+            severity: 'blocking',
+            message: '这里未做空值校验，会触发空指针异常',
+          },
+        ],
+      },
+    ]);
+
+    expect(similar.consensusFindings).toHaveLength(1);
+    expect(similar.singleHarnessFindings).toHaveLength(0);
+    expect(similar.consensusFindings[0]?.harnessIds).toEqual(['agy', 'codex']);
+    expect(similar.consensusFindings[0]?.severity).toBe('blocking');
+
+    const unrelated = clusterCrossCheckFindings([
+      {
+        harnessId: 'claude',
+        comments: [
+          {
+            file: 'src/db.ts',
+            line: 30,
+            side: 'RIGHT',
+            severity: 'blocking',
+            message: '存在 SQL 注入风险，请改用参数化查询',
+          },
+        ],
+      },
+      {
+        harnessId: 'codex',
+        comments: [
+          {
+            file: 'src/db.ts',
+            line: 30,
+            side: 'RIGHT',
+            severity: 'style',
+            message: '建议把临时变量名改得更具可读性',
+          },
+        ],
+      },
+    ]);
+
+    expect(unrelated.consensusFindings).toHaveLength(0);
+    expect(unrelated.singleHarnessFindings).toHaveLength(2);
+  });
 });

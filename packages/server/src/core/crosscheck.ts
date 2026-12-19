@@ -56,11 +56,26 @@ const SEVERITY_RANK: Record<CommentSeverity, number> = {
 };
 
 export function tokenizeFindingMessage(text: string): Set<string> {
-  const parts = text
-    .toLowerCase()
-    .split(/[^a-z0-9_\u4e00-\u9fff]+/)
-    .filter((token) => token.length >= 2 && !STOPWORDS.has(token));
-  return new Set(parts);
+  const lower = text.toLowerCase();
+  const tokens = new Set<string>();
+
+  for (const match of lower.matchAll(/[a-z0-9_]+/g)) {
+    const word = match[0];
+    if (word.length >= 2 && !STOPWORDS.has(word)) {
+      tokens.add(word);
+    }
+  }
+
+  for (const match of lower.matchAll(/[\u4e00-\u9fff]+/g)) {
+    const run = match[0];
+    if (run.length >= 2) {
+      for (let i = 0; i <= run.length - 2; i++) {
+        tokens.add(run.slice(i, i + 2));
+      }
+    }
+  }
+
+  return tokens;
 }
 
 export function computeFindingSimilarity(

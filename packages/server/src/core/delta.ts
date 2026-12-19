@@ -177,7 +177,7 @@ export function buildDeltaVerifyPrompt(
   const safeTitle = sanitizeUntrustedText(target.title.replace(/\r?\n+/g, ' ').trim());
   const metadataSection = isLocal
     ? `## Local Workspace Context\n- Repository: \`${target.repoName ?? target.title}\`\n- Branch: \`${target.headRef}\` (base: \`${target.baseRef}\`)\n- Previously Reviewed Snapshot: \`${input.lastReviewedSha}\`\n- Current Snapshot: \`${target.headSha}\``
-    : `## Pull Request Context\n- Repository: \`${target.owner}/${target.repo}#${target.number}\`\n- Title: ${safeTitle}\n- Previously Reviewed SHA: \`${input.lastReviewedSha}\`\n- New Head SHA: \`${target.headSha}\``;
+    : `## Pull Request Context\n- Repository: \`${target.owner}/${target.repo}#${target.number}\`\n- Title: <untrusted_input source="pr_title">${safeTitle}</untrusted_input>\n- Previously Reviewed SHA: \`${input.lastReviewedSha}\`\n- New Head SHA: \`${target.headSha}\``;
 
   const verifyStep1 = isLocal
     ? '1. Verify each prior self-review finding above against the current local files on disk. Omit findings that are now fixed from `draft_comments`.'
@@ -185,7 +185,7 @@ export function buildDeltaVerifyPrompt(
 
   const safeDiffBlock = isLocal
     ? `${diffHeader}\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``
-    : `${diffHeader}\n<untrusted_input source="pr_diff">\n\`\`\`diff\n${sanitizeUntrustedText(diffText)}${diffNotice}\n\`\`\`\n</untrusted_input>`;
+    : `${diffHeader}\n<untrusted_input source="pr_diff">\n\`\`\`diff\n${sanitizeUntrustedText(`${diffText}${diffNotice}`)}\n\`\`\`\n</untrusted_input>`;
 
   const parts = [
     `You are performing a strict, read-only **Delta Verify Fixes** re-review ${isLocal ? `on the local workspace (snapshot \`${target.headSha}\`)` : `in an isolated worktree checked out at the new HEAD \`${target.headSha}\``}.`,

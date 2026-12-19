@@ -295,6 +295,10 @@ export function useReviewHub() {
   const orderedPrsRef = useRef<InboxPullRequest[] | null>(null);
   const handleRunReviewRef = useRef<() => Promise<void>>(async () => {});
   const isReviewBusyRef = useRef(false);
+  const isCleanLocalTargetRef = useRef(false);
+  isCleanLocalTargetRef.current = Boolean(
+    bundle && isLocalBundle(bundle) && bundle.target.changedFiles === 0,
+  );
   const inboxRequestIdRef = useRef(0);
   const bundleRequestIdRef = useRef(0);
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1191,15 +1195,25 @@ export function useReviewHub() {
         setShowPrecisionStats(false);
         return;
       }
+      if (isEditableElement(e.target) || e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
+      if (
+        e.key === '?' &&
+        showShortcuts &&
+        publishMode === null &&
+        !showPrecisionStats
+      ) {
+        e.preventDefault();
+        setShowShortcuts(false);
+        return;
+      }
       const hasOpenModal =
         publishMode !== null ||
         showShortcuts ||
         showPrecisionStats ||
         Boolean(document.querySelector('[role="dialog"]'));
       if (hasOpenModal) {
-        return;
-      }
-      if (isEditableElement(e.target) || e.metaKey || e.ctrlKey || e.altKey) {
         return;
       }
       if (e.key === 'j' || e.key === 'k') {
@@ -1229,7 +1243,12 @@ export function useReviewHub() {
         if (nextItem) {
           setSelectedRef(nextItem);
         }
-      } else if (e.key === 'r' && selectedRef && !isReviewBusyRef.current) {
+      } else if (
+        e.key === 'r' &&
+        selectedRef &&
+        !isReviewBusyRef.current &&
+        !isCleanLocalTargetRef.current
+      ) {
         e.preventDefault();
         void handleRunReviewRef.current();
       } else if (e.key === 's' && selectedRef) {
