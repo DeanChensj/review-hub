@@ -61,6 +61,10 @@ export function App() {
     hub.enabledDraftCount === 0 &&
     hub.verdict === 'LGTM' &&
     hub.capabilities.canApprove;
+  const showStickyBar =
+    hub.drafts.length > 0 ||
+    (hub.capabilities.defaultPerspective === 'self' &&
+      hub.unresolvedThreadCount > 0);
   const defaultPublishAction = isLgtmApprove
     ? 'APPROVE'
     : hub.verdict === 'Needs Work'
@@ -459,6 +463,8 @@ export function App() {
               lastReviewedSha={hub.bundle.deltaInfo?.lastReviewedSha ?? null}
               onVerifyFixes={hub.handleVerifyFixes}
               onRunReview={hub.handleRunReview}
+              reviewFocus={hub.reviewFocus}
+              onChangeReviewFocus={hub.handleChangeReviewFocus}
               onCancelReview={hub.handleCancelActive}
               onRunCrossCheck={hub.handleRunCrossCheck}
               localTarget={localBundle?.target ?? null}
@@ -499,6 +505,8 @@ export function App() {
                   lastJobError={hub.currentJobError}
                   deltaInfo={hub.bundle.deltaInfo ?? null}
                   onRunReview={hub.handleRunReview}
+                  reviewFocus={hub.reviewFocus}
+                  onChangeReviewFocus={hub.handleChangeReviewFocus}
                   onVerifyFixes={hub.handleVerifyFixes}
                   onRetryWithHarness={hub.handleRetryWithHarness}
                   streamingText={hub.streamingText}
@@ -564,7 +572,7 @@ export function App() {
               onRemoveQuote={hub.handleRemoveQuote}
               onClearQuotes={hub.handleClearQuotes}
               inlineAction={
-                !localBundle && hub.drafts.length === 0 ? (
+                !localBundle && !showStickyBar ? (
                   <button
                     type="button"
                     onClick={() => hub.setPublishMode('publish')}
@@ -588,12 +596,17 @@ export function App() {
               onCancel={hub.handleCancelActive}
             />
 
-            {hub.drafts.length > 0 && (
+            {showStickyBar && (
               <PrivateStickyBar
                 enabledCount={hub.enabledDraftCount}
                 totalCount={hub.drafts.length}
                 verdict={hub.verdict}
                 capabilities={hub.capabilities}
+                unresolvedThreadCount={hub.unresolvedThreadCount}
+                includeThreadsInFixPrompt={hub.includeThreadsInFixPrompt}
+                onToggleIncludeThreadsInFixPrompt={
+                  hub.setIncludeThreadsInFixPrompt
+                }
                 onSavePending={() => hub.setPublishMode('pending')}
                 onPublish={() => hub.setPublishMode('publish')}
                 onCopyFixPrompt={() => void hub.handleCopyFixPrompt()}

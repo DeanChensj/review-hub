@@ -451,4 +451,60 @@ describe('action-plan parser & prompt builder', () => {
     }
     expect(prompt).toContain('Security boundary:');
   });
+
+  it('includes Reviewer Focus Instructions when focus is provided and omits it when blank', () => {
+    const baseInput = {
+      pr: {
+        id: 'github:acme/app#10',
+        forge: 'github' as const,
+        owner: 'acme',
+        repo: 'app',
+        number: 10,
+        title: 'Add lock helper',
+        url: 'https://github.com/acme/app/pull/10',
+        state: 'OPEN' as const,
+        isDraft: false,
+        author: { login: 'alice' },
+        baseRef: 'main',
+        headRef: 'feat/lock',
+        baseSha: '1111111',
+        headSha: '2222222',
+        additions: 10,
+        deletions: 2,
+        changedFiles: 1,
+        ciStatus: 'SUCCESS' as const,
+        reviewState: 'NONE' as const,
+        createdAt: '2026-12-17T00:00:00Z',
+        updatedAt: '2026-12-17T00:00:00Z',
+        labels: [],
+        body: 'Lock refactor',
+        nodeId: 'PR_10',
+        commitsCount: 1,
+      },
+      diff: {
+        prId: 'github:acme/app#10',
+        baseSha: '1111111',
+        headSha: '2222222',
+        rawDiff: 'diff --git a/lock.ts b/lock.ts\n+export const lock = () => {};',
+        files: [],
+      },
+      threads: [],
+      rules: { files: [], combinedPromptSection: '' },
+    };
+
+    const withFocus = buildInitialReviewPrompt({
+      ...baseInput,
+      focus: 'Check race conditions and ignore test boilerplate.',
+    });
+    expect(withFocus).toContain('## Reviewer Focus Instructions');
+    expect(withFocus).toContain(
+      'Check race conditions and ignore test boilerplate.',
+    );
+
+    const blankFocus = buildInitialReviewPrompt({
+      ...baseInput,
+      focus: '   \n  ',
+    });
+    expect(blankFocus).not.toContain('## Reviewer Focus Instructions');
+  });
 });

@@ -79,7 +79,7 @@ packages/
     │   ├── diff.ts             # Unified/split intraline word-diff helpers & file tree builder
     │   ├── diff-quotes.ts      # `#1/#2` numbered diff quote helpers & prompt composer
     │   ├── empty-guard.ts      # Empty inbox state classifier & active filter guidance helper
-    │   ├── fix-prompt.ts       # High-signal Markdown Fix Prompt generator for self-review handoff
+    │   ├── fix-prompt.ts       # High-signal Markdown Fix Prompt generator (incl. optional unresolved GitHub review threads for `My PRs`)
     │   ├── format-meta.ts      # T-shirt size tiers, relative timestamps, & stacked-base detection
     │   ├── inbox-view.ts       # Structured search query parser (`author:`, `ai:`, `size:`, `is:`), stack map, filter/sort/group
     │   ├── job-state.ts        # Per-`prId` concurrent job state, active-job hydration, & `batch_progress` reducers
@@ -93,7 +93,7 @@ packages/
         ├── ReviewInbox.tsx     # Pure collapsible PR & Local workspace queue sidebar (incl. truncation banner & Load more)
         ├── inbox/              # `InboxTriageBar` (human turn-taking pills `Needs Review`/`Waiting`/`Approved`/`All`, structured search, `Verdict`/`Size` filters, view/watched-repos popover, open/refresh), `EmptyResultGuard`, `InboxLocalCard`, `InboxPrCard` (size, age, stack badge, `Approved` & `AI:` badges)
         ├── TargetDetailHeader.tsx # Calm 2-row PR/Local triage header (size, `Conflict` & clickable failed CI checks, metadata strip, session copy, Star)
-        ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, Copy report, Local context pill, single Engine/Model picker, Run Review / Verify Fixes / Compare popover
+        ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, Copy report, Local context pill, single Engine/Model/Pre-Review Focus/Compare popover, Run Review / Verify Fixes
         ├── ModelSelector.tsx   # Lazy-loaded native model select with L2 Custom model fallback
         ├── ReviewReportView.tsx# Persistent failure recovery banner (`Retry` / `Switch Engine`), verdict/risk/Delta cards, Cross-Check consensus, single tool trace, Action Plan
         ├── ConversationTurnRail.tsx # Floating right-edge conversation turn progress tick rail (`N/M`) with hover mini-TOC popover
@@ -104,7 +104,7 @@ packages/
         ├── InlineDraftStrip.tsx# Live checkbox toggle, inline edit, collapsible multi-agent original compare/switch (`harnessMessages`), `Quote`, `nit:` toggle, delete
         ├── ConversationView.tsx# Full-height contextual PR conversation tab grouped by Turn, `ConversationTurnRail`, Compact Split resume copy, & harness lock
         ├── ChatPane.tsx        # Single persistent bottom AI composer bar with thread-locked harness badge & `#1/#2` Quote Tray
-        ├── PrivateStickyBar.tsx# Capability-driven bar (`Copy Fix Prompt` for local/self, Pending/Publish for PRs)
+        ├── PrivateStickyBar.tsx# Capability-driven bar (`Copy Fix Prompt` + optional unresolved GH threads toggle for self-review PRs, Pending/Publish for PRs)
         ├── PublishModal.tsx    # Confirm Pending or Publish/Approve + AI-suggested thread resolution
         ├── PrecisionStatsPanel.tsx # 100% local per-harness acceptance telemetry modal
         ├── ShortcutsModal.tsx  # Keyboard shortcuts overlay
@@ -145,7 +145,7 @@ flowchart LR
    - Streams `text_delta`, `tool_call`, `permission_request`, `session_id`, `done`, and `error` events over SSE (`/api/events`).
    - Persists compact `toolTrace` entries alongside the session for collapsible post-review inspection.
 5. **Structured Output Parsing (`action-plan.ts`)**:
-   - Every initial review and delta verification prompt ends with a fenced ```` ```json:review_action_plan ```` block containing `verdict`, `risk`, `summary`, `draft_comments`, and optional `resolve_thread_ids`.
+   - Every initial review and delta verification prompt ends with a fenced ```` ```json:review_action_plan ```` block containing `verdict`, `risk`, `summary`, `draft_comments`, and optional `resolve_thread_ids`. Initial review and Cross-Check endpoints (`/review`, `/crosscheck`) also accept an optional `focus` string (≤ 2000 chars) injected as trusted `## Reviewer Focus Instructions`.
    - Follow-up and direct PR chat (`POST /api/prs/:owner/:repo/:number/chat`, `mode: 'chat'`, resuming via `POST /api/sessions/:id/followup`) ask the agent to emit `json:review_action_plan` **only** when findings, verdict, or risk actually change; plain-prose answers preserve the existing action plan, drafts, and `lastReviewedSha` / PR state.
    - Uses a string/escape-aware character state machine rather than a naive regex so embedded triple-backtick code fences inside a comment's JSON string never terminate extraction early.
    - Reconciles `draft_comments` against existing active drafts without overwriting manual edits or toggled-off items.
@@ -206,7 +206,7 @@ All agent integrations implement `HarnessDriver` (`startSession` + optional `sen
 - Uses 3-tier progressive loading: **L1** (`GET /api/local/targets` runs concurrent lightweight `git status -z` + `git diff --numstat` without reading untracked file bodies or generating full patches, filtering out clean working trees with `changedFiles === 0` from the inbox list while keeping discovered workspace paths registered for direct inspection/refresh), **L2** (`GET /api/local/targets/:workspaceId` computes the full unified diff, synthetic untracked patches, and deterministic `snapshotId`), and **L3** (`GET /api/local/targets/:workspaceId/refs` lazily lists base ref candidates when the Toolbar context popover opens).
 - Defaults to `Branch` (`mergeBase...WORKTREE` combining commits + staged + unstaged + untracked files) on feature branches with commits ahead, or `Uncommitted` (`HEAD -> WORKTREE`) on the default branch (`staged` available via CLI `--staged`).
 - Computes deterministic `snapshotId = sha256(mode + baseSha + headSha + rawDiff)` so existing SQLite `pr_state`, Cross-Check, `#1/#2` diff quotes, follow-up Q&A (`review_sessions.workspace_path`), Delta `Verify Fixes`, and precision stats all work identically without GitHub auth.
-- Runs agents strictly read-only on the local workspace directory and replaces publish actions with **`Copy Fix Prompt`** (also shown on your own GitHub PRs, where self-`APPROVE` is disabled).
+- Runs agents strictly read-only on the local workspace directory and replaces publish actions with **`Copy Fix Prompt`** (also shown on your own GitHub PRs, where self-`APPROVE` is disabled and unresolved GitHub review threads can be included via toggle).
 
 ---
 

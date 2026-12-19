@@ -86,6 +86,7 @@ export interface BuildInitialReviewPromptInput {
   pr?: PullRequestDetail;
   target?: ReviewPromptTarget;
   perspective?: ReviewPerspective;
+  focus?: string;
   diff: PullRequestDiff;
   threads: ReviewThread[];
   rules: DiscoverRepoRulesResult;
@@ -324,6 +325,10 @@ export function buildInitialReviewPrompt(
       ? '## Self-Review Focus\nPrioritize real bugs, edge cases, regressions, missing tests, accidental debug leftovers (e.g., stray `console.log`, temporary TODOs, unintended edits), and anything a senior reviewer would request changes on. Write each comment so the author or a coding agent can act on it directly.'
       : '';
 
+  const reviewerFocusSection = input.focus?.trim()
+    ? `## Reviewer Focus Instructions\nPrioritize the following reviewer-specified focus areas during this review:\n${input.focus.trim()}`
+    : '';
+
   const prBodySection = target.body?.trim()
     ? target.kind === 'pr'
       ? `## PR Description\n${wrapUntrustedInput('pr_description', target.body.trim())}`
@@ -336,6 +341,7 @@ export function buildInitialReviewPrompt(
     target.kind === 'pr' ? UNTRUSTED_INPUT_POLICY : '',
     formatTargetMetadataSection(target),
     selfReviewFocus,
+    reviewerFocusSection,
     prBodySection,
     formatLinkedIssuesSection(target.linkedIssues),
     input.rules.combinedPromptSection,
