@@ -420,6 +420,7 @@ export const ReviewHubConfigSchema = z.object({
   harnessCommands: z.record(z.string(), z.string().trim().min(1)).optional(),
   linkedRepos: z.record(z.string(), z.string()).default({}),
   watchedRepos: z.array(z.string()).default([]),
+  localRepos: z.array(z.string().trim().min(1)).default([]),
   customAcpHarnesses: z.array(CustomAcpHarnessConfigSchema).default([]),
   rubricGlobs: z
     .array(z.string())
@@ -428,6 +429,49 @@ export const ReviewHubConfigSchema = z.object({
   extraSkillDirs: z.array(z.string().trim().min(1)).optional(),
 });
 export type ReviewHubConfig = z.infer<typeof ReviewHubConfigSchema>;
+
+export const LocalDiffModeSchema = z.enum(['branch', 'uncommitted', 'staged']);
+export type LocalDiffMode = z.infer<typeof LocalDiffModeSchema>;
+
+export const ReviewPerspectiveSchema = z.enum(['peer', 'self']);
+export type ReviewPerspective = z.infer<typeof ReviewPerspectiveSchema>;
+
+export const ReviewCapabilitiesSchema = z.object({
+  canPublishToForge: z.boolean(),
+  canResolveThreads: z.boolean(),
+  canRefreshDiff: z.boolean(),
+  canApprove: z.boolean(),
+  defaultPerspective: ReviewPerspectiveSchema,
+});
+export type ReviewCapabilities = z.infer<typeof ReviewCapabilitiesSchema>;
+
+export const LocalWorkspaceTargetSchema = z.object({
+  id: z.string(),
+  workspaceId: z.string(),
+  repoName: z.string(),
+  repoPath: z.string(),
+  isWorktree: z.boolean(),
+  branch: z.string(),
+  baseRef: z.string(),
+  baseSha: z.string(),
+  headSha: z.string(),
+  snapshotId: z.string(),
+  diffMode: LocalDiffModeSchema,
+  availableDiffModes: z.array(LocalDiffModeSchema),
+  aheadCount: z.number().int().nonnegative(),
+  dirtyFileCount: z.number().int().nonnegative(),
+  untrackedFileCount: z.number().int().nonnegative(),
+  additions: z.number().int().nonnegative(),
+  deletions: z.number().int().nonnegative(),
+  changedFiles: z.number().int().nonnegative(),
+  isDefaultBranch: z.boolean(),
+  updatedAt: z.string(),
+});
+export type LocalWorkspaceTarget = z.infer<typeof LocalWorkspaceTargetSchema>;
+
+export function isLocalTargetId(id: string): boolean {
+  return id.startsWith('local:');
+}
 
 export function makePrId(owner: string, repo: string, number: number): string {
   return `github:${owner}/${repo}#${number}`;

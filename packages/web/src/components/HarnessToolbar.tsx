@@ -1,17 +1,22 @@
 import type {
   HarnessInfo,
   HarnessModelOption,
+  LocalDiffMode,
+  LocalWorkspaceTarget,
   ReviewVerdict,
 } from '@review-hub/shared';
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   FileCode2,
   FileText,
+  GitBranch,
   GitCompareArrows,
   Loader2,
   Play,
+  RefreshCw,
   Square,
   XCircle,
 } from 'lucide-react';
@@ -46,6 +51,14 @@ interface HarnessToolbarProps {
   onRunReview: () => Promise<void>;
   onCancelReview: () => Promise<void>;
   onRunCrossCheck: (harnessIds: string[]) => Promise<void>;
+  localTarget?: LocalWorkspaceTarget | null;
+  localRefs?: string[];
+  localRefsLoading?: boolean;
+  bundleLoading?: boolean;
+  onEnsureLocalRefs?: (workspaceId: string) => void;
+  onChangeLocalDiffMode?: (mode: LocalDiffMode) => void;
+  onChangeLocalBaseRef?: (baseRef: string | undefined) => void;
+  onRefreshLocalTarget?: () => Promise<void>;
 }
 
 function verdictDotClass(verdict: ReviewVerdict | null): string {
@@ -87,11 +100,21 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   onRunReview,
   onCancelReview,
   onRunCrossCheck,
+  localTarget = null,
+  localRefs = [],
+  localRefsLoading = false,
+  bundleLoading = false,
+  onEnsureLocalRefs,
+  onChangeLocalDiffMode,
+  onChangeLocalBaseRef,
+  onRefreshLocalTarget,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [localMenuOpen, setLocalMenuOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [pickedHarnesses, setPickedHarnesses] = useState<string[]>([]);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const localPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const availableHarnesses = useMemo(
     () => harnesses.filter((h) => h.available),
@@ -107,6 +130,37 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
       setPickedHarnesses([]);
     }
   }, [menuOpen]);
+
+  useEffect(() => {
+    if (!localMenuOpen) return;
+    if (localTarget && onEnsureLocalRefs) {
+      onEnsureLocalRefs(localTarget.workspaceId);
+    }
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        localPopoverRef.current &&
+        !localPopoverRef.current.contains(e.target as Node)
+      ) {
+        setLocalMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
+        setLocalMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [localMenuOpen, localTarget, onEnsureLocalRefs]);
+
+  useEffect(() => {
+    setLocalMenuOpen(false);
+  }, [localTarget?.workspaceId]);
 
   useEffect(() => {
     if (!menuOpen || !selectedHarnessAvailable) return;
@@ -203,8 +257,143 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
         </button>
       </nav>
 
-      {/* Split Button [▷ Run Review ▾] */}
-      <div className="flex items-center gap-2">
+      {/* Split Button [▷ Run Review ▾] + Optional Local Context Pill */}
+      <div className="flex min-w-0 items-center gap-1.5">
+        {localTarget && (
+          <div className="flex min-w-0 items-center gap-1">
+            <div className="relative min-w-0" ref={localPopoverRef}>
+              <button
+                type="button"
+                onClick={() => setLocalMenuOpen((o) => !o)}
+                aria-haspopup="menu"
+                aria-expanded={localMenuOpen}
+                title={`Diff scope: ${localTarget.diffMode} · base: ${localTarget.baseRef}`}
+                className={`inline-flex h-7 max-w-[200px] items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition ${
+                  localMenuOpen
+                    ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-text)]'
+                    : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
+                }`}
+              >
+                <GitBranch className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
+                <span className="truncate font-mono text-[10.5px]">
+                  {localTarget.diffMode === 'branch'
+                    ? 'Branch'
+                    : localTarget.diffMode === 'staged'
+                      ? 'Staged'
+                      : 'Uncommitted'}
+                </span>
+                <ChevronDown className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
+              </button>
+
+              {localMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Local diff options"
+                  className="rh-popover-in absolute right-0 top-full z-40 mt-1.5 w-64 rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-3 text-xs shadow-[var(--rh-shadow-popover)]"
+                >
+                  <div className="space-y-3">
+                    <div>
+                      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
+                        Diff Scope
+                      </div>
+                      {localTarget.availableDiffModes.length > 1 ? (
+                        <div className="grid grid-cols-2 gap-1 rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] p-0.5">
+                          {localTarget.availableDiffModes.map((mode) => {
+                            const active = localTarget.diffMode === mode;
+                            return (
+                              <button
+                                key={mode}
+                                type="button"
+                                onClick={() => {
+                                  onChangeLocalDiffMode?.(mode);
+                                  setLocalMenuOpen(false);
+                                }}
+                                className={`rounded px-2 py-1 text-[11px] font-medium transition ${
+                                  active
+                                    ? 'bg-[var(--rh-surface)] text-[var(--rh-text)] shadow-xs'
+                                    : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
+                                }`}
+                              >
+                                {mode === 'branch' ? 'Branch' : 'Uncommitted'}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-[11px] text-[var(--rh-muted)]">
+                          {localTarget.isDefaultBranch
+                            ? 'Uncommitted changes on default branch'
+                            : 'No commits ahead of base — showing uncommitted changes'}
+                        </div>
+                      )}
+                    </div>
+
+                    {!localTarget.isDefaultBranch && (
+                      <div>
+                        <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
+                          <span>Base Ref</span>
+                          <span className="font-mono normal-case text-[var(--rh-text-secondary)]">
+                            {localTarget.baseRef}
+                          </span>
+                        </div>
+                        <div className="max-h-40 space-y-0.5 overflow-y-auto rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] p-1">
+                          {localRefsLoading ? (
+                            <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11px] text-[var(--rh-muted)]">
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                              Loading refs…
+                            </div>
+                          ) : localRefs.length === 0 ? (
+                            <div className="px-2 py-1.5 text-[11px] text-[var(--rh-muted)]">
+                              No other base refs found
+                            </div>
+                          ) : (
+                            localRefs.map((ref) => {
+                              const active = ref === localTarget.baseRef;
+                              return (
+                                <button
+                                  key={ref}
+                                  type="button"
+                                  onClick={() => {
+                                    onChangeLocalBaseRef?.(ref);
+                                    setLocalMenuOpen(false);
+                                  }}
+                                  className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left font-mono text-[11px] transition ${
+                                    active
+                                      ? 'bg-[var(--rh-accent-soft)] font-medium text-[var(--rh-accent)]'
+                                      : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
+                                  }`}
+                                >
+                                  <span className="truncate">{ref}</span>
+                                  {active && <Check className="h-3 w-3 shrink-0" />}
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {onRefreshLocalTarget && (
+              <button
+                type="button"
+                onClick={() => void onRefreshLocalTarget()}
+                disabled={bundleLoading}
+                title="Refresh local diff"
+                aria-label="Refresh local diff"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-muted)] transition hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${bundleLoading ? 'animate-spin' : ''}`}
+                />
+              </button>
+            )}
+          </div>
+        )}
+
         {progressEntries.length > 0 && (
           <div className="hidden items-center gap-1.5 rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-0.5 text-[10px] font-mono sm:inline-flex">
             {progressEntries.map(([hid, st]) => (

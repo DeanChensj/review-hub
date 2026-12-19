@@ -4,12 +4,15 @@ import type {
   HarnessModelOption,
   HarnessPrecisionStats,
   InboxScope,
+  LocalDiffMode,
+  LocalWorkspaceTarget,
   PrLocalState,
   PublishReviewAction,
   PublishReviewResult,
   PullRequestDetail,
   PullRequestDiff,
   PullRequestSummary,
+  ReviewCapabilities,
   ReviewHubConfig,
   ReviewSession,
   ReviewThread,
@@ -50,7 +53,15 @@ export interface HealthResponse {
   config: ReviewHubConfig;
 }
 
+export interface InboxLocalTarget extends LocalWorkspaceTarget {
+  localState: PrLocalState | null;
+  activeDraftCount: number;
+  hasNewChanges: boolean;
+  pinned: boolean;
+}
+
 export interface PullRequestBundleResponse {
+  kind?: 'pr';
   pr: PullRequestDetail;
   diff: PullRequestDiff;
   threads: ReviewThread[];
@@ -60,6 +71,28 @@ export interface PullRequestBundleResponse {
   drafts: DraftComment[];
   deltaInfo?: DeltaInfo;
   suggestedResolveThreadIds?: string[];
+  capabilities?: ReviewCapabilities;
+}
+
+export interface LocalTargetBundleResponse {
+  kind: 'local';
+  target: LocalWorkspaceTarget;
+  diff: PullRequestDiff;
+  threads: ReviewThread[];
+  localState: PrLocalState | null;
+  sessions: ReviewSession[];
+  messagesBySession: Record<string, SessionMessage[]>;
+  drafts: DraftComment[];
+  deltaInfo?: DeltaInfo;
+  capabilities: ReviewCapabilities;
+}
+
+export type ReviewBundle = PullRequestBundleResponse | LocalTargetBundleResponse;
+
+export function isLocalBundle(
+  bundle: ReviewBundle,
+): bundle is LocalTargetBundleResponse {
+  return bundle.kind === 'local';
 }
 
 export type ServerStreamEvent =
@@ -144,6 +177,168 @@ export function fetchInbox(
   if (isStaticDemoMode()) return demoApi.demoFetchInbox(limit, scope);
   return apiRequest(
     `/api/inbox?limit=${limit}&scope=${encodeURIComponent(scope)}`,
+  );
+}
+
+export function fetchLocalTargets(): Promise<{
+  targets: InboxLocalTarget[];
+  localRepos: string[];
+}> {
+  if (isStaticDemoMode()) return demoApi.demoFetchLocalTargets();
+  return apiRequest('/api/local/targets');
+}
+
+export function addLocalRepo(repoPath: string): Promise<{
+  added: string;
+  workspaceId: string;
+  targets: InboxLocalTarget[];
+  localRepos: string[];
+}> {
+  if (isStaticDemoMode()) return demoApi.demoAddLocalRepo(repoPath);
+  return apiRequest('/api/local/repos', {
+    method: 'POST',
+    body: JSON.stringify({ path: repoPath }),
+  });
+}
+
+export function removeLocalRepo(workspaceId: string): Promise<{
+  removed: string;
+  localRepos: string[];
+}> {
+  if (isStaticDemoMode()) return demoApi.demoRemoveLocalRepo(workspaceId);
+  return apiRequest(`/api/local/repos/${encodeURIComponent(workspaceId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function fetchLocalTargetRefs(
+  workspaceId: string,
+): Promise<{ refs: string[]; currentBaseRef: string }> {
+  if (isStaticDemoMode()) return demoApi.demoFetchLocalTargetRefs();
+  return apiRequest(
+    `/api/local/targets/${encodeURIComponent(workspaceId)}/refs`,
+  );
+}
+
+export function fetchLocalTargetBundle(
+  workspaceId: string,
+  opts: { mode?: LocalDiffMode; base?: string } = {},
+): Promise<LocalTargetBundleResponse> {
+  if (isStaticDemoMode()) return demoApi.demoFetchLocalTargetBundle();
+  const params = new URLSearchParams();
+  if (opts.mode) params.set('mode', opts.mode);
+  if (opts.base) params.set('base', opts.base);
+  const qs = params.toString();
+  return apiRequest(
+    `/api/local/targets/${encodeURIComponent(workspaceId)}${qs ? `?${qs}` : ''}`,
+  );
+}
+
+export function setLocalTargetStarred(
+  workspaceId: string,
+  starred: boolean,
+): Promise<{ localState: PrLocalState }> {
+  if (isStaticDemoMode()) return demoApi.demoSetLocalTargetStarred();
+  return apiRequest(
+    `/api/local/targets/${encodeURIComponent(workspaceId)}/star`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ starred }),
+    },
+  );
+}
+
+export function triggerLocalReview(
+  workspaceId: string,
+  input: { mode?: LocalDiffMode; base?: string; harnessId?: string; model?: string },
+): Promise<{ started: boolean; jobId: string; prId: string }> {
+  if (isStaticDemoMode()) return demoApi.demoTriggerLocalReview();
+  return apiRequest(
+    `/api/local/targets/${encodeURIComponent(workspaceId)}/review`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function triggerLocalVerifyFixes(
+  workspaceId: string,
+  input: { mode?: LocalDiffMode; base?: string; harnessId?: string; model?: string } = {},
+): Promise<{
+  started: boolean;
+  jobId: string;
+  prId: string;
+  fromSha: string;
+  headSha: string;
+}> {
+  if (isStaticDemoMode()) return demoApi.demoTriggerLocalVerifyFixes();
+  return apiRequest(
+    `/api/local/targets/${encodeURIComponent(workspaceId)}/verify-fixes`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function triggerLocalCrossCheck(
+  workspaceId: string,
+  input: {
+    mode?: LocalDiffMode;
+    base?: string;
+    harnessIds: string[];
+    model?: string;
+    models?: Record<string, string>;
+  },
+): Promise<{ started: boolean; jobId: string; prId: string; harnessIds: string[] }> {
+  if (isStaticDemoMode()) return demoApi.demoTriggerLocalCrossCheck();
+  return apiRequest(
+    `/api/local/targets/${encodeURIComponent(workspaceId)}/crosscheck`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function sendLocalChat(
+  workspaceId: string,
+  input: {
+    mode?: LocalDiffMode;
+    base?: string;
+    question: string;
+    harnessId?: string;
+    model?: string;
+  },
+): Promise<{ started: boolean; jobId: string; prId: string }> {
+  if (isStaticDemoMode()) return demoApi.demoSendLocalChat();
+  return apiRequest(
+    `/api/local/targets/${encodeURIComponent(workspaceId)}/chat`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function createLocalHumanDraft(
+  workspaceId: string,
+  input: {
+    file: string;
+    line: number;
+    side: 'LEFT' | 'RIGHT';
+    severity: 'blocking' | 'nit' | 'style';
+    body: string;
+  },
+): Promise<{ draft: DraftComment }> {
+  if (isStaticDemoMode()) return demoApi.demoCreateLocalHumanDraft();
+  return apiRequest(
+    `/api/local/targets/${encodeURIComponent(workspaceId)}/drafts`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
   );
 }
 

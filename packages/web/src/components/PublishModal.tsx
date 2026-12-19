@@ -13,6 +13,7 @@ interface PublishModalProps {
   threads: ReviewThread[];
   suggestedResolveThreadIds?: string[];
   defaultBody?: string;
+  canApprove?: boolean;
   onConfirmPending: (body: string, draftIds: string[]) => Promise<void>;
   onConfirmPublish: (input: {
     action: Exclude<PublishReviewAction, 'PENDING'>;
@@ -30,6 +31,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   threads,
   suggestedResolveThreadIds = [],
   defaultBody = '',
+  canApprove = true,
   onConfirmPending,
   onConfirmPublish,
   onClose,
@@ -139,6 +141,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                 <div className="grid grid-cols-3 gap-2">
                   {(['COMMENT', 'APPROVE', 'REQUEST_CHANGES'] as const).map((opt) => {
                     const selected = action === opt;
+                    const disabled = opt === 'APPROVE' && !canApprove;
                     const activeCls =
                       opt === 'APPROVE'
                         ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
@@ -149,8 +152,16 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                       <button
                         key={opt}
                         type="button"
-                        onClick={() => setAction(opt)}
-                        className={`rounded-md border px-2 py-1.5 text-xs font-medium transition ${
+                        disabled={disabled}
+                        title={
+                          disabled
+                            ? 'GitHub does not allow approving your own pull request'
+                            : undefined
+                        }
+                        onClick={() => {
+                          if (!disabled) setAction(opt);
+                        }}
+                        className={`rounded-md border px-2 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
                           selected
                             ? activeCls
                             : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'

@@ -34,6 +34,7 @@ describe('config', () => {
     expect(cfg).toEqual({
       linkedRepos: {},
       watchedRepos: [],
+      localRepos: [],
       customAcpHarnesses: [],
       rubricGlobs: ['AGENTS.md', 'CLAUDE.md', '.github/review*.md'],
     });
@@ -46,6 +47,7 @@ describe('config', () => {
         harnessCommands: { codex: '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex' },
         linkedRepos: { 'acme/core': '/Users/dev/core' },
         watchedRepos: ['octocat/hello-world'],
+        localRepos: ['/Users/dev/local-app'],
         customAcpHarnesses: [
           { id: 'custom-acp', label: 'Custom ACP', command: 'my-agent', args: ['--acp'] },
         ],
@@ -67,6 +69,7 @@ describe('config', () => {
         {
           linkedRepos: {},
           watchedRepos: [],
+          localRepos: [],
           customAcpHarnesses: [{ id: '', label: 'Bad', command: 'x', args: [] }],
           rubricGlobs: [],
         },

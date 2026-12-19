@@ -1,5 +1,6 @@
 import {
   ExternalLink,
+  GitBranch,
   GitPullRequest,
   Maximize2,
   Minimize2,
@@ -17,11 +18,18 @@ import { SettingsMenu } from './components/SettingsMenu.js';
 import { ShortcutsModal } from './components/ShortcutsModal.js';
 import { SplitView } from './components/SplitView.js';
 import { useReviewHub } from './hooks/useReviewHub.js';
-import { isStaticDemoMode } from './lib/api.js';
+import { isLocalBundle, isStaticDemoMode } from './lib/api.js';
 
 export function App() {
   const hub = useReviewHub();
   const isDemo = isStaticDemoMode() || Boolean(hub.health?.demoMode);
+  const localBundle = hub.bundle && isLocalBundle(hub.bundle) ? hub.bundle : null;
+  const prBundle = hub.bundle && !isLocalBundle(hub.bundle) ? hub.bundle : null;
+  const activeBundleId = localBundle
+    ? localBundle.target.id
+    : prBundle
+      ? prBundle.pr.id
+      : null;
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--rh-bg)] text-[var(--rh-text)]">
@@ -62,29 +70,51 @@ export function App() {
           </div>
         </div>
 
-        {hub.bundle && (
+        {localBundle ? (
           <div className="hidden min-w-0 items-center gap-2 md:flex">
-            <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--rh-muted)]">
-              {hub.bundle.pr.owner}/{hub.bundle.pr.repo}
-              <span className="text-[var(--rh-text-secondary)]">
-                #{hub.bundle.pr.number}
-              </span>
+            <span className="shrink-0 font-mono text-[11px] font-medium text-[var(--rh-text)]">
+              {localBundle.target.repoName}
             </span>
-            <span className="text-[var(--rh-border-strong)]">/</span>
-            <span className="max-w-lg truncate text-[12px] font-medium tracking-[-0.01em] text-[var(--rh-text)]">
-              {hub.bundle.pr.title}
+            <span className="inline-flex min-w-0 items-center gap-1 rounded-md bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--rh-text-secondary)]">
+              <GitBranch className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
+              <span className="max-w-[200px] truncate">{localBundle.target.branch}</span>
+              {!localBundle.target.isDefaultBranch && (
+                <span className="shrink-0 text-[var(--rh-muted)]">
+                  ← {localBundle.target.baseRef}
+                </span>
+              )}
             </span>
-            <a
-              href={hub.bundle.pr.url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
-              title="Open on GitHub"
-              aria-label="Open PR on GitHub"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
           </div>
+        ) : (
+          prBundle && (
+            <div className="hidden min-w-0 items-center gap-2 md:flex">
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--rh-muted)]">
+                {prBundle.pr.owner}/{prBundle.pr.repo}
+                <span className="text-[var(--rh-text-secondary)]">
+                  #{prBundle.pr.number}
+                </span>
+              </span>
+              <span className="text-[var(--rh-border-strong)]">/</span>
+              <span className="max-w-lg truncate text-[12px] font-medium tracking-[-0.01em] text-[var(--rh-text)]">
+                {prBundle.pr.title}
+              </span>
+              {hub.capabilities.defaultPerspective === 'self' && (
+                <span className="shrink-0 rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--rh-accent)]">
+                  Self-Review
+                </span>
+              )}
+              <a
+                href={prBundle.pr.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                title="Open on GitHub"
+                aria-label="Open PR on GitHub"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            </div>
+          )
         )}
 
         <div className="flex shrink-0 items-center gap-1">
@@ -167,24 +197,39 @@ export function App() {
         {hub.sidebarOpen && !hub.focusDiff && (
           <ReviewInbox
             prs={hub.inbox}
+            localTargets={hub.localTargets}
             selectedPrId={hub.selectedRef?.prId ?? null}
-            loading={hub.inboxLoading}
+            loading={hub.inboxLoading || hub.localTargetsLoading}
             batchRunning={hub.batchRunning}
             scope={hub.inboxScope}
             onChangeScope={hub.setInboxScope}
             watchedRepos={hub.watchedRepos}
             onAddWatchedRepo={hub.handleAddWatchedRepo}
             onRemoveWatchedRepo={hub.handleRemoveWatchedRepo}
-            onRefresh={() => void hub.loadInbox()}
+            onRefresh={() => {
+              void hub.loadInbox();
+              void hub.loadLocalTargets();
+            }}
             onCollapse={() => hub.setSidebarOpen(false)}
             onSelectPr={(pr) =>
               hub.setSelectedRef({
+                kind: 'pr',
                 owner: pr.owner,
                 repo: pr.repo,
                 number: pr.number,
                 prId: pr.id,
               })
             }
+            onSelectLocalTarget={(target) =>
+              hub.setSelectedRef({
+                kind: 'local',
+                workspaceId: target.workspaceId,
+                prId: target.id,
+              })
+            }
+            onToggleLocalStar={hub.handleToggleLocalStar}
+            onAddLocalRepo={hub.handleAddLocalRepo}
+            onRemoveLocalRepo={hub.handleRemoveLocalRepo}
             onOpenPrRef={hub.handleOpenPrRef}
             onToggleStar={hub.handleToggleStar}
             onBatchReviewTopN={hub.handleBatchReviewTopN}
@@ -219,13 +264,26 @@ export function App() {
               onRunReview={hub.handleRunReview}
               onCancelReview={hub.handleCancelActive}
               onRunCrossCheck={hub.handleRunCrossCheck}
+              localTarget={localBundle?.target ?? null}
+              localRefs={
+                localBundle
+                  ? (hub.localRefsByWorkspace[localBundle.target.workspaceId] ?? [])
+                  : []
+              }
+              localRefsLoading={hub.localRefsLoading}
+              bundleLoading={hub.bundleLoading}
+              onEnsureLocalRefs={hub.ensureLocalRefsLoaded}
+              onChangeLocalDiffMode={hub.handleChangeLocalDiffMode}
+              onChangeLocalBaseRef={hub.handleChangeLocalBaseRef}
+              onRefreshLocalTarget={hub.handleRefreshLocalTarget}
             />
 
             <div className="relative flex min-h-0 flex-1 overflow-hidden">
               {hub.activeTab === 'report' && (
                 <ReviewReportView
                   theme={hub.resolvedTheme}
-                  pr={hub.bundle.pr}
+                  pr={prBundle?.pr ?? null}
+                  localTarget={localBundle?.target ?? null}
                   session={hub.reportSession}
                   localState={hub.bundle.localState}
                   drafts={hub.drafts}
@@ -245,16 +303,16 @@ export function App() {
                 />
               )}
 
-              {hub.activeTab === 'files' && (
+              {hub.activeTab === 'files' && activeBundleId && (
                 <SplitView
-                  key={hub.bundle.pr.id}
+                  key={activeBundleId}
                   files={hub.bundle.diff.files}
                   drafts={hub.drafts}
                   threads={hub.bundle.threads}
                   quotes={hub.diffQuotes}
                   showEngineBadges={hub.showEngineBadges}
                   jumpTarget={hub.diffJumpTarget}
-                  autoScrollKey={`${hub.bundle.pr.id}:${hub.filesTabVisitSeq}`}
+                  autoScrollKey={`${activeBundleId}:${hub.filesTabVisitSeq}`}
                   onAddQuote={hub.handleAddDiffQuote}
                   onCreateDraft={hub.handleCreateDraft}
                   onUpdateDraft={hub.handleUpdateDraft}
@@ -265,6 +323,7 @@ export function App() {
 
             <ChatPane
               theme={hub.resolvedTheme}
+              targetKind={localBundle ? 'local' : 'pr'}
               session={hub.activeSession}
               messages={hub.activeMessages}
               isChatRunning={hub.isChatRunning}
@@ -288,8 +347,10 @@ export function App() {
             <PrivateStickyBar
               enabledCount={hub.enabledDraftCount}
               totalCount={hub.drafts.length}
+              capabilities={hub.capabilities}
               onSavePending={() => hub.setPublishMode('pending')}
               onPublish={() => hub.setPublishMode('publish')}
+              onCopyFixPrompt={() => void hub.handleCopyFixPrompt()}
             />
           </div>
         ) : (
@@ -305,10 +366,10 @@ export function App() {
                   <GitPullRequest className="h-4 w-4" />
                 </div>
                 <div className="text-[13px] font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
-                  Select a pull request to review
+                  Select a pull request or local workspace
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-[var(--rh-muted)]">
-                  Choose a PR from the Review Inbox or paste a GitHub PR URL to analyze locally in a read-only worktree.
+                  Choose a PR or local repo from the inbox, or paste a GitHub PR URL or local path to review read-only.
                 </p>
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-3 text-[11px] text-[var(--rh-muted)]">
                   <span className="inline-flex items-center gap-1.5">
@@ -327,14 +388,15 @@ export function App() {
         )}
       </main>
 
-      {hub.publishMode && hub.bundle && (
+      {hub.publishMode && prBundle && (
         <PublishModal
           mode={hub.publishMode}
-          prTitle={`${hub.bundle.pr.owner}/${hub.bundle.pr.repo}#${hub.bundle.pr.number} — ${hub.bundle.pr.title}`}
-          drafts={hub.bundle.drafts}
-          threads={hub.bundle.threads}
-          suggestedResolveThreadIds={hub.bundle.suggestedResolveThreadIds}
+          prTitle={`${prBundle.pr.owner}/${prBundle.pr.repo}#${prBundle.pr.number} — ${prBundle.pr.title}`}
+          drafts={prBundle.drafts}
+          threads={prBundle.threads}
+          suggestedResolveThreadIds={prBundle.suggestedResolveThreadIds}
           defaultBody={hub.reportSession?.summary ?? hub.activeSession?.summary ?? ''}
+          canApprove={hub.capabilities.canApprove}
           onClose={() => hub.setPublishMode(null)}
           onConfirmPending={hub.handleConfirmPending}
           onConfirmPublish={hub.handleConfirmPublish}

@@ -648,3 +648,56 @@ export function demoSubscribeEvents(
     state.listeners.delete(onEvent);
   };
 }
+
+export async function demoFetchLocalTargets(): Promise<{
+  targets: [];
+  localRepos: [];
+}> {
+  return { targets: [], localRepos: [] };
+}
+
+export async function demoAddLocalRepo(_repoPath: string): Promise<never> {
+  throw new Error('Local repositories are unavailable in static demo mode.');
+}
+
+export async function demoRemoveLocalRepo(_workspaceId: string): Promise<{
+  removed: string;
+  localRepos: [];
+}> {
+  return { removed: '', localRepos: [] };
+}
+
+export async function demoFetchLocalTargetRefs(): Promise<{
+  refs: string[];
+  currentBaseRef: string;
+}> {
+  return { refs: [], currentBaseRef: 'origin/main' };
+}
+
+export async function demoFetchLocalTargetBundle(): Promise<never> {
+  throw new Error('Local repositories are unavailable in static demo mode.');
+}
+
+export async function demoSetLocalTargetStarred(): Promise<never> {
+  throw new Error('Local repositories are unavailable in static demo mode.');
+}
+
+export async function demoTriggerLocalReview(): Promise<never> {
+  throw new Error('Local repositories are unavailable in static demo mode.');
+}
+
+export async function demoTriggerLocalVerifyFixes(): Promise<never> {
+  throw new Error('Local repositories are unavailable in static demo mode.');
+}
+
+export async function demoTriggerLocalCrossCheck(): Promise<never> {
+  throw new Error('Local repositories are unavailable in static demo mode.');
+}
+
+export async function demoSendLocalChat(): Promise<never> {
+  throw new Error('Local repositories are unavailable in static demo mode.');
+}
+
+export async function demoCreateLocalHumanDraft(): Promise<never> {
+  throw new Error('Local repositories are unavailable in static demo mode.');
+}

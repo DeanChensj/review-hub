@@ -41,7 +41,7 @@ interface InboxControlsProps {
   totalPrCount: number;
   search: string;
   onChangeSearch: (v: string) => void;
-  searchRefKind: 'pr' | 'repo' | null;
+  searchRefKind: 'pr' | 'repo' | 'local' | null;
   searchAlreadyWatched: boolean;
   filteredCount: number;
   resolvingRef: boolean;
@@ -165,6 +165,7 @@ export const InboxControls: React.FC<InboxControlsProps> = ({
               if (
                 e.key === 'Enter' &&
                 (searchRefKind === 'pr' ||
+                  searchRefKind === 'local' ||
                   (searchRefKind === 'repo' &&
                     !searchAlreadyWatched &&
                     filteredCount === 0))
@@ -173,7 +174,7 @@ export const InboxControls: React.FC<InboxControlsProps> = ({
                 onSubmitSearchRef();
               }
             }}
-            placeholder="Filter, PR URL, or owner/repo..."
+            placeholder="Filter, PR URL, owner/repo, or path..."
             className={`w-full rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] py-1 pl-8 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] transition focus:border-[var(--rh-accent)] focus:bg-[var(--rh-surface)] ${
               search ? 'pr-7' : 'pr-2.5'
             }`}
@@ -190,6 +191,7 @@ export const InboxControls: React.FC<InboxControlsProps> = ({
           )}
         </div>
         {(searchRefKind === 'pr' ||
+          searchRefKind === 'local' ||
           (searchRefKind === 'repo' && !searchAlreadyWatched)) && (
           <button
             type="button"
@@ -197,7 +199,11 @@ export const InboxControls: React.FC<InboxControlsProps> = ({
             onClick={onSubmitSearchRef}
             className="shrink-0 rounded-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] disabled:opacity-40"
           >
-            {searchRefKind === 'repo' ? 'Watch' : 'Open'}
+            {searchRefKind === 'repo'
+              ? 'Watch'
+              : searchRefKind === 'local'
+                ? 'Add'
+                : 'Open'}
           </button>
         )}
       </div>

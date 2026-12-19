@@ -263,6 +263,7 @@ describe('ReviewHubServer', () => {
       config: {
         linkedRepos: { 'acme/app': localRepo },
         watchedRepos: [],
+        localRepos: [],
         customAcpHarnesses: [],
         rubricGlobs: ['AGENTS.md'],
         discoverLocalContext: false,
@@ -844,5 +845,193 @@ describe('ReviewHubServer', () => {
       agy: 'gemini-4-neon-high',
       codex: 'gpt-6.3-astra',
     });
+  });
+
+  it('supports local self-review lifecycle: add repo, inspect, review, followup, draft, verify-fixes', async () => {
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    // Pin the temp git repo created in beforeEach
+    const addRes = await fetch(`${baseUrl}/api/local/repos`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ path: localRepo }),
+    });
+    expect(addRes.status).toBe(200);
+    const added = (await addRes.json()) as {
+      workspaceId: string;
+      targets: Array<{ workspaceId: string; changedFiles: number; pinned: boolean }>;
+    };
+    expect(added.workspaceId).toMatch(/^[0-9a-f]{12}$/);
+    expect(added.targets.some((t) => t.workspaceId === added.workspaceId && t.pinned)).toBe(true);
+
+    // Create a local edit so there is a diff to review
+    await fs.writeFile(
+      path.join(localRepo, 'a.ts'),
+      'export const a = 2;\nexport const b = 3;\n',
+    );
+
+    const listRes = await fetch(`${baseUrl}/api/local/targets`, {
+      headers: authHeaders,
+    });
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as {
+      targets: Array<{ workspaceId: string; changedFiles: number; id: string; snapshotId: string }>;
+    };
+    const localTarget = listJson.targets.find((t) => t.workspaceId === added.workspaceId);
+    expect(localTarget?.changedFiles).toBe(1);
+    expect(localTarget?.snapshotId).toBe('');
+
+    // L3 base ref candidates endpoint
+    const refsRes = await fetch(
+      `${baseUrl}/api/local/targets/${added.workspaceId}/refs`,
+      { headers: authHeaders },
+    );
+    expect(refsRes.status).toBe(200);
+    const refsJson = (await refsRes.json()) as { refs: string[]; currentBaseRef: string };
+    expect(refsJson.currentBaseRef).toBe('main');
+    expect(Array.isArray(refsJson.refs)).toBe(true);
+
+    // Inspect local target bundle (L2 full diff + snapshotId)
+    const bundleRes = await fetch(
+      `${baseUrl}/api/local/targets/${added.workspaceId}`,
+      { headers: authHeaders },
+    );
+    expect(bundleRes.status).toBe(200);
+    const bundle = (await bundleRes.json()) as {
+      kind: string;
+      capabilities: {
+        canPublishToForge: boolean;
+        canRefreshDiff: boolean;
+        canApprove: boolean;
+        defaultPerspective: string;
+      };
+      diff: { files: Array<{ path: string }> };
+    };
+    expect(bundle.kind).toBe('local');
+    expect(bundle.capabilities).toEqual({
+      canPublishToForge: false,
+      canResolveThreads: false,
+      canRefreshDiff: true,
+      canApprove: false,
+      defaultPerspective: 'self',
+    });
+    expect(bundle.diff.files.map((f) => f.path)).toEqual(['a.ts']);
+
+    // Add human draft on local target
+    const draftRes = await fetch(
+      `${baseUrl}/api/local/targets/${added.workspaceId}/drafts`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          file: 'a.ts',
+          line: 2,
+          side: 'RIGHT',
+          severity: 'nit',
+          body: 'Double check export b',
+        }),
+      },
+    );
+    expect(draftRes.status).toBe(201);
+
+    // Invalid base ref returns 400 (not 500) on POST local actions
+    const badBaseRes = await fetch(
+      `${baseUrl}/api/local/targets/${added.workspaceId}/review`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ harnessId: 'agy', base: 'nonexistent-ref-xyz' }),
+      },
+    );
+    expect(badBaseRes.status).toBe(400);
+
+    // Run local review via SSE
+    const sseController = new AbortController();
+    const sseRes = await fetch(`${baseUrl}/api/events`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: sseController.signal,
+    });
+    expect(sseRes.status).toBe(200);
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let sseBuf = '';
+
+    const reviewRes = await fetch(
+      `${baseUrl}/api/local/targets/${added.workspaceId}/review`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ harnessId: 'agy' }),
+      },
+    );
+    expect(reviewRes.status).toBe(202);
+    while (!sseBuf.includes('"session_completed"')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      sseBuf += decoder.decode(value, { stream: true });
+    }
+
+    const postReviewBundle = (await (
+      await fetch(`${baseUrl}/api/local/targets/${added.workspaceId}`, {
+        headers: authHeaders,
+      })
+    ).json()) as {
+      sessions: Array<{ id: string; externalSessionId: string | null }>;
+      localState: { lastReviewedSha: string | null } | null;
+      deltaInfo: { available: boolean };
+    };
+    expect(postReviewBundle.sessions.length).toBeGreaterThan(0);
+    expect(postReviewBundle.localState?.lastReviewedSha).toBeTruthy();
+    expect(postReviewBundle.deltaInfo.available).toBe(false);
+
+    // Follow-up Q&A on local session uses saved workspace_path
+    const sessionId = postReviewBundle.sessions[0]!.id;
+    sseBuf = '';
+    const followUpRes = await fetch(
+      `${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/followup`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ question: 'Is b exported properly?' }),
+      },
+    );
+    expect(followUpRes.status).toBe(202);
+    while (!sseBuf.includes('"session_completed"')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      sseBuf += decoder.decode(value, { stream: true });
+    }
+
+    // Edit local file to trigger snapshot delta and run verify-fixes
+    await fs.writeFile(
+      path.join(localRepo, 'a.ts'),
+      'export const a = 2;\nexport const b = 42;\n',
+    );
+    const verifyRes = await fetch(
+      `${baseUrl}/api/local/targets/${added.workspaceId}/verify-fixes`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ harnessId: 'agy' }),
+      },
+    );
+    expect(verifyRes.status).toBe(202);
+    sseBuf = '';
+    while (!sseBuf.includes('"session_completed"')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      sseBuf += decoder.decode(value, { stream: true });
+    }
+    sseController.abort();
+
+    // Unpin local repo
+    const delRes = await fetch(
+      `${baseUrl}/api/local/repos/${added.workspaceId}`,
+      { method: 'DELETE', headers: authHeaders },
+    );
+    expect(delRes.status).toBe(200);
   });
 });

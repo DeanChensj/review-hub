@@ -1,5 +1,6 @@
 import {
   DraftComment,
+  LocalWorkspaceTarget,
   PrLocalState,
   PullRequestDetail,
   PullRequestDiff,
@@ -15,7 +16,10 @@ import { HarnessRegistry } from '../harness/driver.js';
 import { ReviewHubStore } from '../store/db.js';
 import {
   formatLinkedIssuesSection,
+  localToPromptTarget,
   parseReviewActionPlan,
+  prToPromptTarget,
+  ReviewPromptTarget,
 } from './action-plan.js';
 import {
   consumeHarnessEventStream,
@@ -52,7 +56,9 @@ export function computeDeltaStatus(
 }
 
 export interface BuildDeltaVerifyPromptInput {
-  pr: PullRequestDetail;
+  pr?: PullRequestDetail;
+  target?: ReviewPromptTarget;
+  activeDrafts?: DraftComment[];
   lastReviewedSha: string;
   deltaDiff: PullRequestDiff;
   fallbackToFullDiff: boolean;
@@ -67,10 +73,27 @@ export function buildDeltaVerifyPrompt(
   input: BuildDeltaVerifyPromptInput,
 ): string {
   const maxDiffChars = input.maxDiffChars ?? DEFAULT_MAX_DIFF_CHARS;
+  const target =
+    input.target ??
+    (input.pr ? prToPromptTarget(input.pr) : undefined);
+  if (!target) {
+    throw new Error('Either target or pr is required for buildDeltaVerifyPrompt');
+  }
+  const isLocal = target.kind === 'local';
   const unresolvedThreads = input.threads.filter((t) => !t.isResolved);
+  const enabledDrafts = (input.activeDrafts ?? []).filter((d) => d.enabled);
 
-  const threadsSection =
-    unresolvedThreads.length > 0
+  const itemsToVerifySection = isLocal
+    ? enabledDrafts.length > 0
+      ? [
+          '## Previous Self-Review Findings to Verify',
+          ...enabledDrafts.map(
+            (d) =>
+              `- [${d.severity}] \`${d.file}:${d.line}\` (${d.side}): ${d.body.replace(/\s+/g, ' ').slice(0, 260)}`,
+          ),
+        ].join('\n')
+      : '## Previous Self-Review Findings to Verify\n- (No active prior findings queued; check the updated diff for regressions or new defects.)'
+    : unresolvedThreads.length > 0
       ? [
           '## Unresolved Review Threads to Verify',
           ...unresolvedThreads.map((t) => {
@@ -90,30 +113,40 @@ export function buildDeltaVerifyPrompt(
   let diffNotice = '';
   if (diffText.length > maxDiffChars) {
     diffText = diffText.slice(0, maxDiffChars);
-    diffNotice = `\n\n[Delta diff truncated at ${maxDiffChars} chars. Inspect remaining files directly in the checked-out worktree: ${input.deltaDiff.files.map((f) => f.path).join(', ')}]`;
+    diffNotice = `\n\n[Delta diff truncated at ${maxDiffChars} chars. Inspect remaining files directly in the checked-out workspace: ${input.deltaDiff.files.map((f) => f.path).join(', ')}]`;
   }
 
-  const diffHeader = input.fallbackToFullDiff
-    ? `## Full PR Diff (Fallback — commit range \`${input.lastReviewedSha}..${input.pr.headSha}\` was unavailable, likely due to force-push/rebase)`
-    : `## Incremental Commit Range Diff (\`${input.lastReviewedSha}..${input.pr.headSha}\`)`;
+  const diffHeader = isLocal
+    ? `## Current Local Diff (Snapshot \`${target.headSha}\`, previously reviewed \`${input.lastReviewedSha}\`)`
+    : input.fallbackToFullDiff
+      ? `## Full PR Diff (Fallback — commit range \`${input.lastReviewedSha}..${target.headSha}\` was unavailable, likely due to force-push/rebase)`
+      : `## Incremental Commit Range Diff (\`${input.lastReviewedSha}..${target.headSha}\`)`;
+
+  const metadataSection = isLocal
+    ? `## Local Workspace Context\n- Repository: \`${target.repoName ?? target.title}\`\n- Branch: \`${target.headRef}\` (base: \`${target.baseRef}\`)\n- Previously Reviewed Snapshot: \`${input.lastReviewedSha}\`\n- Current Snapshot: \`${target.headSha}\``
+    : `## Pull Request Context\n- Repository: \`${target.owner}/${target.repo}#${target.number}\`\n- Title: ${target.title}\n- Previously Reviewed SHA: \`${input.lastReviewedSha}\`\n- New Head SHA: \`${target.headSha}\``;
+
+  const verifyStep1 = isLocal
+    ? '1. Verify each prior self-review finding above against the current local files on disk. Omit findings that are now fixed from `draft_comments`.'
+    : '1. Verify each unresolved review thread above against the new commits in the checked-out worktree.';
 
   const parts = [
-    `You are performing a strict, read-only **Delta Verify Fixes** re-review in an isolated worktree checked out at the new HEAD \`${input.pr.headSha}\`.`,
+    `You are performing a strict, read-only **Delta Verify Fixes** re-review ${isLocal ? `on the local workspace (snapshot \`${target.headSha}\`)` : `in an isolated worktree checked out at the new HEAD \`${target.headSha}\``}.`,
     'Do NOT modify any files and do NOT run shell/terminal commands or tests (execution permissions are disabled; only read-only file/search tools are allowed).',
-    `## Pull Request Context\n- Repository: \`${input.pr.owner}/${input.pr.repo}#${input.pr.number}\`\n- Title: ${input.pr.title}\n- Previously Reviewed SHA: \`${input.lastReviewedSha}\`\n- New Head SHA: \`${input.pr.headSha}\``,
-    formatLinkedIssuesSection(input.pr.linkedIssues, {
+    metadataSection,
+    formatLinkedIssuesSection(target.linkedIssues, {
       maxTotalChars: 6_000,
       maxBodyChars: 1_500,
       maxCommentsPerIssue: 3,
     }),
     input.rules.combinedPromptSection,
-    threadsSection,
+    itemsToVerifySection,
     `${diffHeader}\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``,
     [
       '## Verification Instructions & Output Contract',
-      '1. Verify each unresolved review thread above against the new commits in the checked-out worktree.',
-      '2. Inspect the incremental changes for any regressions or newly introduced defects.',
-      '3. Provide a 1-sentence summary, Verdict (`LGTM` | `LGTM with Nits` | `Needs Work`), Risk (`Low` | `Medium` | `High`), and concise verification notes per thread/file.',
+      verifyStep1,
+      '2. Inspect the updated changes for any regressions or newly introduced defects.',
+      '3. Provide a 1-sentence summary, Verdict (`LGTM` | `LGTM with Nits` | `Needs Work`), Risk (`Low` | `Medium` | `High`), and concise verification notes per finding/file.',
       '4. At the VERY END, emit a fenced ```json:review_action_plan block:',
       '```json:review_action_plan',
       '{',
@@ -169,6 +202,27 @@ export interface VerifyFixesResult {
   actionPlan: ReviewActionPlan | null;
   drafts: DraftComment[];
   resolveThreadIds: string[];
+  rules: DiscoverRepoRulesResult;
+  warnings: string[];
+}
+
+export interface VerifyLocalFixesOptions {
+  target: LocalWorkspaceTarget;
+  diff: PullRequestDiff;
+  harnessId?: string;
+  model?: string;
+  signal?: AbortSignal;
+  onEvent?: (event: StreamEvent) => void;
+}
+
+export interface VerifyLocalFixesResult {
+  target: LocalWorkspaceTarget;
+  worktreePath: string;
+  fromSha: string;
+  headSha: string;
+  session: ReviewSession;
+  actionPlan: ReviewActionPlan | null;
+  drafts: DraftComment[];
   rules: DiscoverRepoRulesResult;
   warnings: string[];
 }
@@ -285,6 +339,7 @@ export class DeltaVerifier {
       externalSessionId: resumableSession?.externalSessionId ?? null,
       mode: 'delta',
       status: 'running',
+      workspacePath: wt.worktreePath,
     });
     this.store.appendSessionMessage(session.id, 'user', prompt);
     opts.onEvent?.({
@@ -461,6 +516,246 @@ export class DeltaVerifier {
       actionPlan: parsed.actionPlan,
       drafts,
       resolveThreadIds: parsed.actionPlan?.resolve_thread_ids ?? [],
+      rules,
+      warnings: [...warnings, ...parsed.warnings],
+    };
+  }
+
+  async verifyLocalFixes(
+    opts: VerifyLocalFixesOptions,
+  ): Promise<VerifyLocalFixesResult> {
+    const driver = await resolveHarnessDriver(
+      this.harnesses,
+      opts.harnessId,
+      this.config.defaultHarness,
+    );
+
+    const { target, diff } = opts;
+    const localState = this.store.getPrState(target.id);
+    const fromSha = localState?.lastReviewedSha || '';
+
+    if (!fromSha) {
+      throw new Error(
+        `No prior review recorded for ${target.id}. Run an initial review first.`,
+      );
+    }
+    if (fromSha.toLowerCase() === target.snapshotId.toLowerCase()) {
+      throw new Error(
+        `Local workspace ${target.repoName} (${target.branch}) has no changes since last review.`,
+      );
+    }
+
+    const activeDrafts = this.store
+      .listDraftsByPr(target.id)
+      .filter((d) => d.enabled);
+    const rules = await discoverRepoRules({
+      worktreePath: target.repoPath,
+      changedFiles: diff.files.map((f) => f.path),
+      rubricGlobs: this.config.rubricGlobs,
+      includeUserLocal: this.config.discoverLocalContext ?? true,
+      userHomeDir: this.userHomeDir,
+      reviewHubHomeDir: this.reviewHubHomeDir,
+      extraSkillDirs: this.config.extraSkillDirs,
+    });
+    const contextSources = toReviewContextSources(rules.files);
+
+    const prompt = buildDeltaVerifyPrompt({
+      target: localToPromptTarget(target),
+      activeDrafts,
+      lastReviewedSha: fromSha,
+      deltaDiff: diff,
+      fallbackToFullDiff: true,
+      threads: [],
+      rules,
+    });
+
+    const priorSessions = this.store.listSessionsByPr(target.id);
+    const resumableSession = priorSessions.find(
+      (s) => s.harnessId === driver.id && Boolean(s.externalSessionId),
+    );
+
+    const session = this.store.createSession({
+      prId: target.id,
+      headSha: target.snapshotId,
+      harnessId: driver.id,
+      externalSessionId: resumableSession?.externalSessionId ?? null,
+      mode: 'delta',
+      status: 'running',
+      workspacePath: target.repoPath,
+    });
+    this.store.appendSessionMessage(session.id, 'user', prompt);
+    opts.onEvent?.({
+      type: 'session_started',
+      sessionId: session.id,
+      prId: target.id,
+      harnessId: driver.id,
+    });
+
+    let externalSessionId: string | null =
+      resumableSession?.externalSessionId ?? null;
+    let fullText = '';
+    let errorMessage: string | null = null;
+    let toolTrace: ToolTraceEntry[] = [];
+    const warnings: string[] = [];
+
+    const runFreshSession = async (): Promise<void> => {
+      externalSessionId = null;
+      const consumed = await consumeHarnessEventStream(
+        driver.startSession({
+          cwd: target.repoPath,
+          prompt,
+          readOnly: true,
+          model: opts.model,
+          signal: opts.signal,
+        }),
+        session.id,
+        opts.onEvent,
+      );
+      if (consumed.externalSessionId) {
+        externalSessionId = consumed.externalSessionId;
+      }
+      fullText = consumed.fullText;
+      errorMessage = consumed.errorMessage;
+      toolTrace = consumed.toolTrace;
+    };
+
+    try {
+      if (resumableSession?.externalSessionId) {
+        try {
+          const consumed = await consumeHarnessEventStream(
+            driver.sendFollowUp({
+              sessionId: resumableSession.externalSessionId,
+              cwd: target.repoPath,
+              prompt,
+              readOnly: true,
+              model: opts.model,
+              signal: opts.signal,
+            }),
+            session.id,
+            opts.onEvent,
+          );
+          if (consumed.externalSessionId) {
+            externalSessionId = consumed.externalSessionId;
+          }
+          fullText = consumed.fullText;
+          errorMessage = consumed.errorMessage;
+          toolTrace = consumed.toolTrace;
+
+          if (errorMessage && !opts.signal?.aborted) {
+            warnings.push(
+              `Prior session resume failed (${errorMessage}); ran a fresh delta verification session.`,
+            );
+            await runFreshSession();
+          }
+        } catch (resumeErr) {
+          if (opts.signal?.aborted) {
+            throw resumeErr;
+          }
+          const reason =
+            resumeErr instanceof Error ? resumeErr.message : String(resumeErr);
+          warnings.push(
+            `Prior session resume failed (${reason}); ran a fresh delta verification session.`,
+          );
+          await runFreshSession();
+        }
+      } else {
+        await runFreshSession();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.store.updateSession(session.id, {
+        externalSessionId,
+        status: opts.signal?.aborted ? 'cancelled' : 'failed',
+        walkthroughMarkdown: fullText,
+        toolTrace,
+        contextSources,
+      });
+      opts.onEvent?.({
+        type: 'session_error',
+        sessionId: session.id,
+        error: msg,
+      });
+      throw err;
+    }
+
+    if (errorMessage) {
+      this.store.updateSession(session.id, {
+        externalSessionId,
+        status: opts.signal?.aborted ? 'cancelled' : 'failed',
+        walkthroughMarkdown: fullText,
+        toolTrace,
+        contextSources,
+      });
+      opts.onEvent?.({
+        type: 'session_error',
+        sessionId: session.id,
+        error: errorMessage,
+      });
+      throw new Error(`Delta verification failed: ${errorMessage}`);
+    }
+
+    const parsed = parseReviewActionPlan(fullText);
+    this.store.appendSessionMessage(
+      session.id,
+      'assistant',
+      parsed.walkthroughMarkdown || fullText,
+    );
+
+    const updatedSession =
+      this.store.updateSession(session.id, {
+        externalSessionId,
+        status: 'completed',
+        verdict: parsed.actionPlan?.verdict ?? null,
+        risk: parsed.actionPlan?.risk ?? null,
+        summary: parsed.actionPlan?.summary ?? null,
+        walkthroughMarkdown: parsed.walkthroughMarkdown,
+        actionPlan: parsed.actionPlan,
+        toolTrace,
+        contextSources,
+      }) ?? session;
+
+    let drafts = this.store.listDraftsByPr(target.id);
+    if (parsed.actionPlan) {
+      drafts = this.store.syncActionPlanDrafts(
+        target.id,
+        session.id,
+        [driver.id],
+        parsed.actionPlan.draft_comments,
+        'ai',
+      );
+      this.store.upsertPrState(target.id, {
+        lastReviewedSha: target.snapshotId,
+        lastReviewedAt: new Date().toISOString(),
+        latestVerdict: parsed.actionPlan.verdict,
+        latestRisk: parsed.actionPlan.risk,
+        latestSummary: parsed.actionPlan.summary,
+      });
+      opts.onEvent?.({
+        type: 'action_plan_updated',
+        sessionId: session.id,
+        actionPlan: parsed.actionPlan,
+      });
+    } else {
+      this.store.upsertPrState(target.id, {
+        lastReviewedSha: target.snapshotId,
+        lastReviewedAt: new Date().toISOString(),
+      });
+    }
+
+    opts.onEvent?.({
+      type: 'session_completed',
+      sessionId: session.id,
+      session: updatedSession,
+    });
+
+    return {
+      target,
+      worktreePath: target.repoPath,
+      fromSha,
+      headSha: target.snapshotId,
+      session: updatedSession,
+      actionPlan: parsed.actionPlan,
+      drafts,
       rules,
       warnings: [...warnings, ...parsed.warnings],
     };

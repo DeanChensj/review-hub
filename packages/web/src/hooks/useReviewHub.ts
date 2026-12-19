@@ -6,6 +6,8 @@ import type {
   HarnessInfo,
   HarnessModelOption,
   InboxScope,
+  LocalDiffMode,
+  ReviewCapabilities,
 } from '@review-hub/shared';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LiveActivityItem } from '../components/ChatPane.js';
@@ -13,28 +15,41 @@ import type { DiffJumpTarget } from '../components/DiffViewer.js';
 import type { StageTab } from '../components/HarnessToolbar.js';
 import type { ThemePreference } from '../components/SettingsMenu.js';
 import {
+  addLocalRepo,
   addWatchedRepo,
   cancelJob,
   cancelSession,
   createHumanDraft,
+  createLocalHumanDraft,
   deleteDraft,
   fetchHarnessModels,
   fetchHealth,
   fetchInbox,
+  fetchLocalTargetBundle,
+  fetchLocalTargetRefs,
+  fetchLocalTargets,
   fetchPullRequestBundle,
   HealthResponse,
+  InboxLocalTarget,
   InboxPullRequest,
+  isLocalBundle,
   publishReview,
-  PullRequestBundleResponse,
+  removeLocalRepo,
   removeWatchedRepo,
   resolvePrRef,
+  ReviewBundle,
   savePendingReview,
+  sendLocalChat,
   sendPrChat,
   sendSessionFollowUp,
+  setLocalTargetStarred,
   setPrStarred,
   subscribeEvents,
   triggerBatchReview,
   triggerCrossCheck,
+  triggerLocalCrossCheck,
+  triggerLocalReview,
+  triggerLocalVerifyFixes,
   triggerPrReview,
   triggerVerifyFixes,
   updateDraft,
@@ -44,6 +59,7 @@ import {
   DiffQuote,
   DiffQuoteInput,
 } from '../lib/diff-quotes.js';
+import { buildFixPrompt } from '../lib/fix-prompt.js';
 import type { RawTraceInput } from '../lib/tool-trace.js';
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -62,11 +78,36 @@ function stripActionPlanFence(text: string): string {
   return (match ? text.slice(0, match.index) : text).trim();
 }
 
-export interface SelectedPrRef {
-  owner: string;
-  repo: string;
-  number: number;
-  prId: string;
+export type SelectedTargetRef =
+  | {
+      kind: 'pr';
+      owner: string;
+      repo: string;
+      number: number;
+      prId: string;
+    }
+  | {
+      kind: 'local';
+      workspaceId: string;
+      prId: string;
+      diffMode?: LocalDiffMode;
+      baseRef?: string;
+    };
+
+export type SelectedPrRef = SelectedTargetRef;
+
+const DEFAULT_PR_CAPABILITIES: ReviewCapabilities = {
+  canPublishToForge: true,
+  canResolveThreads: true,
+  canRefreshDiff: false,
+  canApprove: true,
+  defaultPerspective: 'peer',
+};
+
+function readInitialLocalWorkspaceParam(): string | null {
+  if (typeof window === 'undefined') return null;
+  const val = new URLSearchParams(window.location.search).get('local')?.trim();
+  return val || null;
 }
 
 export function useReviewHub() {
@@ -95,6 +136,16 @@ export function useReviewHub() {
   );
 
   const [inbox, setInbox] = useState<InboxPullRequest[]>([]);
+  const [localTargets, setLocalTargets] = useState<InboxLocalTarget[]>([]);
+  const [localTargetsLoading, setLocalTargetsLoading] = useState(false);
+  const [localRefsByWorkspace, setLocalRefsByWorkspace] = useState<
+    Record<string, string[]>
+  >({});
+  const [localRefsLoading, setLocalRefsLoading] = useState(false);
+  const localRefsByWorkspaceRef = useRef(localRefsByWorkspace);
+  localRefsByWorkspaceRef.current = localRefsByWorkspace;
+  const localRefsLoadingRef = useRef(localRefsLoading);
+  localRefsLoadingRef.current = localRefsLoading;
   const [inboxScope, setInboxScope] = useState<InboxScope>(() => {
     const saved = localStorage.getItem('rh-inbox-scope');
     if (
@@ -111,9 +162,13 @@ export function useReviewHub() {
   const [inboxLoading, setInboxLoading] = useState(false);
   const [batchRunning, setBatchRunning] = useState(false);
 
-  const [selectedRef, setSelectedRef] = useState<SelectedPrRef | null>(null);
-  const [bundle, setBundle] = useState<PullRequestBundleResponse | null>(null);
+  const [selectedRef, setSelectedRef] = useState<SelectedTargetRef | null>(null);
+  const [bundle, setBundle] = useState<ReviewBundle | null>(null);
   const [bundleLoading, setBundleLoading] = useState(false);
+  const initialLocalParamRef = useRef<string | null>(
+    readInitialLocalWorkspaceParam(),
+  );
+  const localTargetsRequestIdRef = useRef(0);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [focusDiff, setFocusDiff] = useState(false);
@@ -254,6 +309,45 @@ export function useReviewHub() {
     }
   }, []);
 
+  const loadLocalTargets = useCallback(async () => {
+    const reqId = ++localTargetsRequestIdRef.current;
+    setLocalTargetsLoading(true);
+    try {
+      const res = await fetchLocalTargets();
+      if (localTargetsRequestIdRef.current !== reqId) return;
+      setLocalTargets(res.targets);
+      const requestedWorkspaceId = initialLocalParamRef.current;
+      if (requestedWorkspaceId) {
+        const matched = res.targets.find(
+          (t) => t.workspaceId === requestedWorkspaceId,
+        );
+        if (matched) {
+          initialLocalParamRef.current = null;
+          setSelectedRef({
+            kind: 'local',
+            workspaceId: matched.workspaceId,
+            prId: matched.id,
+          });
+          return;
+        }
+      }
+      if (!selectedRefCurrent.current && res.targets[0]) {
+        const first = res.targets[0];
+        setSelectedRef({
+          kind: 'local',
+          workspaceId: first.workspaceId,
+          prId: first.id,
+        });
+      }
+    } catch {
+      // Passive local discovery failures should not block GitHub PR inbox
+    } finally {
+      if (localTargetsRequestIdRef.current === reqId) {
+        setLocalTargetsLoading(false);
+      }
+    }
+  }, []);
+
   const loadInbox = useCallback(
     async (scopeOverride?: InboxScope) => {
       const reqId = ++inboxRequestIdRef.current;
@@ -266,9 +360,14 @@ export function useReviewHub() {
         if (Array.isArray(res.watchedRepos)) {
           setWatchedRepos(res.watchedRepos);
         }
-        if (!selectedRefCurrent.current && res.prs[0]) {
+        if (
+          !selectedRefCurrent.current &&
+          !initialLocalParamRef.current &&
+          res.prs[0]
+        ) {
           const first = res.prs[0];
           setSelectedRef({
+            kind: 'pr',
             owner: first.owner,
             repo: first.repo,
             number: first.number,
@@ -288,14 +387,35 @@ export function useReviewHub() {
     [inboxScope, showToast],
   );
 
-  const loadBundle = useCallback(
-    async (owner: string, repo: string, number: number) => {
+  const loadBundleForRef = useCallback(
+    async (ref: SelectedTargetRef) => {
       const reqId = ++bundleRequestIdRef.current;
       setBundleLoading(true);
       try {
-        const data = await fetchPullRequestBundle(owner, repo, number);
+        const data: ReviewBundle =
+          ref.kind === 'local'
+            ? await fetchLocalTargetBundle(ref.workspaceId, {
+                mode: ref.diffMode,
+                base: ref.baseRef,
+              })
+            : await fetchPullRequestBundle(ref.owner, ref.repo, ref.number);
         if (bundleRequestIdRef.current === reqId) {
           setBundle(data);
+          if (isLocalBundle(data)) {
+            setLocalTargets((prev) =>
+              prev.map((item) =>
+                item.workspaceId === data.target.workspaceId
+                  ? {
+                      ...item,
+                      ...data.target,
+                      localState: data.localState,
+                      activeDraftCount: data.drafts.filter((d) => d.enabled).length,
+                      hasNewChanges: Boolean(data.deltaInfo?.available),
+                    }
+                  : item,
+              ),
+            );
+          }
         }
       } catch (err) {
         if (bundleRequestIdRef.current === reqId) {
@@ -405,6 +525,10 @@ export function useReviewHub() {
   }, [showToast]);
 
   useEffect(() => {
+    void loadLocalTargets();
+  }, [loadLocalTargets]);
+
+  useEffect(() => {
     void loadInbox();
   }, [loadInbox]);
 
@@ -425,8 +549,8 @@ export function useReviewHub() {
     setLiveActivity([]);
     setDiffJumpTarget(null);
     if (!selectedRef) return;
-    void loadBundle(selectedRef.owner, selectedRef.repo, selectedRef.number);
-  }, [selectedRef, loadBundle]);
+    void loadBundleForRef(selectedRef);
+  }, [selectedRef, loadBundleForRef]);
 
   useEffect(() => {
     return subscribeEvents(
@@ -492,7 +616,9 @@ export function useReviewHub() {
           }
           if (!crossCheckRunningRef.current && curPr && ev.session.prId === curPr.prId) {
             setBundle((prev) => {
-              if (!prev || prev.pr.id !== ev.session.prId) return prev;
+              if (!prev) return prev;
+              const prevId = isLocalBundle(prev) ? prev.target.id : prev.pr.id;
+              if (prevId !== ev.session.prId) return prev;
               const remaining = prev.sessions.filter((s) => s.id !== ev.session.id);
               return { ...prev, sessions: [ev.session, ...remaining] };
             });
@@ -503,7 +629,7 @@ export function useReviewHub() {
               setPendingChatAnswer(null);
             }
             const completedPrId = curPr.prId;
-            void loadBundle(curPr.owner, curPr.repo, curPr.number).finally(() => {
+            void loadBundleForRef(curPr).finally(() => {
               if (
                 selectedRefCurrent.current?.prId === completedPrId &&
                 !isChatRunningRef.current
@@ -517,7 +643,11 @@ export function useReviewHub() {
             setPendingChatAnswer(null);
           }
           if (!crossCheckRunningRef.current) {
-            void loadInbox();
+            if (curPr?.kind === 'local' || ev.session.prId.startsWith('local:')) {
+              void loadLocalTargets();
+            } else {
+              void loadInbox();
+            }
           }
         } else if (ev.type === 'crosscheck_progress') {
           if (curPr && ev.prId === curPr.prId) {
@@ -531,12 +661,16 @@ export function useReviewHub() {
             setCrossCheckRunning(false);
             setRunningJobId(null);
             setCrossCheckResult(ev.result);
-            void loadBundle(curPr.owner, curPr.repo, curPr.number);
+            void loadBundleForRef(curPr);
             showToast(
               `Cross-check finished: ${ev.result.consensusFindings.length} consensus finding(s)`,
             );
           }
-          void loadInbox();
+          if (curPr?.kind === 'local' || ev.prId.startsWith('local:')) {
+            void loadLocalTargets();
+          } else {
+            void loadInbox();
+          }
         } else if (ev.type === 'session_error') {
           if (!crossCheckRunningRef.current && (!curSid || ev.sessionId === curSid)) {
             setIsReviewRunning(false);
@@ -571,7 +705,7 @@ export function useReviewHub() {
       },
       (connected) => setSseState(connected ? 'connected' : 'disconnected'),
     );
-  }, [loadBundle, loadInbox, showToast]);
+  }, [loadBundleForRef, loadInbox, loadLocalTargets, showToast]);
 
   const handleToggleStar = useCallback(
     async (pr: InboxPullRequest, starred: boolean) => {
@@ -582,7 +716,28 @@ export function useReviewHub() {
             item.id === pr.id ? { ...item, localState: res.localState } : item,
           ),
         );
-        if (bundle && bundle.pr.id === pr.id) {
+        if (bundle && !isLocalBundle(bundle) && bundle.pr.id === pr.id) {
+          setBundle({ ...bundle, localState: res.localState });
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [bundle, showToast],
+  );
+
+  const handleToggleLocalStar = useCallback(
+    async (target: InboxLocalTarget, starred: boolean) => {
+      try {
+        const res = await setLocalTargetStarred(target.workspaceId, starred);
+        setLocalTargets((prev) =>
+          prev.map((item) =>
+            item.id === target.id
+              ? { ...item, localState: res.localState }
+              : item,
+          ),
+        );
+        if (bundle && isLocalBundle(bundle) && bundle.target.id === target.id) {
           setBundle({ ...bundle, localState: res.localState });
         }
       } catch (err) {
@@ -617,6 +772,15 @@ export function useReviewHub() {
           const started = await sendSessionFollowUp(activeSession.id, {
             question: q,
             model: selectedModelByHarness[activeSession.harnessId] || undefined,
+          });
+          setRunningJobId(started.jobId);
+        } else if (selectedRef.kind === 'local') {
+          const started = await sendLocalChat(selectedRef.workspaceId, {
+            mode: selectedRef.diffMode,
+            base: selectedRef.baseRef,
+            question: q,
+            harnessId: selectedHarnessId,
+            model: selectedModel || undefined,
           });
           setRunningJobId(started.jobId);
         } else {
@@ -687,27 +851,44 @@ export function useReviewHub() {
         return;
       }
       if (e.key === 'j' || e.key === 'k') {
-        if (inbox.length === 0) return;
+        const navItems: SelectedTargetRef[] = [
+          ...localTargets.map((t) => ({
+            kind: 'local' as const,
+            workspaceId: t.workspaceId,
+            prId: t.id,
+          })),
+          ...inbox.map((p) => ({
+            kind: 'pr' as const,
+            owner: p.owner,
+            repo: p.repo,
+            number: p.number,
+            prId: p.id,
+          })),
+        ];
+        if (navItems.length === 0) return;
         e.preventDefault();
-        const idx = inbox.findIndex((p) => p.id === selectedRef?.prId);
+        const idx = navItems.findIndex((item) => item.prId === selectedRef?.prId);
         const nextIdx =
           e.key === 'j'
-            ? Math.min(inbox.length - 1, Math.max(0, idx + 1))
+            ? Math.min(navItems.length - 1, Math.max(0, idx + 1))
             : Math.max(0, idx <= 0 ? 0 : idx - 1);
-        const nextPr = inbox[nextIdx];
-        if (nextPr) {
-          setSelectedRef({
-            owner: nextPr.owner,
-            repo: nextPr.repo,
-            number: nextPr.number,
-            prId: nextPr.id,
-          });
+        const nextItem = navItems[nextIdx];
+        if (nextItem) {
+          setSelectedRef(nextItem);
         }
       } else if (e.key === 's' && selectedRef) {
-        const cur = inbox.find((p) => p.id === selectedRef.prId);
-        if (cur) {
-          e.preventDefault();
-          void handleToggleStar(cur, !(cur.localState?.starred ?? false));
+        if (selectedRef.kind === 'local') {
+          const cur = localTargets.find((t) => t.id === selectedRef.prId);
+          if (cur) {
+            e.preventDefault();
+            void handleToggleLocalStar(cur, !(cur.localState?.starred ?? false));
+          }
+        } else {
+          const cur = inbox.find((p) => p.id === selectedRef.prId);
+          if (cur) {
+            e.preventDefault();
+            void handleToggleStar(cur, !(cur.localState?.starred ?? false));
+          }
         }
       } else if (e.key === 'd') {
         e.preventDefault();
@@ -735,7 +916,14 @@ export function useReviewHub() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [inbox, selectedRef, handleToggleStar, switchTab]);
+  }, [
+    inbox,
+    localTargets,
+    selectedRef,
+    handleToggleStar,
+    handleToggleLocalStar,
+    switchTab,
+  ]);
 
   const harnesses: HarnessInfo[] = useMemo(() => health?.harnesses ?? [], [health]);
 
@@ -783,15 +971,23 @@ export function useReviewHub() {
     streamingTextRef.current = '';
     setLiveActivity([]);
     try {
-      const started = await triggerPrReview(
-        selectedRef.owner,
-        selectedRef.repo,
-        selectedRef.number,
-        {
-          harnessId: selectedHarnessId,
-          model: selectedModel || undefined,
-        },
-      );
+      const started =
+        selectedRef.kind === 'local'
+          ? await triggerLocalReview(selectedRef.workspaceId, {
+              mode: selectedRef.diffMode,
+              base: selectedRef.baseRef,
+              harnessId: selectedHarnessId,
+              model: selectedModel || undefined,
+            })
+          : await triggerPrReview(
+              selectedRef.owner,
+              selectedRef.repo,
+              selectedRef.number,
+              {
+                harnessId: selectedHarnessId,
+                model: selectedModel || undefined,
+              },
+            );
       setRunningJobId(started.jobId);
     } catch (err) {
       setIsReviewRunning(false);
@@ -810,15 +1006,23 @@ export function useReviewHub() {
     streamingTextRef.current = '';
     setLiveActivity([]);
     try {
-      const started = await triggerVerifyFixes(
-        selectedRef.owner,
-        selectedRef.repo,
-        selectedRef.number,
-        {
-          harnessId: selectedHarnessId,
-          model: selectedModel || undefined,
-        },
-      );
+      const started =
+        selectedRef.kind === 'local'
+          ? await triggerLocalVerifyFixes(selectedRef.workspaceId, {
+              mode: selectedRef.diffMode,
+              base: selectedRef.baseRef,
+              harnessId: selectedHarnessId,
+              model: selectedModel || undefined,
+            })
+          : await triggerVerifyFixes(
+              selectedRef.owner,
+              selectedRef.repo,
+              selectedRef.number,
+              {
+                harnessId: selectedHarnessId,
+                model: selectedModel || undefined,
+              },
+            );
       setRunningJobId(started.jobId);
       showToast(
         started.fromSha && started.headSha
@@ -848,17 +1052,27 @@ export function useReviewHub() {
             perHarnessModels[id] = m;
           }
         }
-        const started = await triggerCrossCheck(
-          selectedRef.owner,
-          selectedRef.repo,
-          selectedRef.number,
-          {
-            harnessIds,
-            ...(Object.keys(perHarnessModels).length > 0
-              ? { models: perHarnessModels }
-              : {}),
-          },
-        );
+        const started =
+          selectedRef.kind === 'local'
+            ? await triggerLocalCrossCheck(selectedRef.workspaceId, {
+                mode: selectedRef.diffMode,
+                base: selectedRef.baseRef,
+                harnessIds,
+                ...(Object.keys(perHarnessModels).length > 0
+                  ? { models: perHarnessModels }
+                  : {}),
+              })
+            : await triggerCrossCheck(
+                selectedRef.owner,
+                selectedRef.repo,
+                selectedRef.number,
+                {
+                  harnessIds,
+                  ...(Object.keys(perHarnessModels).length > 0
+                    ? { models: perHarnessModels }
+                    : {}),
+                },
+              );
         setRunningJobId(started.jobId);
         showToast(`Started Cross-Check: ${harnessIds.join(' + ')}`);
       } catch (err) {
@@ -874,6 +1088,7 @@ export function useReviewHub() {
   const handleOpenPrRef = useCallback(async (ref: string) => {
     const resolved = await resolvePrRef(ref);
     setSelectedRef({
+      kind: 'pr',
       owner: resolved.owner,
       repo: resolved.repo,
       number: resolved.number,
@@ -884,6 +1099,87 @@ export function useReviewHub() {
       return [{ ...resolved.pr, localState: null, activeDraftCount: 0 }, ...prev];
     });
   }, []);
+
+  const handleAddLocalRepo = useCallback(
+    async (rawPath: string) => {
+      const res = await addLocalRepo(rawPath);
+      setLocalTargets(res.targets);
+      const matched = res.targets.find((t) => t.workspaceId === res.workspaceId);
+      if (matched) {
+        setSelectedRef({
+          kind: 'local',
+          workspaceId: matched.workspaceId,
+          prId: matched.id,
+        });
+      }
+      showToast(`Added local repo: ${res.added}`);
+    },
+    [showToast],
+  );
+
+  const handleRemoveLocalRepo = useCallback(
+    async (target: InboxLocalTarget) => {
+      try {
+        await removeLocalRepo(target.workspaceId);
+        showToast(`Removed ${target.repoName}`);
+        await loadLocalTargets();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [loadLocalTargets, showToast],
+  );
+
+  const ensureLocalRefsLoaded = useCallback(
+    async (workspaceId: string, opts: { refresh?: boolean } = {}) => {
+      if (!workspaceId) return;
+      if (
+        !opts.refresh &&
+        (workspaceId in localRefsByWorkspaceRef.current ||
+          localRefsLoadingRef.current)
+      ) {
+        return;
+      }
+      setLocalRefsLoading(true);
+      try {
+        const res = await fetchLocalTargetRefs(workspaceId);
+        setLocalRefsByWorkspace((prev) => ({
+          ...prev,
+          [workspaceId]: res.refs,
+        }));
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLocalRefsLoading(false);
+      }
+    },
+    [showToast],
+  );
+
+  const handleChangeLocalDiffMode = useCallback((mode: LocalDiffMode) => {
+    setSelectedRef((cur) => {
+      if (!cur || cur.kind !== 'local') return cur;
+      return { ...cur, diffMode: mode };
+    });
+  }, []);
+
+  const handleChangeLocalBaseRef = useCallback((baseRef: string | undefined) => {
+    setSelectedRef((cur) => {
+      if (!cur || cur.kind !== 'local') return cur;
+      return { ...cur, baseRef };
+    });
+  }, []);
+
+  const handleRefreshLocalTarget = useCallback(async () => {
+    const cur = selectedRefCurrent.current;
+    if (!cur || cur.kind !== 'local') return;
+    await Promise.all([
+      loadLocalTargets(),
+      ensureLocalRefsLoaded(cur.workspaceId, { refresh: true }),
+    ]);
+    await loadBundleForRef(cur);
+    showToast('Refreshed local diff');
+  }, [loadBundleForRef, loadLocalTargets, ensureLocalRefsLoaded, showToast]);
 
   const handleAddWatchedRepo = useCallback(
     async (ref: string) => {
@@ -947,12 +1243,15 @@ export function useReviewHub() {
       body: string;
     }) => {
       if (!selectedRef) return;
-      const { draft } = await createHumanDraft(
-        selectedRef.owner,
-        selectedRef.repo,
-        selectedRef.number,
-        input,
-      );
+      const { draft } =
+        selectedRef.kind === 'local'
+          ? await createLocalHumanDraft(selectedRef.workspaceId, input)
+          : await createHumanDraft(
+              selectedRef.owner,
+              selectedRef.repo,
+              selectedRef.number,
+              input,
+            );
       setBundle((prev) =>
         prev ? { ...prev, drafts: [...prev.drafts, draft] } : prev,
       );
@@ -989,7 +1288,7 @@ export function useReviewHub() {
 
   const handleConfirmPending = useCallback(
     async (body: string, draftIds?: string[]) => {
-      if (!bundle) return;
+      if (!bundle || isLocalBundle(bundle)) return;
       const { result } = await savePendingReview(
         bundle.pr.owner,
         bundle.pr.repo,
@@ -1010,7 +1309,7 @@ export function useReviewHub() {
       draftIds?: string[];
       resolveThreadIds: string[];
     }) => {
-      if (!bundle) return;
+      if (!bundle || isLocalBundle(bundle)) return;
       const { result, drafts: nextDrafts } = await publishReview(
         bundle.pr.owner,
         bundle.pr.repo,
@@ -1022,12 +1321,44 @@ export function useReviewHub() {
         `Published GitHub review (${result.state}, ${result.publishedCommentCount} comment(s))`,
       );
       if (input.resolveThreadIds.length > 0) {
-        void loadBundle(bundle.pr.owner, bundle.pr.repo, bundle.pr.number);
+        void loadBundleForRef({
+          kind: 'pr',
+          owner: bundle.pr.owner,
+          repo: bundle.pr.repo,
+          number: bundle.pr.number,
+          prId: bundle.pr.id,
+        });
       }
       void loadInbox();
     },
-    [bundle, loadBundle, loadInbox, showToast],
+    [bundle, loadBundleForRef, loadInbox, showToast],
   );
+
+  const handleCopyFixPrompt = useCallback(async () => {
+    if (!bundle) return;
+    const prompt = isLocalBundle(bundle)
+      ? buildFixPrompt({
+          title: `${bundle.target.repoName} (${bundle.target.branch})`,
+          contextLine: `${bundle.target.diffMode} diff vs ${bundle.target.baseRef}`,
+          drafts: bundle.drafts,
+        })
+      : buildFixPrompt({
+          title: `${bundle.pr.owner}/${bundle.pr.repo}#${bundle.pr.number} — ${bundle.pr.title}`,
+          contextLine: `${bundle.pr.headRef} -> ${bundle.pr.baseRef}`,
+          drafts: bundle.drafts,
+        });
+    if (!prompt) {
+      showToast('No enabled findings to copy');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(prompt);
+      const count = bundle.drafts.filter((d) => d.enabled).length;
+      showToast(`Copied Fix Prompt (${count} finding${count === 1 ? '' : 's'})`);
+    } catch {
+      showToast('Failed to copy Fix Prompt to clipboard');
+    }
+  }, [bundle, showToast]);
 
   const handleJumpToDraftFromReport = useCallback((draft: DraftComment) => {
     setDiffJumpTarget({
@@ -1042,6 +1373,8 @@ export function useReviewHub() {
 
   const drafts = bundle?.drafts ?? [];
   const enabledDraftCount = drafts.filter((d) => d.enabled).length;
+  const capabilities: ReviewCapabilities =
+    bundle?.capabilities ?? DEFAULT_PR_CAPABILITIES;
   const showEngineBadges =
     Boolean(crossCheckResult) ||
     drafts.some((d) => d.source === 'consensus' || d.harnessIds.length > 1);
@@ -1060,6 +1393,11 @@ export function useReviewHub() {
     sseState,
     harnesses,
     inbox,
+    localTargets,
+    localTargetsLoading,
+    localRefsByWorkspace,
+    localRefsLoading,
+    ensureLocalRefsLoaded,
     inboxScope,
     setInboxScope,
     watchedRepos,
@@ -1111,6 +1449,7 @@ export function useReviewHub() {
     activeMessages,
     drafts,
     enabledDraftCount,
+    capabilities,
     showEngineBadges,
     verdict,
     publishMode,
@@ -1120,13 +1459,21 @@ export function useReviewHub() {
     toast,
     chatInputRef,
     loadInbox,
+    loadLocalTargets,
     handleToggleStar,
+    handleToggleLocalStar,
     handleSendChat,
     handleCancelActive,
     handleRunReview,
     handleVerifyFixes,
     handleRunCrossCheck,
     handleOpenPrRef,
+    handleAddLocalRepo,
+    handleRemoveLocalRepo,
+    handleChangeLocalDiffMode,
+    handleChangeLocalBaseRef,
+    handleRefreshLocalTarget,
+    handleCopyFixPrompt,
     handleAddWatchedRepo,
     handleRemoveWatchedRepo,
     handleBatchReviewTopN,

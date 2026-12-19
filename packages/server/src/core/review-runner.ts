@@ -4,10 +4,12 @@ import {
   CrossCheckFinding,
   CrossCheckResult,
   DraftComment,
+  LocalWorkspaceTarget,
   PullRequestDetail,
   PullRequestDiff,
   ReviewActionPlan,
   ReviewHubConfig,
+  ReviewPerspective,
   ReviewSession,
   ReviewSessionMode,
   ReviewThread,
@@ -17,6 +19,7 @@ import {
   ToolTraceEntry,
 } from '@review-hub/shared';
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import { ForgeProvider } from '../forge/provider.js';
 import { HarnessDriver, HarnessEvent, HarnessRegistry } from '../harness/driver.js';
 import { ReviewHubStore } from '../store/db.js';
@@ -24,7 +27,10 @@ import {
   buildAdHocChatPrompt,
   buildFollowUpPrompt,
   buildInitialReviewPrompt,
+  localToPromptTarget,
   parseReviewActionPlan,
+  prToPromptTarget,
+  ReviewPromptTarget,
 } from './action-plan.js';
 import {
   discoverRepoRules,
@@ -43,6 +49,17 @@ export interface ReviewRunnerDependencies {
   reviewHubHomeDir?: string;
 }
 
+export interface PreparedReviewContext {
+  target: ReviewPromptTarget;
+  pr?: PullRequestDetail;
+  localTarget?: LocalWorkspaceTarget;
+  diff: PullRequestDiff;
+  threads: ReviewThread[];
+  worktreePath: string;
+  rules: DiscoverRepoRulesResult;
+  perspective: ReviewPerspective;
+}
+
 export interface PreparedPrContext {
   pr: PullRequestDetail;
   diff: PullRequestDiff;
@@ -57,11 +74,24 @@ export interface RunPrReviewOptions {
   number: number;
   harnessId?: string;
   model?: string;
+  perspective?: ReviewPerspective;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
   mode?: ReviewSessionMode;
   skipDraftSync?: boolean;
   preparedContext?: PreparedPrContext;
+}
+
+export interface RunLocalReviewOptions {
+  target: LocalWorkspaceTarget;
+  diff: PullRequestDiff;
+  harnessId?: string;
+  model?: string;
+  signal?: AbortSignal;
+  onEvent?: (event: StreamEvent) => void;
+  mode?: ReviewSessionMode;
+  skipDraftSync?: boolean;
+  preparedContext?: PreparedReviewContext;
 }
 
 export interface CrossCheckPullRequestOptions {
@@ -71,12 +101,43 @@ export interface CrossCheckPullRequestOptions {
   harnessIds: string[];
   model?: string;
   models?: Record<string, string>;
+  perspective?: ReviewPerspective;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
 }
 
+export interface CrossCheckLocalTargetOptions {
+  target: LocalWorkspaceTarget;
+  diff: PullRequestDiff;
+  harnessIds: string[];
+  model?: string;
+  models?: Record<string, string>;
+  signal?: AbortSignal;
+  onEvent?: (event: StreamEvent) => void;
+}
+
+export interface RunReviewContextResult {
+  target: ReviewPromptTarget;
+  worktreePath: string;
+  session: ReviewSession;
+  actionPlan: ReviewActionPlan | null;
+  drafts: DraftComment[];
+  rules: DiscoverRepoRulesResult;
+  warnings: string[];
+}
+
 export interface RunPrReviewResult {
   pr: PullRequestDetail;
+  worktreePath: string;
+  session: ReviewSession;
+  actionPlan: ReviewActionPlan | null;
+  drafts: DraftComment[];
+  rules: DiscoverRepoRulesResult;
+  warnings: string[];
+}
+
+export interface RunLocalReviewResult {
+  target: LocalWorkspaceTarget;
   worktreePath: string;
   session: ReviewSession;
   actionPlan: ReviewActionPlan | null;
@@ -108,8 +169,29 @@ export interface ChatPullRequestOptions {
   question: string;
   harnessId?: string;
   model?: string;
+  perspective?: ReviewPerspective;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
+}
+
+export interface ChatLocalTargetOptions {
+  target: LocalWorkspaceTarget;
+  diff: PullRequestDiff;
+  question: string;
+  harnessId?: string;
+  model?: string;
+  signal?: AbortSignal;
+  onEvent?: (event: StreamEvent) => void;
+}
+
+export interface ChatContextResult {
+  target: ReviewPromptTarget;
+  worktreePath: string;
+  session: ReviewSession;
+  answerMarkdown: string;
+  actionPlan: ReviewActionPlan | null;
+  drafts: DraftComment[];
+  warnings: string[];
 }
 
 export interface ChatPullRequestResult {
@@ -301,40 +383,72 @@ export class ReviewRunner {
     };
   }
 
-  async reviewPullRequest(
-    opts: RunPrReviewOptions,
-  ): Promise<RunPrReviewResult> {
-    const driver = await this.resolveDriver(opts.harnessId);
+  private async prepareLocalContext(
+    target: LocalWorkspaceTarget,
+    diff: PullRequestDiff,
+    opts: { allowEmptyDiff?: boolean } = {},
+  ): Promise<PreparedReviewContext> {
+    if (!opts.allowEmptyDiff && diff.files.length === 0) {
+      throw new Error('No local changes to review');
+    }
 
-    const ctx =
-      opts.preparedContext ??
-      (await this.preparePrContext({
-        owner: opts.owner,
-        repo: opts.repo,
-        number: opts.number,
-      }));
-    const { pr, diff, threads, worktreePath, rules } = ctx;
+    const rules = await discoverRepoRules({
+      worktreePath: target.repoPath,
+      changedFiles: diff.files.map((f) => f.path),
+      rubricGlobs: this.config.rubricGlobs,
+      includeUserLocal: this.config.discoverLocalContext ?? true,
+      userHomeDir: this.userHomeDir,
+      reviewHubHomeDir: this.reviewHubHomeDir,
+      extraSkillDirs: this.config.extraSkillDirs,
+    });
+
+    return {
+      target: localToPromptTarget(target),
+      localTarget: target,
+      diff,
+      threads: [],
+      worktreePath: target.repoPath,
+      rules,
+      perspective: 'self',
+    };
+  }
+
+  private async runReviewContext(
+    ctx: PreparedReviewContext,
+    opts: {
+      harnessId?: string;
+      model?: string;
+      signal?: AbortSignal;
+      onEvent?: (event: StreamEvent) => void;
+      mode?: ReviewSessionMode;
+      skipDraftSync?: boolean;
+    },
+  ): Promise<RunReviewContextResult> {
+    const driver = await this.resolveDriver(opts.harnessId);
+    const { target, diff, threads, worktreePath, rules, perspective } = ctx;
     const contextSources = toReviewContextSources(rules.files);
 
     const prompt = buildInitialReviewPrompt({
-      pr,
+      target,
+      perspective,
       diff,
       threads,
       rules,
     });
 
     const session = this.store.createSession({
-      prId: pr.id,
-      headSha: pr.headSha,
+      prId: target.id,
+      headSha: target.headSha,
       harnessId: driver.id,
       mode: opts.mode ?? 'full',
       status: 'running',
+      workspacePath: worktreePath,
     });
     this.store.appendSessionMessage(session.id, 'user', prompt);
     opts.onEvent?.({
       type: 'session_started',
       sessionId: session.id,
-      prId: pr.id,
+      prId: target.id,
       harnessId: driver.id,
     });
 
@@ -414,17 +528,17 @@ export class ReviewRunner {
         contextSources,
       }) ?? session;
 
-    let drafts: DraftComment[] = this.store.listDraftsByPr(pr.id);
+    let drafts: DraftComment[] = this.store.listDraftsByPr(target.id);
     if (parsed.actionPlan && !opts.skipDraftSync) {
       drafts = this.store.syncActionPlanDrafts(
-        pr.id,
+        target.id,
         session.id,
         [driver.id],
         parsed.actionPlan.draft_comments,
         'ai',
       );
-      this.store.upsertPrState(pr.id, {
-        lastReviewedSha: pr.headSha,
+      this.store.upsertPrState(target.id, {
+        lastReviewedSha: target.headSha,
         lastReviewedAt: new Date().toISOString(),
         latestVerdict: parsed.actionPlan.verdict,
         latestRisk: parsed.actionPlan.risk,
@@ -444,13 +558,66 @@ export class ReviewRunner {
     });
 
     return {
-      pr,
+      target,
       worktreePath,
       session: updatedSession,
       actionPlan: parsed.actionPlan,
       drafts,
       rules,
       warnings: parsed.warnings,
+    };
+  }
+
+  async reviewPullRequest(
+    opts: RunPrReviewOptions,
+  ): Promise<RunPrReviewResult> {
+    await this.resolveDriver(opts.harnessId);
+
+    const prCtx =
+      opts.preparedContext ??
+      (await this.preparePrContext({
+        owner: opts.owner,
+        repo: opts.repo,
+        number: opts.number,
+      }));
+    const ctx: PreparedReviewContext = {
+      target: prToPromptTarget(prCtx.pr),
+      pr: prCtx.pr,
+      diff: prCtx.diff,
+      threads: prCtx.threads,
+      worktreePath: prCtx.worktreePath,
+      rules: prCtx.rules,
+      perspective: opts.perspective ?? 'peer',
+    };
+
+    const res = await this.runReviewContext(ctx, opts);
+    return {
+      pr: prCtx.pr,
+      worktreePath: res.worktreePath,
+      session: res.session,
+      actionPlan: res.actionPlan,
+      drafts: res.drafts,
+      rules: res.rules,
+      warnings: res.warnings,
+    };
+  }
+
+  async reviewLocalTarget(
+    opts: RunLocalReviewOptions,
+  ): Promise<RunLocalReviewResult> {
+    await this.resolveDriver(opts.harnessId);
+    const ctx =
+      opts.preparedContext ??
+      (await this.prepareLocalContext(opts.target, opts.diff));
+    const res = await this.runReviewContext(ctx, opts);
+    return {
+      target: opts.target,
+      worktreePath: res.worktreePath,
+      session: res.session,
+      actionPlan: res.actionPlan,
+      drafts: res.drafts,
+      rules: res.rules,
+      warnings: res.warnings,
     };
   }
 
@@ -466,19 +633,35 @@ export class ReviewRunner {
     }
 
     const driver = await this.resolveDriver(existing.harnessId);
-    const prRef = this.forge.parsePrUrl(existing.prId);
-    if (!prRef) {
-      throw new Error(`Invalid PR ID on session: ${existing.prId}`);
+
+    let cwd: string | null = null;
+    const savedWorkspacePath = this.store.getSessionWorkspacePath(existing.id);
+    if (savedWorkspacePath) {
+      try {
+        await fs.access(savedWorkspacePath);
+        cwd = savedWorkspacePath;
+      } catch {
+        cwd = null;
+      }
     }
 
-    const repoSlug = `${prRef.owner}/${prRef.repo}`;
-    const wt = await this.worktrees.ensurePrWorktree({
-      owner: prRef.owner,
-      repo: prRef.repo,
-      prNumber: prRef.number,
-      headSha: existing.headSha,
-      localRepoPath: this.config.linkedRepos[repoSlug],
-    });
+    if (!cwd) {
+      const prRef = this.forge.parsePrUrl(existing.prId);
+      if (!prRef) {
+        throw new Error(
+          `Workspace directory unavailable for session '${opts.sessionId}' (${existing.prId})`,
+        );
+      }
+      const repoSlug = `${prRef.owner}/${prRef.repo}`;
+      const wt = await this.worktrees.ensurePrWorktree({
+        owner: prRef.owner,
+        repo: prRef.repo,
+        prNumber: prRef.number,
+        headSha: existing.headSha,
+        localRepoPath: this.config.linkedRepos[repoSlug],
+      });
+      cwd = wt.worktreePath;
+    }
 
     const currentDrafts = this.store.listDraftsByPr(existing.prId);
     const prompt = buildFollowUpPrompt({
@@ -495,7 +678,7 @@ export class ReviewRunner {
     try {
       const stream = driver.sendFollowUp({
         sessionId: existing.externalSessionId,
-        cwd: wt.worktreePath,
+        cwd,
         prompt,
         readOnly: true,
         model: opts.model,
@@ -585,8 +768,15 @@ export class ReviewRunner {
     };
   }
 
-  async crossCheckPullRequest(
-    opts: CrossCheckPullRequestOptions,
+  private async crossCheckContext(
+    preparedContext: PreparedReviewContext,
+    opts: {
+      harnessIds: string[];
+      model?: string;
+      models?: Record<string, string>;
+      signal?: AbortSignal;
+      onEvent?: (event: StreamEvent) => void;
+    },
   ): Promise<CrossCheckResult> {
     const uniqueHarnesses = Array.from(
       new Set(opts.harnessIds.map((h) => h.trim()).filter(Boolean)),
@@ -597,37 +787,28 @@ export class ReviewRunner {
 
     await Promise.all(uniqueHarnesses.map((id) => this.resolveDriver(id)));
 
-    const preparedContext = await this.preparePrContext({
-      owner: opts.owner,
-      repo: opts.repo,
-      number: opts.number,
-    });
-    const { pr } = preparedContext;
+    const { target } = preparedContext;
 
     const settled = await Promise.allSettled(
       uniqueHarnesses.map(async (harnessId) => {
         opts.onEvent?.({
           type: 'crosscheck_progress',
-          prId: pr.id,
+          prId: target.id,
           harnessId,
           status: 'started',
         });
         try {
-          const result = await this.reviewPullRequest({
-            owner: opts.owner,
-            repo: opts.repo,
-            number: opts.number,
+          const result = await this.runReviewContext(preparedContext, {
             harnessId,
             model: opts.models?.[harnessId] ?? opts.model,
             signal: opts.signal,
             mode: 'crosscheck',
             skipDraftSync: true,
-            preparedContext,
             onEvent: opts.onEvent,
           });
           opts.onEvent?.({
             type: 'crosscheck_progress',
-            prId: pr.id,
+            prId: target.id,
             harnessId,
             status: 'completed',
           });
@@ -635,7 +816,7 @@ export class ReviewRunner {
         } catch (err) {
           opts.onEvent?.({
             type: 'crosscheck_progress',
-            prId: pr.id,
+            prId: target.id,
             harnessId,
             status: 'failed',
             message: err instanceof Error ? err.message : String(err),
@@ -645,7 +826,7 @@ export class ReviewRunner {
       }),
     );
 
-    const successes: Array<{ harnessId: string; result: RunPrReviewResult }> = [];
+    const successes: Array<{ harnessId: string; result: RunReviewContextResult }> = [];
     const failures: string[] = [];
     for (const outcome of settled) {
       if (outcome.status === 'fulfilled') {
@@ -800,7 +981,7 @@ export class ReviewRunner {
     const primarySessionId = successes[0]!.result.session.id;
     const allFindings = [...consensusFindings, ...singleHarnessFindings];
     this.store.syncCrossCheckDrafts(
-      pr.id,
+      target.id,
       primarySessionId,
       allFindings.map((f) => ({
         file: f.file,
@@ -817,8 +998,8 @@ export class ReviewRunner {
       summaries[0]?.replace(/^\[[^\]]+\]\s*/, '') ??
       `Cross-check across ${successes.map((s) => s.harnessId).join(' + ')}`;
 
-    this.store.upsertPrState(pr.id, {
-      lastReviewedSha: pr.headSha,
+    this.store.upsertPrState(target.id, {
+      lastReviewedSha: target.headSha,
       lastReviewedAt: new Date().toISOString(),
       latestVerdict: combinedVerdict,
       latestRisk: combinedRisk,
@@ -826,8 +1007,8 @@ export class ReviewRunner {
     });
 
     const crossCheckResult: CrossCheckResult = {
-      prId: pr.id,
-      headSha: pr.headSha,
+      prId: target.id,
+      headSha: target.headSha,
       harnessIds: uniqueHarnesses,
       sessionIds,
       consensusFindings,
@@ -839,29 +1020,75 @@ export class ReviewRunner {
 
     opts.onEvent?.({
       type: 'crosscheck_completed',
-      prId: pr.id,
+      prId: target.id,
       result: crossCheckResult,
     });
 
     return crossCheckResult;
   }
 
-  async chatPullRequest(
-    opts: ChatPullRequestOptions,
-  ): Promise<ChatPullRequestResult> {
-    const driver = await this.resolveDriver(opts.harnessId);
-    const ctx = await this.preparePrContext({
+  async crossCheckPullRequest(
+    opts: CrossCheckPullRequestOptions,
+  ): Promise<CrossCheckResult> {
+    const uniqueHarnesses = Array.from(
+      new Set(opts.harnessIds.map((h) => h.trim()).filter(Boolean)),
+    );
+    if (uniqueHarnesses.length < 2) {
+      throw new Error('Cross-check requires at least 2 distinct harnesses');
+    }
+    await Promise.all(uniqueHarnesses.map((id) => this.resolveDriver(id)));
+
+    const prCtx = await this.preparePrContext({
       owner: opts.owner,
       repo: opts.repo,
       number: opts.number,
     });
-    const { pr, diff, threads, worktreePath, rules } = ctx;
+    const ctx: PreparedReviewContext = {
+      target: prToPromptTarget(prCtx.pr),
+      pr: prCtx.pr,
+      diff: prCtx.diff,
+      threads: prCtx.threads,
+      worktreePath: prCtx.worktreePath,
+      rules: prCtx.rules,
+      perspective: opts.perspective ?? 'peer',
+    };
+    return this.crossCheckContext(ctx, opts);
+  }
+
+  async crossCheckLocalTarget(
+    opts: CrossCheckLocalTargetOptions,
+  ): Promise<CrossCheckResult> {
+    const uniqueHarnesses = Array.from(
+      new Set(opts.harnessIds.map((h) => h.trim()).filter(Boolean)),
+    );
+    if (uniqueHarnesses.length < 2) {
+      throw new Error('Cross-check requires at least 2 distinct harnesses');
+    }
+    await Promise.all(uniqueHarnesses.map((id) => this.resolveDriver(id)));
+
+    const ctx = await this.prepareLocalContext(opts.target, opts.diff);
+    return this.crossCheckContext(ctx, opts);
+  }
+
+  private async chatContext(
+    ctx: PreparedReviewContext,
+    opts: {
+      question: string;
+      harnessId?: string;
+      model?: string;
+      signal?: AbortSignal;
+      onEvent?: (event: StreamEvent) => void;
+    },
+  ): Promise<ChatContextResult> {
+    const driver = await this.resolveDriver(opts.harnessId);
+    const { target, diff, threads, worktreePath, rules, perspective } = ctx;
     const contextSources = toReviewContextSources(rules.files);
 
-    const currentDrafts = this.store.listDraftsByPr(pr.id);
+    const currentDrafts = this.store.listDraftsByPr(target.id);
     const cleanQuestion = opts.question.trim();
     const prompt = buildAdHocChatPrompt({
-      pr,
+      target,
+      perspective,
       diff,
       threads,
       rules,
@@ -870,17 +1097,18 @@ export class ReviewRunner {
     });
 
     const session = this.store.createSession({
-      prId: pr.id,
-      headSha: pr.headSha,
+      prId: target.id,
+      headSha: target.headSha,
       harnessId: driver.id,
       mode: 'chat',
       status: 'running',
+      workspacePath: worktreePath,
     });
     this.store.appendSessionMessage(session.id, 'user', cleanQuestion);
     opts.onEvent?.({
       type: 'session_started',
       sessionId: session.id,
-      prId: pr.id,
+      prId: target.id,
       harnessId: driver.id,
     });
 
@@ -960,13 +1188,13 @@ export class ReviewRunner {
     let drafts = currentDrafts;
     if (parsed.actionPlan) {
       drafts = this.store.syncActionPlanDrafts(
-        pr.id,
+        target.id,
         session.id,
         [driver.id],
         parsed.actionPlan.draft_comments,
         'ai',
       );
-      this.store.upsertPrState(pr.id, {
+      this.store.upsertPrState(target.id, {
         latestVerdict: parsed.actionPlan.verdict,
         latestRisk: parsed.actionPlan.risk,
         latestSummary: parsed.actionPlan.summary,
@@ -985,7 +1213,7 @@ export class ReviewRunner {
     });
 
     return {
-      pr,
+      target,
       worktreePath,
       session: updatedSession,
       answerMarkdown,
@@ -993,5 +1221,45 @@ export class ReviewRunner {
       drafts,
       warnings: parsed.warnings,
     };
+  }
+
+  async chatPullRequest(
+    opts: ChatPullRequestOptions,
+  ): Promise<ChatPullRequestResult> {
+    await this.resolveDriver(opts.harnessId);
+    const prCtx = await this.preparePrContext({
+      owner: opts.owner,
+      repo: opts.repo,
+      number: opts.number,
+    });
+    const ctx: PreparedReviewContext = {
+      target: prToPromptTarget(prCtx.pr),
+      pr: prCtx.pr,
+      diff: prCtx.diff,
+      threads: prCtx.threads,
+      worktreePath: prCtx.worktreePath,
+      rules: prCtx.rules,
+      perspective: opts.perspective ?? 'peer',
+    };
+    const res = await this.chatContext(ctx, opts);
+    return {
+      pr: prCtx.pr,
+      worktreePath: res.worktreePath,
+      session: res.session,
+      answerMarkdown: res.answerMarkdown,
+      actionPlan: res.actionPlan,
+      drafts: res.drafts,
+      warnings: res.warnings,
+    };
+  }
+
+  async chatLocalTarget(
+    opts: ChatLocalTargetOptions,
+  ): Promise<ChatContextResult> {
+    await this.resolveDriver(opts.harnessId);
+    const ctx = await this.prepareLocalContext(opts.target, opts.diff, {
+      allowEmptyDiff: true,
+    });
+    return this.chatContext(ctx, opts);
   }
 }

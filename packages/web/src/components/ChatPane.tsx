@@ -27,6 +27,7 @@ export interface LiveActivityItem {
 
 interface ChatPaneProps {
   theme: 'light' | 'dark';
+  targetKind?: 'pr' | 'local';
   session: ReviewSession | null;
   messages: SessionMessage[];
   isChatRunning: boolean;
@@ -49,6 +50,7 @@ interface ChatPaneProps {
 
 export const ChatPane: React.FC<ChatPaneProps> = ({
   theme,
+  targetKind = 'pr',
   session,
   messages,
   isChatRunning,
@@ -411,7 +413,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             onChange={(e) => setQuestion(e.target.value)}
             rows={1}
             disabled={inputDisabled}
-            placeholder="Ask AI about this PR, verify an edge case, or refine drafts… (Enter to send)"
+            placeholder={
+              targetKind === 'local'
+                ? 'Ask AI about these local changes, verify an edge case, or refine findings… (Enter to send)'
+                : 'Ask AI about this PR, verify an edge case, or refine drafts… (Enter to send)'
+            }
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.currentTarget.blur();
