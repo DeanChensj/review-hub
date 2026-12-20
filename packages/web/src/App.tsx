@@ -28,7 +28,6 @@ import { TargetDetailHeader } from './components/TargetDetailHeader.js';
 import { useInboxTriage } from './hooks/useInboxTriage.js';
 import { useReviewHub } from './hooks/useReviewHub.js';
 import { isLocalBundle, isStaticDemoMode } from './lib/api.js';
-import { getStaleReportInfo } from './lib/publish-guardrails.js';
 
 const HEADER_SCOPES: Array<{ value: InboxScope; label: string }> = [
   { value: 'all', label: 'All' },
@@ -71,20 +70,6 @@ export function App() {
     : hub.verdict === 'Needs Work'
       ? 'REQUEST_CHANGES'
       : 'COMMENT';
-  const prStaleReportInfo = prBundle
-    ? getStaleReportInfo({
-        hasReportBody: Boolean(
-          hub.reportSession?.verdict ||
-            hub.reportSession?.summary ||
-            hub.reportSession?.walkthroughMarkdown ||
-            prBundle.localState?.latestVerdict ||
-            prBundle.localState?.latestSummary,
-        ),
-        session: hub.reportSession,
-        deltaInfo: prBundle.deltaInfo ?? null,
-        currentHeadSha: prBundle.pr.headSha,
-      })
-    : null;
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--rh-bg)] text-[var(--rh-text)]">
@@ -668,11 +653,6 @@ export function App() {
           mode={hub.publishMode}
           prTitle={`${prBundle.pr.owner}/${prBundle.pr.repo}#${prBundle.pr.number} — ${prBundle.pr.title}`}
           headSha={prBundle.pr.headSha}
-          hasPriorReview={Boolean(
-            prBundle.localState?.lastReviewedSha ||
-              prBundle.pr.viewerReviewedSha,
-          )}
-          staleReportInfo={prStaleReportInfo}
           existingPendingReview={prBundle.pr.viewerPendingReview ?? null}
           drafts={prBundle.drafts}
           diffFiles={prBundle.diff.files}
@@ -682,7 +662,6 @@ export function App() {
           canApprove={hub.capabilities.canApprove}
           defaultAction={defaultPublishAction}
           onRefreshPr={hub.handleRefreshCurrentPr}
-          onVerifyFixes={hub.handleVerifyFixes}
           onUpdateDraft={hub.handleUpdateDraft}
           onClose={() => hub.setPublishMode(null)}
           onConfirmPending={hub.handleConfirmPending}

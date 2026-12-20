@@ -22,15 +22,12 @@ import {
   countCjkItems,
   initialPublishBody,
   parsePublishConflict,
-  type StaleReportInfo,
 } from '../lib/publish-guardrails.js';
 
 interface PublishModalProps {
   mode: 'pending' | 'publish';
   prTitle: string;
   headSha?: string;
-  hasPriorReview?: boolean;
-  staleReportInfo?: StaleReportInfo | null;
   existingPendingReview?: ViewerPendingReviewInfo | null;
   drafts: DraftComment[];
   diffFiles?: DiffFile[];
@@ -40,7 +37,6 @@ interface PublishModalProps {
   canApprove?: boolean;
   defaultAction?: Exclude<PublishReviewAction, 'PENDING'>;
   onRefreshPr?: () => Promise<void>;
-  onVerifyFixes?: (opts?: { baseSha?: string }) => Promise<void>;
   onUpdateDraft?: (
     draftId: string,
     patch: Partial<
@@ -69,8 +65,6 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   mode,
   prTitle,
   headSha,
-  hasPriorReview = false,
-  staleReportInfo = null,
   existingPendingReview = null,
   drafts,
   diffFiles = [],
@@ -80,7 +74,6 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   canApprove = true,
   defaultAction = 'COMMENT',
   onRefreshPr,
-  onVerifyFixes,
   onUpdateDraft,
   onConfirmPending,
   onConfirmPublish,
@@ -217,20 +210,12 @@ export const PublishModal: React.FC<PublishModalProps> = ({
     }
   };
 
-  const handleRefreshAfterMismatch = async (alsoVerify: boolean) => {
+  const handleRefreshAfterMismatch = async () => {
     setRefreshing(true);
     setError(null);
-    const mismatchExpectedSha = headMismatch?.expectedHeadSha;
     try {
       await onRefreshPr?.();
       onClose();
-      if (alsoVerify) {
-        void onVerifyFixes?.(
-          !hasPriorReview && mismatchExpectedSha
-            ? { baseSha: mismatchExpectedSha }
-            : undefined,
-        );
-      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -350,61 +335,18 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                   ). Submission was blocked so you don&apos;t publish against unreviewed code.
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-2 pl-5">
-                {onRefreshPr && (
+              {onRefreshPr && (
+                <div className="pl-5">
                   <button
                     type="button"
                     disabled={refreshing}
-                    onClick={() => void handleRefreshAfterMismatch(false)}
+                    onClick={() => void handleRefreshAfterMismatch()}
                     className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-[var(--rh-bg)] px-2 py-1 text-[11px] font-medium text-rose-700 transition hover:bg-rose-500/10 disabled:opacity-50 dark:text-rose-300"
                   >
                     <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
                     Refresh PR
                   </button>
-                )}
-                {onRefreshPr && onVerifyFixes && (
-                  <button
-                    type="button"
-                    disabled={refreshing}
-                    onClick={() => void handleRefreshAfterMismatch(true)}
-                    className="inline-flex items-center gap-1 rounded bg-[var(--rh-btn-primary-bg)] px-2 py-1 text-[11px] font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] disabled:opacity-50"
-                  >
-                    Refresh &amp; Verify Fixes
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {staleReportInfo && !headMismatch && (
-            <div className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-amber-800 dark:text-amber-200">
-              <div className="flex min-w-0 flex-1 items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>
-                  Your latest review report is from{' '}
-                  <code className="font-mono">
-                    {staleReportInfo.reviewedSha
-                      ? staleReportInfo.reviewedSha.slice(0, 7)
-                      : 'an earlier commit'}
-                  </code>
-                  , while PR head is now{' '}
-                  <code className="font-mono">
-                    {staleReportInfo.currentHeadSha.slice(0, 7)}
-                  </code>
-                  . Consider verifying the latest commits before posting.
-                </span>
-              </div>
-              {onVerifyFixes && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    void onVerifyFixes();
-                  }}
-                  className="shrink-0 rounded border border-amber-500/40 bg-[var(--rh-bg)] px-2 py-1 text-[11px] font-medium text-amber-800 transition hover:bg-amber-500/15 dark:text-amber-200"
-                >
-                  Verify Fixes
-                </button>
+                </div>
               )}
             </div>
           )}
@@ -452,13 +394,15 @@ export const PublishModal: React.FC<PublishModalProps> = ({
           )}
 
           {mode === 'pending' ? (
-            <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 p-2.5 text-amber-700 dark:text-amber-300">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>
-                Saves a private <code>PENDING</code> review on GitHub with{' '}
-                <strong className="tabular-nums">{enabledDrafts.length}</strong> inline comment(s). Not visible to the PR author until you submit on GitHub.
-              </span>
-            </div>
+            !detectedPendingReview && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 p-2.5 text-amber-700 dark:text-amber-300">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Saves a private <code>PENDING</code> review on GitHub with{' '}
+                  <strong className="tabular-nums">{enabledDrafts.length}</strong> inline comment(s). Not visible to the PR author until you submit on GitHub.
+                </span>
+              </div>
+            )
           ) : (
             <div className="space-y-2.5">
               <div className="flex items-start gap-2 rounded-lg bg-[var(--rh-surface-2)]/70 p-2.5 text-[var(--rh-muted)]">

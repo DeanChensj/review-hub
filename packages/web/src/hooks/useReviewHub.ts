@@ -1441,11 +1441,7 @@ export function useReviewHub() {
   );
 
   const runReviewForHarness = useCallback(
-    async (
-      harnessId: string,
-      mode: 'review' | 'verify' = 'review',
-      opts?: { baseSha?: string },
-    ) => {
+    async (harnessId: string, mode: 'review' | 'verify' = 'review') => {
       const target = selectedRef;
       if (!target) return;
       const targetPrId = target.prId;
@@ -1478,7 +1474,6 @@ export function useReviewHub() {
                   target.repo,
                   target.number,
                   {
-                    ...(opts?.baseSha ? { baseSha: opts.baseSha } : {}),
                     harnessId,
                     model,
                   },
@@ -1540,12 +1535,9 @@ export function useReviewHub() {
   handleRunReviewRef.current = handleRunReview;
   isReviewBusyRef.current = isReviewRunning || crossCheckRunning;
 
-  const handleVerifyFixes = useCallback(
-    async (opts?: { baseSha?: string }) => {
-      await runReviewForHarness(selectedHarnessId, 'verify', opts);
-    },
-    [runReviewForHarness, selectedHarnessId],
-  );
+  const handleVerifyFixes = useCallback(async () => {
+    await runReviewForHarness(selectedHarnessId, 'verify');
+  }, [runReviewForHarness, selectedHarnessId]);
 
   const handleRetryWithHarness = useCallback(
     async (harnessId: string, mode: 'review' | 'verify' = 'review') => {

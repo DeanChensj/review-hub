@@ -611,26 +611,15 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                     </div>
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  {onVerifyFixes && (
-                    <button
-                      type="button"
-                      onClick={() => void onVerifyFixes()}
-                      className="rounded-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)]"
-                    >
-                      Verify Fixes
-                    </button>
-                  )}
-                  {onRunReview && (
-                    <button
-                      type="button"
-                      onClick={() => void onRunReview()}
-                      className="rounded-md border border-amber-500/40 bg-[var(--rh-bg)] px-2.5 py-1 text-[11px] font-medium text-amber-800 transition hover:bg-amber-500/15 dark:text-amber-200"
-                    >
-                      Re-run Full Review
-                    </button>
-                  )}
-                </div>
+                {onVerifyFixes && (
+                  <button
+                    type="button"
+                    onClick={() => void onVerifyFixes()}
+                    className="shrink-0 rounded-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)]"
+                  >
+                    Verify Fixes
+                  </button>
+                )}
               </div>
             )}
             {(verdict || summary) && (
