@@ -3,7 +3,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CLAUDE_DEFAULT_MODELS, ClaudeHarnessDriver } from './claude.js';
+import {
+  CLAUDE_DEFAULT_MODELS,
+  ClaudeHarnessDriver,
+  parseClaudeAuthStatus,
+} from './claude.js';
 import { HarnessEvent } from './driver.js';
 
 describe('ClaudeHarnessDriver', () => {
@@ -41,19 +45,25 @@ process.stdin.on('end', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
-  it('invokes claude in read-only plan mode and parses stream-json events', async () => {
+  it('invokes claude in strict read-only dontAsk mode with partial streaming and parses stream-json events', async () => {
     const recordedArgs: string[][] = [];
     const driver = new ClaudeHarnessDriver({
       spawnFn: (_cmd, args, opts) => {
         recordedArgs.push(args);
         return spawn(process.execPath, [mockScript, ...args], opts);
       },
-      execFileFn: async () => ({ stdout: '2.1.0 (Claude Code)\n', stderr: '' }),
+      execFileFn: async (_file, args) => {
+        if (args[0] === '--version') {
+          return { stdout: '2.1.353 (Claude Code)\n', stderr: '' };
+        }
+        return { stdout: JSON.stringify({ loggedIn: true }), stderr: '' };
+      },
     });
 
     expect(await driver.detect()).toEqual({
       available: true,
-      version: '2.1.0 (Claude Code)',
+      authenticated: true,
+      version: '2.1.353 (Claude Code)',
     });
 
     const events: HarnessEvent[] = [];
@@ -66,10 +76,13 @@ process.stdin.on('end', () => {
       events.push(ev);
     }
 
+    expect(recordedArgs[0]).toContain('--include-partial-messages');
     expect(recordedArgs[0]).toContain('--permission-mode');
-    expect(recordedArgs[0]).toContain('plan');
+    expect(recordedArgs[0]).toContain('dontAsk');
+    expect(recordedArgs[0]).toContain('--tools');
     expect(recordedArgs[0]).toContain('--allowedTools');
-    expect(recordedArgs[0]).toContain('Read,Glob,Grep,LS');
+    expect(recordedArgs[0]).toContain('Read,Glob,Grep');
+    expect(recordedArgs[0]).not.toContain('Read,Glob,Grep,LS');
     expect(recordedArgs[0]).toContain('--model');
 
     expect(events.find((e) => e.type === 'session_id')).toEqual({
@@ -227,5 +240,170 @@ process.stdin.on('end', () => {
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ type: 'error' });
     expect((events[0] as { error: string }).error).toMatch(/idle timeout/i);
+  });
+
+  it('parses claude auth status JSON (including trailing noise) and text fallbacks', () => {
+    expect(
+      parseClaudeAuthStatus('{"loggedIn":false,"authMethod":"none"}\nB ', ''),
+    ).toBe(false);
+    expect(
+      parseClaudeAuthStatus('{"loggedIn":true,"authMethod":"claude.ai"}\n', ''),
+    ).toBe(true);
+    expect(parseClaudeAuthStatus('', 'You are not logged in')).toBe(false);
+    expect(parseClaudeAuthStatus('Logged in as dev@example.com', '')).toBe(true);
+    expect(parseClaudeAuthStatus('unknown output', '')).toBeUndefined();
+  });
+
+  it('detects signed-out state, ANTHROPIC_API_KEY, and fails open on unrecognized auth output', async () => {
+    const loggedOutDriver = new ClaudeHarnessDriver({
+      execFileFn: async (_file, args) => {
+        if (args[0] === '--version') {
+          return { stdout: '2.1.353 (Claude Code)\n', stderr: '' };
+        }
+        const err = new Error('exit 1') as Error & {
+          stdout?: string;
+          stderr?: string;
+        };
+        err.stdout = JSON.stringify({ loggedIn: false, authMethod: 'none' });
+        err.stderr = '';
+        throw err;
+      },
+    });
+    expect(await loggedOutDriver.detect()).toEqual({
+      available: false,
+      authenticated: false,
+      version: '2.1.353 (Claude Code)',
+      reason: "Not signed in — run 'claude auth login' (or set ANTHROPIC_API_KEY)",
+    });
+
+    const apiKeyDriver = new ClaudeHarnessDriver({
+      env: { ANTHROPIC_API_KEY: 'sk-ant-test' },
+      execFileFn: async (_file, args) => {
+        if (args[0] === '--version') {
+          return { stdout: '2.1.353 (Claude Code)\n', stderr: '' };
+        }
+        throw new Error('auth status should not be called when API key is set');
+      },
+    });
+    expect(await apiKeyDriver.detect()).toEqual({
+      available: true,
+      authenticated: true,
+      version: '2.1.353 (Claude Code)',
+    });
+
+    const failOpenDriver = new ClaudeHarnessDriver({
+      execFileFn: async (_file, args) => {
+        if (args[0] === '--version') {
+          return { stdout: '2.1.353 (Claude Code)\n', stderr: '' };
+        }
+        return { stdout: 'mystery format\n', stderr: '' };
+      },
+    });
+    expect(await failOpenDriver.detect()).toEqual({
+      available: true,
+      version: '2.1.353 (Claude Code)',
+    });
+  });
+
+  it('streams multi-turn stream_event text deltas without double-emitting assistant blocks', async () => {
+    const streamScript = path.join(tmpDir, 'mock-claude-stream.mjs');
+    await fs.writeFile(
+      streamScript,
+      `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'claude-stream-1' }));
+  console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Checking ' } } }));
+  console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'files.' } } }));
+  console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use' } } }));
+  console.log(JSON.stringify({
+    type: 'assistant',
+    message: { content: [{ type: 'text', text: 'Checking files.' }, { type: 'tool_use', name: 'Read', input: { file_path: 'a.ts' } }] }
+  }));
+  console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'All good.' } } }));
+  console.log(JSON.stringify({
+    type: 'assistant',
+    message: { content: [{ type: 'text', text: 'All good.' }] }
+  }));
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: 'claude-stream-1' }));
+});
+`,
+      'utf8',
+    );
+
+    const driver = new ClaudeHarnessDriver({
+      spawnFn: (_cmd, args, opts) =>
+        spawn(process.execPath, [streamScript, ...args], opts),
+    });
+
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review',
+      readOnly: true,
+    })) {
+      events.push(ev);
+    }
+
+    expect(events.filter((e) => e.type === 'tool_call')).toHaveLength(1);
+    expect(events.find((e) => e.type === 'done')).toEqual({
+      type: 'done',
+      fullText: 'Checking files.\n\nAll good.',
+      stopReason: 'success',
+    });
+  });
+
+  it('strips CLAUDECODE from child env and handles early stdin exit without throwing EPIPE', async () => {
+    let seenClaudeCode: string | undefined = 'sentinel';
+    const envScript = path.join(tmpDir, 'mock-claude-env.mjs');
+    await fs.writeFile(
+      envScript,
+      `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'env=' + (process.env.CLAUDECODE ?? 'UNSET') }));
+});
+`,
+      'utf8',
+    );
+
+    const driver = new ClaudeHarnessDriver({
+      env: { CLAUDECODE: '1' },
+      spawnFn: (_cmd, args, opts) => {
+        seenClaudeCode = opts.env?.CLAUDECODE;
+        return spawn(process.execPath, [envScript, ...args], opts);
+      },
+    });
+
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Check env',
+      readOnly: true,
+    })) {
+      events.push(ev);
+    }
+    expect(seenClaudeCode).toBeUndefined();
+    expect(events.find((e) => e.type === 'done')).toEqual({
+      type: 'done',
+      fullText: 'env=UNSET',
+      stopReason: 'success',
+    });
+
+    const earlyExitDriver = new ClaudeHarnessDriver({
+      command: process.execPath,
+      spawnFn: (_cmd, _args, opts) =>
+        spawn(process.execPath, ['-e', 'process.exit(1)'], opts),
+    });
+
+    const errEvents: HarnessEvent[] = [];
+    for await (const ev of earlyExitDriver.startSession({
+      cwd: tmpDir,
+      prompt: 'x'.repeat(200_000),
+      readOnly: true,
+    })) {
+      errEvents.push(ev);
+    }
+    expect(errEvents.some((e) => e.type === 'error')).toBe(true);
   });
 });

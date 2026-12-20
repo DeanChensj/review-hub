@@ -31,6 +31,53 @@ import {
 
 const execFileAsync = promisify(nodeExecFile);
 
+const CLAUDE_READ_ONLY_TOOLS = 'Read,Glob,Grep';
+const CLAUDE_LOGGED_OUT_REGEX = /not logged in|logged out|login required/i;
+const CLAUDE_LOGGED_IN_REGEX = /logged in/i;
+const CLAUDE_NOT_SIGNED_IN_REASON =
+  "Not signed in — run 'claude auth login' (or set ANTHROPIC_API_KEY)";
+
+export function parseClaudeAuthStatus(
+  stdout: string,
+  stderr: string,
+): boolean | undefined {
+  const candidates: string[] = [];
+  const trimmed = stdout.trim();
+  if (trimmed) {
+    candidates.push(trimmed);
+    const start = trimmed.indexOf('{');
+    const end = trimmed.lastIndexOf('}');
+    if (start >= 0 && end > start && (start > 0 || end < trimmed.length - 1)) {
+      candidates.push(trimmed.slice(start, end + 1));
+    }
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      if (
+        parsed !== null &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        typeof (parsed as { loggedIn?: unknown }).loggedIn === 'boolean'
+      ) {
+        return (parsed as { loggedIn: boolean }).loggedIn;
+      }
+    } catch {
+      // Try next candidate or regex fallback
+    }
+  }
+
+  const combined = `${stdout}\n${stderr}`;
+  if (CLAUDE_LOGGED_OUT_REGEX.test(combined)) {
+    return false;
+  }
+  if (CLAUDE_LOGGED_IN_REGEX.test(combined)) {
+    return true;
+  }
+  return undefined;
+}
+
 export const CLAUDE_DEFAULT_MODELS: HarnessModelOption[] = [
   {
     id: 'sonnet',
@@ -95,13 +142,20 @@ export class ClaudeHarnessDriver implements HarnessDriver {
         const res = await execFileAsync(file, args, {
           env: options?.env,
           maxBuffer: options?.maxBuffer ?? 5 * 1024 * 1024,
+          timeout: options?.timeout,
         });
         return { stdout: res.stdout, stderr: res.stderr };
       });
   }
 
+  private buildChildEnv(): NodeJS.ProcessEnv {
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, ...(this.env ?? {}) };
+    delete childEnv.CLAUDECODE;
+    return childEnv;
+  }
+
   async detect(): Promise<HarnessDetectResult> {
-    const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...(this.env ?? {}) };
+    const childEnv = this.buildChildEnv();
     const candidates = resolveExecutableCandidates(
       this.command,
       this.fallbackCommands,
@@ -109,7 +163,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
     const probe = await probeCommandVersion({
       candidates,
       args: ['--version'],
-      env: mergedEnv,
+      env: childEnv,
       execFileFn: this.execFileFn,
     });
     if (!probe.ok) {
@@ -119,10 +173,71 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       };
     }
     this.resolvedCommand = probe.command;
-    return {
-      available: true,
-      version: probe.version,
-    };
+
+    if (childEnv.ANTHROPIC_API_KEY?.trim()) {
+      return {
+        available: true,
+        authenticated: true,
+        version: probe.version,
+      };
+    }
+
+    try {
+      const { stdout, stderr } = await this.execFileFn(
+        probe.command,
+        ['auth', 'status'],
+        { env: childEnv, timeout: 10_000 },
+      );
+      const auth = parseClaudeAuthStatus(stdout, stderr);
+      if (auth === false) {
+        return {
+          available: false,
+          authenticated: false,
+          version: probe.version,
+          reason: CLAUDE_NOT_SIGNED_IN_REASON,
+        };
+      }
+      if (auth === true) {
+        return {
+          available: true,
+          authenticated: true,
+          version: probe.version,
+        };
+      }
+      return {
+        available: true,
+        version: probe.version,
+      };
+    } catch (err) {
+      const e = err as {
+        stdout?: string;
+        stderr?: string;
+        message?: string;
+      };
+      const auth = parseClaudeAuthStatus(
+        e.stdout ?? '',
+        `${e.stderr ?? ''}\n${e.message ?? ''}`,
+      );
+      if (auth === false) {
+        return {
+          available: false,
+          authenticated: false,
+          version: probe.version,
+          reason: CLAUDE_NOT_SIGNED_IN_REASON,
+        };
+      }
+      if (auth === true) {
+        return {
+          available: true,
+          authenticated: true,
+          version: probe.version,
+        };
+      }
+      return {
+        available: true,
+        version: probe.version,
+      };
+    }
   }
 
   async listModels(): Promise<HarnessModelOption[]> {
@@ -167,10 +282,13 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       '--output-format',
       'stream-json',
       '--verbose',
+      '--include-partial-messages',
       '--permission-mode',
-      'plan',
+      'dontAsk',
+      '--tools',
+      CLAUDE_READ_ONLY_TOOLS,
       '--allowedTools',
-      'Read,Glob,Grep,LS',
+      CLAUDE_READ_ONLY_TOOLS,
     ];
     if (opts.model) {
       args.push('--model', opts.model);
@@ -184,10 +302,13 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       '--output-format',
       'stream-json',
       '--verbose',
+      '--include-partial-messages',
       '--permission-mode',
-      'plan',
+      'dontAsk',
+      '--tools',
+      CLAUDE_READ_ONLY_TOOLS,
       '--allowedTools',
-      'Read,Glob,Grep,LS',
+      CLAUDE_READ_ONLY_TOOLS,
       '--resume',
       opts.sessionId,
     ];
@@ -223,14 +344,17 @@ export class ClaudeHarnessDriver implements HarnessDriver {
 
     const proc = this.spawnFn(this.resolvedCommand, args, {
       cwd,
-      env: { ...process.env, ...(this.env ?? {}) },
+      env: this.buildChildEnv(),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+
+    proc.stdin.on('error', () => undefined);
 
     const rl = readline.createInterface({ input: proc.stdout });
     const stderrChunks: string[] = [];
     let fullText = '';
-    let sawStreamEventText = false;
+    let sawStreamEventTextInTurn = false;
+    let sawTextInCurrentBlock = false;
     let emittedSessionId = false;
     let terminalEmitted = false;
     let exited = false;
@@ -325,15 +449,34 @@ export class ClaudeHarnessDriver implements HarnessDriver {
 
       if (ev.type === 'stream_event') {
         const inner = ev.event as Record<string, unknown> | undefined;
+        if (inner?.type === 'content_block_start') {
+          const contentBlock = inner.content_block as
+            | { type?: unknown }
+            | undefined;
+          if (contentBlock?.type === 'tool_use') {
+            sawTextInCurrentBlock = false;
+          }
+          return;
+        }
         const delta = inner?.delta as Record<string, unknown> | undefined;
         if (
           inner?.type === 'content_block_delta' &&
           delta?.type === 'text_delta' &&
           typeof delta.text === 'string'
         ) {
-          sawStreamEventText = true;
-          fullText += delta.text;
-          queue.push({ type: 'text_delta', delta: delta.text });
+          const sep =
+            !sawTextInCurrentBlock && fullText.length > 0
+              ? fullText.endsWith('\n\n')
+                ? ''
+                : fullText.endsWith('\n')
+                  ? '\n'
+                  : '\n\n'
+              : '';
+          const chunk = sep + delta.text;
+          sawStreamEventTextInTurn = true;
+          sawTextInCurrentBlock = true;
+          fullText += chunk;
+          queue.push({ type: 'text_delta', delta: chunk });
         }
         return;
       }
@@ -345,8 +488,8 @@ export class ClaudeHarnessDriver implements HarnessDriver {
         const blocks = Array.isArray(message?.content) ? message.content : [];
         for (const block of blocks) {
           if (block.type === 'text' && typeof block.text === 'string') {
-            // Avoid double-emitting if stream_event already streamed text deltas
-            if (!sawStreamEventText) {
+            // Avoid double-emitting if stream_event already streamed text deltas for this turn
+            if (!sawStreamEventTextInTurn) {
               const delta =
                 fullText.length > 0 ? `\n\n${block.text}` : block.text;
               fullText += delta;
@@ -362,6 +505,8 @@ export class ClaudeHarnessDriver implements HarnessDriver {
             });
           }
         }
+        sawStreamEventTextInTurn = false;
+        sawTextInCurrentBlock = false;
         return;
       }
 
