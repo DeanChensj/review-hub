@@ -90,6 +90,30 @@ export function normalizeMermaidSource(code: string): string {
   return code.replace(/\r\n/g, '\n').trim();
 }
 
+const BRAND_LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" fill="none">
+  <defs>
+    <linearGradient id="rh-brand-bg" x1="8" y1="4" x2="88" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1B2332" />
+      <stop offset="100%" stop-color="#0D1117" />
+    </linearGradient>
+    <linearGradient id="rh-brand-accent" x1="22" y1="22" x2="68" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#58A6FF" />
+      <stop offset="100%" stop-color="#1F6FEB" />
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="88" height="88" rx="22" fill="url(#rh-brand-bg)" />
+  <rect x="4.75" y="4.75" width="86.5" height="86.5" rx="21.25" stroke="#30363D" stroke-width="1.5" />
+  <path d="M32 28V68" stroke="#F0F6FC" stroke-width="6" stroke-linecap="round" />
+  <path d="M64 38V44C64 52.8366 56.8366 60 48 60H32" stroke="url(#rh-brand-accent)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="32" cy="28" r="7" fill="#0D1117" stroke="#F0F6FC" stroke-width="4.5" />
+  <circle cx="32" cy="68" r="7" fill="#0D1117" stroke="#F0F6FC" stroke-width="4.5" />
+  <circle cx="64" cy="30" r="7" fill="#0D1117" stroke="#58A6FF" stroke-width="4.5" />
+  <circle cx="69" cy="67" r="14" fill="#238636" stroke="#0D1117" stroke-width="3" />
+  <path d="M63.5 67.2L67.3 71L74.8 63.2" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+</svg>`;
+
+const BRAND_LOGO_FAVICON_DATA_URI = `data:image/svg+xml,${encodeURIComponent(BRAND_LOGO_SVG)}`;
+
 const UNSAFE_SVG_PATTERN =
   /<script\b|<iframe\b|<object\b|<embed\b|<meta\b|<link\b|<base\b|<foreignObject\b[^>]*>[\s\S]*?<script\b|\bon[a-z]+\s*=|javascript\s*:|vbscript\s*:|data\s*:\s*(?:text\/html|image\/svg)/i;
 
@@ -779,16 +803,17 @@ a:hover { text-decoration: underline; }
   flex: 1 1 320px;
 }
 .rh-logo {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   flex: none;
-  border-radius: 6px;
-  background: var(--rh-surface-2);
-  border: 1px solid var(--rh-border-strong);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--rh-text);
+}
+.rh-logo svg {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 .rh-title-wrap { min-width: 0; }
 .rh-doc-title {
@@ -1581,6 +1606,7 @@ export function renderHtmlReviewReport(input: HtmlReviewReportInput): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" type="image/svg+xml" href="${BRAND_LOGO_FAVICON_DATA_URI}" />
   <title>${escapeHtml(input.title)} — Review Hub Report</title>
   <style>${REPORT_CSS}</style>
 </head>
@@ -1588,11 +1614,7 @@ export function renderHtmlReviewReport(input: HtmlReviewReportInput): string {
   <header class="rh-topbar">
     <div class="rh-topbar-inner">
       <div class="rh-brand-row">
-        <span class="rh-logo" aria-hidden="true">
-          <svg viewBox="0 0 16 16" fill="none" width="14" height="14">
-            <path d="M4.5 3.25v9.5M4.5 5.25h4.25a2.25 2.25 0 0 1 0 4.5H4.5M9 9.75l2.75 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </span>
+        <span class="rh-logo" aria-hidden="true">${BRAND_LOGO_SVG}</span>
         <div class="rh-title-wrap">
           <h1 class="rh-doc-title">${titleMarkup}</h1>
           <div class="rh-meta-line">

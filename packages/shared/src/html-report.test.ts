@@ -169,9 +169,11 @@ describe('html-report', () => {
     expect(html).toContain('Mermaid source');
     expect(html).toContain('Sequence Diagram');
     expect(html).toContain('<td style="text-align:left">Double apply</td>');
-    // Zero external CDN references
+    // Inline brand logo and favicon, zero external CDN references
+    expect(html).toContain('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,');
+    expect(html).toContain('id="rh-brand-bg"');
     expect(html).not.toMatch(/<script[^>]+src=/i);
-    expect(html).not.toMatch(/<link[^>]+href=/i);
+    expect(html).not.toMatch(/<link[^>]+href=(["'])(?!data:image\/svg\+xml,)[^"']*\1/i);
   });
 
   it('escapes XSS payloads and strips unsafe URLs and malicious SVGs', () => {
