@@ -191,3 +191,27 @@ export function shouldShowReportLaunchCard(
   }
   return true;
 }
+
+export interface ToolbarRunButtonCheckInput {
+  activeTab: string;
+  hasReportBody: boolean;
+  isRunning: boolean;
+  crossCheckRunning?: boolean;
+  hasError: boolean;
+  localChangedFiles?: number | null;
+}
+
+export function shouldHideToolbarRunButton(
+  input: ToolbarRunButtonCheckInput,
+): boolean {
+  if (input.isRunning || input.crossCheckRunning) {
+    return false;
+  }
+  if (input.localChangedFiles === 0 && !input.hasReportBody) {
+    return true;
+  }
+  if (input.activeTab !== 'report' || input.hasReportBody) {
+    return false;
+  }
+  return true;
+}

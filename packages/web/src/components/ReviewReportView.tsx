@@ -361,6 +361,8 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     localChangedFiles: localTarget ? localTarget.changedFiles : null,
   });
   const showChecklistCard = hasReportBody || drafts.length > 0 || addDraftOpen;
+  const canAddManualItem =
+    Boolean(onCreateDraft) && !(localTarget && localTarget.changedFiles === 0);
   const showFocusInput = focusExpanded || reviewFocus.length > 0;
   const checklistTitle = localTarget
     ? 'Findings Checklist'
@@ -1157,7 +1159,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                 </>
               ) : (
                 <>
-                  No local draft comments yet. Run AI review, click line numbers in Files to quote to AI, or click{' '}
+                  No local draft comments yet. Click line numbers in Files to quote to AI, or click{' '}
                   <strong>+ Add Draft</strong> above.
                 </>
               )}
@@ -1257,7 +1259,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
           )}
         </section>
         ) : (
-          !anyRunning && (files.length > 0 || onCreateDraft) && (
+          !anyRunning && (files.length > 0 || canAddManualItem) && (
             <div className="flex flex-wrap items-center justify-center gap-2 text-[11.5px] text-[var(--rh-muted)]">
               {files.length > 0 && (
                 <button
@@ -1269,10 +1271,10 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                   <ArrowRight className="h-3 w-3" />
                 </button>
               )}
-              {files.length > 0 && onCreateDraft && (
+              {files.length > 0 && canAddManualItem && (
                 <span className="opacity-40">·</span>
               )}
-              {onCreateDraft && (
+              {canAddManualItem && (
                 <button
                   type="button"
                   onClick={() => setAddDraftOpen(true)}

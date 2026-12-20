@@ -1,4 +1,5 @@
 import type { InboxScope } from '@review-hub/shared';
+import { useMemo } from 'react';
 import {
   CheckCircle2,
   ExternalLink,
@@ -30,7 +31,7 @@ import { useReviewHub } from './hooks/useReviewHub.js';
 import { isLocalBundle, isStaticDemoMode } from './lib/api.js';
 import {
   hasReviewReportContent,
-  shouldShowReportLaunchCard,
+  shouldHideToolbarRunButton,
   stripRedundantReportHeader,
 } from './lib/report.js';
 
@@ -87,13 +88,22 @@ export function App() {
     null;
   const reportSummary =
     hub.reportSession?.summary ?? hub.bundle?.localState?.latestSummary ?? null;
-  const cleanedWalkthrough = hub.reportSession?.walkthroughMarkdown
-    ? stripRedundantReportHeader(hub.reportSession.walkthroughMarkdown, {
-        summary: reportSummary,
-        verdict: reportVerdict,
-        risk: reportRisk,
-      })
-    : '';
+  const cleanedWalkthrough = useMemo(
+    () =>
+      hub.reportSession?.walkthroughMarkdown
+        ? stripRedundantReportHeader(hub.reportSession.walkthroughMarkdown, {
+            summary: reportSummary,
+            verdict: reportVerdict,
+            risk: reportRisk,
+          })
+        : '',
+    [
+      hub.reportSession?.walkthroughMarkdown,
+      reportSummary,
+      reportVerdict,
+      reportRisk,
+    ],
+  );
   const reportHasBody = hasReviewReportContent({
     verdict: reportVerdict,
     summary: reportSummary,
@@ -104,8 +114,8 @@ export function App() {
   });
   const hideToolbarRunButton =
     Boolean(hub.bundle) &&
-    hub.activeTab === 'report' &&
-    shouldShowReportLaunchCard({
+    shouldHideToolbarRunButton({
+      activeTab: hub.activeTab,
       hasReportBody: reportHasBody,
       isRunning: hub.isReviewRunning,
       crossCheckRunning: hub.crossCheckRunning,

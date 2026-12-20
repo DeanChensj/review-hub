@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   hasReviewReportContent,
+  shouldHideToolbarRunButton,
   shouldShowReportLaunchCard,
   stripRedundantReportHeader,
 } from './report.js';
@@ -166,6 +167,80 @@ describe('shouldShowReportLaunchCard', () => {
       shouldShowReportLaunchCard({
         hasReportBody: false,
         isRunning: false,
+        hasError: false,
+        localChangedFiles: 0,
+      }),
+    ).toBe(false);
+  });
+});
+
+describe('shouldHideToolbarRunButton', () => {
+  it('hides on clean local tree without a report regardless of tab', () => {
+    expect(
+      shouldHideToolbarRunButton({
+        activeTab: 'report',
+        hasReportBody: false,
+        isRunning: false,
+        hasError: false,
+        localChangedFiles: 0,
+      }),
+    ).toBe(true);
+    expect(
+      shouldHideToolbarRunButton({
+        activeTab: 'files',
+        hasReportBody: false,
+        isRunning: false,
+        hasError: false,
+        localChangedFiles: 0,
+      }),
+    ).toBe(true);
+  });
+
+  it('hides on empty report tab for launch card and error banner', () => {
+    expect(
+      shouldHideToolbarRunButton({
+        activeTab: 'report',
+        hasReportBody: false,
+        isRunning: false,
+        hasError: false,
+        localChangedFiles: 3,
+      }),
+    ).toBe(true);
+    expect(
+      shouldHideToolbarRunButton({
+        activeTab: 'report',
+        hasReportBody: false,
+        isRunning: false,
+        hasError: true,
+        localChangedFiles: 3,
+      }),
+    ).toBe(true);
+  });
+
+  it('shows on files tab, populated reports, or when running', () => {
+    expect(
+      shouldHideToolbarRunButton({
+        activeTab: 'files',
+        hasReportBody: false,
+        isRunning: false,
+        hasError: false,
+        localChangedFiles: 3,
+      }),
+    ).toBe(false);
+    expect(
+      shouldHideToolbarRunButton({
+        activeTab: 'report',
+        hasReportBody: true,
+        isRunning: false,
+        hasError: false,
+        localChangedFiles: 0,
+      }),
+    ).toBe(false);
+    expect(
+      shouldHideToolbarRunButton({
+        activeTab: 'report',
+        hasReportBody: false,
+        isRunning: true,
         hasError: false,
         localChangedFiles: 0,
       }),
