@@ -1,4 +1,4 @@
-import { Lock, Quote, Send, Square, X } from 'lucide-react';
+import { Lock, MessageSquare, Quote, Send, Square, X } from 'lucide-react';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   composeQuotedPrompt,
@@ -249,32 +249,38 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             </span>
           )}
 
-          <textarea
-            ref={setTextareaRef}
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            rows={1}
-            disabled={inputDisabled}
-            placeholder={
-              `Ask ${threadHarnessId || selectedHarnessId || 'AI'} about ${targetKind === 'local' ? 'these local changes' : 'this PR'}… (Enter to send)`
-            }
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                e.currentTarget.blur();
-                return;
+          <div className="relative min-w-0 flex-1">
+            <MessageSquare
+              aria-hidden="true"
+              className="pointer-events-none absolute left-2.5 top-[9px] h-3.5 w-3.5 text-[var(--rh-muted)]"
+            />
+            <textarea
+              ref={setTextareaRef}
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              rows={1}
+              disabled={inputDisabled}
+              placeholder={
+                `Ask ${threadHarnessId || selectedHarnessId || 'AI'} a question about ${targetKind === 'local' ? 'these local changes' : 'this PR'}… (Enter to send)`
               }
-              if (
-                ((e.metaKey || e.ctrlKey) && e.key === 'Enter') ||
-                (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing)
-              ) {
-                e.preventDefault();
-                void handleSubmit();
-              }
-            }}
-            className={`max-h-28 min-h-[32px] flex-1 resize-none rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] px-3 py-1 text-xs leading-5 text-[var(--rh-text)] placeholder:truncate placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)] disabled:opacity-50 ${
-              question ? 'overflow-y-auto' : 'overflow-hidden whitespace-nowrap'
-            }`}
-          />
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.currentTarget.blur();
+                  return;
+                }
+                if (
+                  ((e.metaKey || e.ctrlKey) && e.key === 'Enter') ||
+                  (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing)
+                ) {
+                  e.preventDefault();
+                  void handleSubmit();
+                }
+              }}
+              className={`block max-h-28 min-h-[32px] w-full resize-none rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] py-1 pl-8 pr-3 text-xs leading-5 text-[var(--rh-text)] placeholder:truncate placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)] disabled:opacity-50 ${
+                question ? 'overflow-y-auto' : 'overflow-hidden whitespace-nowrap'
+              }`}
+            />
+          </div>
 
           {isChatRunning && onCancel ? (
             <button

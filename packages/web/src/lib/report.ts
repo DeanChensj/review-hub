@@ -147,3 +147,47 @@ export function stripRedundantReportHeader(
 
   return out.join('\n').trim();
 }
+
+export interface ReportContentCheckInput {
+  verdict?: string | null;
+  summary?: string | null;
+  cleanedWalkthrough?: string | null;
+  sessionMode?: string | null;
+  traceCount?: number;
+  contextSourceCount?: number;
+}
+
+export function hasReviewReportContent(
+  input: ReportContentCheckInput,
+): boolean {
+  return Boolean(
+    input.verdict ||
+      input.summary ||
+      input.cleanedWalkthrough ||
+      (input.sessionMode !== 'chat' &&
+        ((input.traceCount ?? 0) > 0 || (input.contextSourceCount ?? 0) > 0)),
+  );
+}
+
+export interface ReportLaunchCardCheckInput {
+  hasReportBody: boolean;
+  isRunning: boolean;
+  crossCheckRunning?: boolean;
+  hasError: boolean;
+  localChangedFiles?: number | null;
+}
+
+export function shouldShowReportLaunchCard(
+  input: ReportLaunchCardCheckInput,
+): boolean {
+  if (
+    input.hasReportBody ||
+    input.isRunning ||
+    input.crossCheckRunning ||
+    input.hasError ||
+    input.localChangedFiles === 0
+  ) {
+    return false;
+  }
+  return true;
+}

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { stripRedundantReportHeader } from './report.js';
+import {
+  hasReviewReportContent,
+  shouldShowReportLaunchCard,
+  stripRedundantReportHeader,
+} from './report.js';
 
 describe('stripRedundantReportHeader', () => {
   it('removes duplicated numbered summary, verdict, and risk while keeping walkthrough', () => {
@@ -52,5 +56,119 @@ describe('stripRedundantReportHeader', () => {
     expect(cleaned).not.toContain('Overall Verdict');
     expect(cleaned).toContain('## Architecture Walkthrough');
     expect(cleaned).toContain('Reviewed `src/auth.ts:10-45`');
+  });
+});
+
+describe('hasReviewReportContent', () => {
+  it('returns false when no report fields or review traces exist', () => {
+    expect(hasReviewReportContent({})).toBe(false);
+    expect(
+      hasReviewReportContent({
+        verdict: null,
+        summary: '',
+        cleanedWalkthrough: '',
+        sessionMode: 'review',
+        traceCount: 0,
+        contextSourceCount: 0,
+      }),
+    ).toBe(false);
+  });
+
+  it('returns true when verdict, summary, or walkthrough is present', () => {
+    expect(hasReviewReportContent({ verdict: 'LGTM' })).toBe(true);
+    expect(hasReviewReportContent({ summary: 'Looks solid.' })).toBe(true);
+    expect(hasReviewReportContent({ cleanedWalkthrough: '### Flow' })).toBe(
+      true,
+    );
+  });
+
+  it('ignores trace and context counts when sessionMode is chat', () => {
+    expect(
+      hasReviewReportContent({
+        sessionMode: 'chat',
+        traceCount: 3,
+        contextSourceCount: 2,
+      }),
+    ).toBe(false);
+    expect(
+      hasReviewReportContent({
+        sessionMode: 'review',
+        traceCount: 1,
+        contextSourceCount: 0,
+      }),
+    ).toBe(true);
+    expect(
+      hasReviewReportContent({
+        sessionMode: 'delta',
+        traceCount: 0,
+        contextSourceCount: 1,
+      }),
+    ).toBe(true);
+  });
+});
+
+describe('shouldShowReportLaunchCard', () => {
+  it('returns true only for idle, error-free, non-empty targets without a report', () => {
+    expect(
+      shouldShowReportLaunchCard({
+        hasReportBody: false,
+        isRunning: false,
+        crossCheckRunning: false,
+        hasError: false,
+        localChangedFiles: 5,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowReportLaunchCard({
+        hasReportBody: false,
+        isRunning: false,
+        hasError: false,
+        localChangedFiles: null,
+      }),
+    ).toBe(true);
+  });
+
+  it('returns false when report exists, running, errored, or local working tree is clean', () => {
+    expect(
+      shouldShowReportLaunchCard({
+        hasReportBody: true,
+        isRunning: false,
+        hasError: false,
+        localChangedFiles: 5,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowReportLaunchCard({
+        hasReportBody: false,
+        isRunning: true,
+        hasError: false,
+        localChangedFiles: 5,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowReportLaunchCard({
+        hasReportBody: false,
+        isRunning: false,
+        crossCheckRunning: true,
+        hasError: false,
+        localChangedFiles: 5,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowReportLaunchCard({
+        hasReportBody: false,
+        isRunning: false,
+        hasError: true,
+        localChangedFiles: 5,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowReportLaunchCard({
+        hasReportBody: false,
+        isRunning: false,
+        hasError: false,
+        localChangedFiles: 0,
+      }),
+    ).toBe(false);
   });
 });
