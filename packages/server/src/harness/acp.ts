@@ -3,6 +3,7 @@ import {
   execFile as nodeExecFile,
   spawn as nodeSpawn,
 } from 'node:child_process';
+import os from 'node:os';
 import readline from 'node:readline';
 import { promisify } from 'node:util';
 import { HarnessModelOption } from '@review-hub/shared';
@@ -42,6 +43,8 @@ export interface AcpHarnessDriverOptions {
   args: string[];
   detectArgs?: string[];
   listModelsArgs?: string[];
+  discoverModelsViaAcp?: boolean;
+  clientCapabilitiesMeta?: Record<string, unknown>;
   env?: NodeJS.ProcessEnv;
   spawnFn?: SpawnFn;
   execFileFn?: ExecFileFn;
@@ -52,6 +55,85 @@ const ANSI_ESCAPE_REGEX = /\x1b\[[0-9;]*[A-Za-z]/g;
 const MODEL_WARNING_LINE_REGEX =
   /^(?:WARNING|WARN|Warning|DeprecationWarning)\b/i;
 const MODEL_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isCopilotModelAvailable(meta: unknown): boolean {
+  if (!isPlainObject(meta)) {
+    return true;
+  }
+  const enablement = meta.copilotEnablement;
+  if (typeof enablement === 'string') {
+    const normalized = enablement.toLowerCase().trim();
+    if (normalized === 'required' || normalized === 'disabled') {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function parseAcpSessionModels(
+  result: Record<string, unknown>,
+): HarnessModelOption[] {
+  const candidates: HarnessModelOption[] = [];
+
+  const modelsObj = isPlainObject(result.models) ? result.models : undefined;
+  if (modelsObj && Array.isArray(modelsObj.availableModels)) {
+    for (const rawEntry of modelsObj.availableModels) {
+      if (!isPlainObject(rawEntry)) continue;
+      const modelId =
+        typeof rawEntry.modelId === 'string' ? rawEntry.modelId.trim() : '';
+      if (!modelId || !isCopilotModelAvailable(rawEntry._meta)) continue;
+      const label =
+        typeof rawEntry.name === 'string' && rawEntry.name.trim()
+          ? rawEntry.name.trim()
+          : modelId;
+      const description =
+        typeof rawEntry.description === 'string' && rawEntry.description.trim()
+          ? rawEntry.description.trim()
+          : undefined;
+      candidates.push({
+        id: modelId,
+        label,
+        ...(description ? { description } : {}),
+      });
+    }
+  }
+
+  if (candidates.length === 0 && Array.isArray(result.configOptions)) {
+    const modelConfig = result.configOptions.find(
+      (entry): entry is Record<string, unknown> =>
+        isPlainObject(entry) &&
+        (entry.id === 'model' || entry.category === 'model') &&
+        Array.isArray(entry.options),
+    );
+    if (modelConfig && Array.isArray(modelConfig.options)) {
+      for (const rawOpt of modelConfig.options) {
+        if (!isPlainObject(rawOpt)) continue;
+        const value =
+          typeof rawOpt.value === 'string' ? rawOpt.value.trim() : '';
+        if (!value || !isCopilotModelAvailable(rawOpt._meta)) continue;
+        const label =
+          typeof rawOpt.name === 'string' && rawOpt.name.trim()
+            ? rawOpt.name.trim()
+            : value;
+        const description =
+          typeof rawOpt.description === 'string' && rawOpt.description.trim()
+            ? rawOpt.description.trim()
+            : undefined;
+        candidates.push({
+          id: value,
+          label,
+          ...(description ? { description } : {}),
+        });
+      }
+    }
+  }
+
+  return mergeModelOptions(candidates);
+}
 
 export function parseAgyModelsOutput(stdout: string): HarnessModelOption[] {
   const cleaned = stdout.replace(ANSI_ESCAPE_REGEX, '');
@@ -105,6 +187,7 @@ interface AcpToolCallInfo {
   name?: string;
   kind?: string;
   rawInput?: unknown;
+  _meta?: Record<string, unknown>;
 }
 
 interface AcpPermissionOption {
@@ -117,11 +200,23 @@ const READ_ONLY_KINDS = new Set(['read', 'search', 'think']);
 const MUTATING_TITLE_REGEX =
   /(?:^|[\s._/-])(write|edit|delete|remove|rm|mv|patch|replace|create|modify|run_command|bash|shell|exec|terminal|append|overwrite)(?:$|[\s._/-])/i;
 
+function isCopilotReadOnlyMeta(meta: unknown): boolean {
+  if (!isPlainObject(meta)) {
+    return false;
+  }
+  const copilotMeta = meta['github.com/copilot'];
+  return isPlainObject(copilotMeta) && copilotMeta.readOnly === true;
+}
+
 /**
  * Strict read-only classifier for ACP `session/request_permission`.
- * Only explicit read/search/think calls without mutating keywords are auto-allowed.
+ * Only explicit read/search/think calls without mutating keywords are auto-allowed,
+ * plus `execute` calls explicitly attested as `readOnly: true` via Copilot metadata.
  */
-export function isReadOnlyToolCall(toolCall: AcpToolCallInfo | undefined): {
+export function isReadOnlyToolCall(
+  toolCall: AcpToolCallInfo | undefined,
+  requestMeta?: Record<string, unknown>,
+): {
   allowed: boolean;
   toolName: string;
   reason: string;
@@ -131,6 +226,17 @@ export function isReadOnlyToolCall(toolCall: AcpToolCallInfo | undefined): {
   const toolName =
     title || explicitName || toolCall?.kind?.trim() || 'unknown_tool';
   const kind = (toolCall?.kind ?? '').toLowerCase().trim();
+
+  if (
+    kind === 'execute' &&
+    (isCopilotReadOnlyMeta(requestMeta) || isCopilotReadOnlyMeta(toolCall?._meta))
+  ) {
+    return {
+      allowed: true,
+      toolName,
+      reason: "Allowed Copilot-verified read-only 'execute' tool",
+    };
+  }
 
   if (!READ_ONLY_KINDS.has(kind)) {
     return {
@@ -396,6 +502,8 @@ export class AcpHarnessDriver implements HarnessDriver {
   private readonly args: string[];
   private readonly detectArgs: string[];
   private readonly listModelsArgs?: string[];
+  private readonly discoverModelsViaAcp: boolean;
+  private readonly clientCapabilitiesMeta?: Record<string, unknown>;
   private hasDetected = false;
   private readonly env?: NodeJS.ProcessEnv;
   private readonly spawnFn: SpawnFn;
@@ -411,6 +519,8 @@ export class AcpHarnessDriver implements HarnessDriver {
     this.args = opts.args;
     this.detectArgs = opts.detectArgs ?? ['--version'];
     this.listModelsArgs = opts.listModelsArgs;
+    this.discoverModelsViaAcp = opts.discoverModelsViaAcp ?? false;
+    this.clientCapabilitiesMeta = opts.clientCapabilitiesMeta;
     this.env = opts.env;
     this.idleTimeoutMs = opts.idleTimeoutMs;
     this.spawnFn =
@@ -459,8 +569,20 @@ export class AcpHarnessDriver implements HarnessDriver {
     };
   }
 
+  private buildClientCapabilities(): Record<string, unknown> {
+    return {
+      fs: { readTextFile: false, writeTextFile: false },
+      terminal: false,
+      ...(this.clientCapabilitiesMeta
+        ? { _meta: this.clientCapabilitiesMeta }
+        : {}),
+    };
+  }
+
   async listModels(): Promise<HarnessModelOption[]> {
-    if (!this.listModelsArgs || this.listModelsArgs.length === 0) {
+    const hasListModelsArgs =
+      this.listModelsArgs !== undefined && this.listModelsArgs.length > 0;
+    if (!hasListModelsArgs && !this.discoverModelsViaAcp) {
       return [];
     }
     if (!this.hasDetected) {
@@ -469,19 +591,214 @@ export class AcpHarnessDriver implements HarnessDriver {
         return [];
       }
     }
+    if (hasListModelsArgs) {
+      const mergedEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...(this.env ?? {}),
+      };
+      try {
+        const { stdout } = await this.execFileFn(
+          this.resolvedCommand,
+          this.listModelsArgs!,
+          { env: mergedEnv, timeout: 10_000 },
+        );
+        return mergeModelOptions(parseAgyModelsOutput(stdout));
+      } catch {
+        return [];
+      }
+    }
+    return this.listModelsViaAcp();
+  }
+
+  private async listModelsViaAcp(): Promise<HarnessModelOption[]> {
+    const probeCwd = os.tmpdir();
     const mergedEnv: NodeJS.ProcessEnv = {
       ...process.env,
       ...(this.env ?? {}),
     };
+
+    let proc: ChildProcessWithoutNullStreams;
     try {
-      const { stdout } = await this.execFileFn(
-        this.resolvedCommand,
-        this.listModelsArgs,
-        { env: mergedEnv, timeout: 10_000 },
-      );
-      return mergeModelOptions(parseAgyModelsOutput(stdout));
+      proc = this.spawnFn(this.resolvedCommand, this.args, {
+        cwd: probeCwd,
+        env: mergedEnv,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
     } catch {
       return [];
+    }
+
+    const rl = readline.createInterface({ input: proc.stdout });
+    let nextId = 1;
+    const pending = new Map<
+      string,
+      {
+        resolve: (result: Record<string, unknown>) => void;
+        reject: (err: Error) => void;
+      }
+    >();
+    let exited = false;
+    let killGraceTimer: NodeJS.Timeout | null = null;
+    let probeTimer: NodeJS.Timeout | null = null;
+
+    const scheduleKillGrace = (): void => {
+      if (killGraceTimer || exited) return;
+      killGraceTimer = setTimeout(() => {
+        if (!exited) {
+          proc.kill('SIGKILL');
+        }
+      }, HARNESS_KILL_GRACE_MS);
+      killGraceTimer.unref();
+    };
+
+    const rejectAllPending = (err: Error): void => {
+      for (const entry of pending.values()) {
+        entry.reject(err);
+      }
+      pending.clear();
+    };
+
+    const writeMessage = (msg: unknown): void => {
+      if (!proc.stdin.destroyed && proc.stdin.writable) {
+        proc.stdin.write(`${JSON.stringify(msg)}\n`);
+      }
+    };
+
+    const callRpc = (
+      method: string,
+      rpcParams: Record<string, unknown>,
+    ): Promise<Record<string, unknown>> => {
+      const id = nextId++;
+      const req: JsonRpcRequest = {
+        jsonrpc: '2.0',
+        id,
+        method,
+        params: rpcParams,
+      };
+      return new Promise((resolve, reject) => {
+        pending.set(String(id), { resolve, reject });
+        writeMessage(req);
+      });
+    };
+
+    proc.stderr.resume();
+
+    proc.on('error', (err) => {
+      rejectAllPending(err);
+    });
+
+    proc.on('close', (code, signal) => {
+      exited = true;
+      if (killGraceTimer) {
+        clearTimeout(killGraceTimer);
+        killGraceTimer = null;
+      }
+      if (pending.size > 0) {
+        rejectAllPending(
+          new Error(
+            `ACP model discovery process exited unexpectedly (code=${code}, signal=${signal})`,
+          ),
+        );
+      }
+    });
+
+    rl.on('line', (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(trimmed) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      const hasId = msg.id !== undefined && msg.id !== null;
+      const hasMethod = typeof msg.method === 'string';
+      if (hasId && !hasMethod) {
+        const entry = pending.get(String(msg.id));
+        if (!entry) return;
+        pending.delete(String(msg.id));
+        const rpc = msg as unknown as JsonRpcResponse;
+        if (rpc.error) {
+          entry.reject(
+            new Error(`ACP RPC error (${rpc.error.code}): ${rpc.error.message}`),
+          );
+        } else {
+          entry.resolve(rpc.result ?? {});
+        }
+      }
+    });
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      probeTimer = setTimeout(() => {
+        reject(new Error('ACP model discovery timed out'));
+      }, 15_000);
+      probeTimer.unref();
+    });
+
+    try {
+      const models = await Promise.race([
+        (async (): Promise<HarnessModelOption[]> => {
+          const initResult = await callRpc('initialize', {
+            protocolVersion: 1,
+            clientCapabilities: this.buildClientCapabilities(),
+            clientInfo: { name: 'review-hub', version: '0.1.0' },
+          });
+          const agentCaps = isPlainObject(initResult.agentCapabilities)
+            ? initResult.agentCapabilities
+            : {};
+          const sessionCaps = isPlainObject(agentCaps.sessionCapabilities)
+            ? agentCaps.sessionCapabilities
+            : isPlainObject(agentCaps.session_capabilities)
+              ? agentCaps.session_capabilities
+              : {};
+
+          const created = await callRpc('session/new', {
+            cwd: probeCwd,
+            mcpServers: [],
+          });
+          const discovered = parseAcpSessionModels(created);
+
+          if (
+            typeof created.sessionId === 'string' &&
+            created.sessionId &&
+            sessionCaps.close
+          ) {
+            let closeTimer: NodeJS.Timeout | undefined;
+            await Promise.race([
+              callRpc('session/close', { sessionId: created.sessionId }).catch(
+                () => undefined,
+              ),
+              new Promise<void>((resolve) => {
+                closeTimer = setTimeout(resolve, 2_000);
+                closeTimer.unref();
+              }),
+            ]);
+            if (closeTimer) {
+              clearTimeout(closeTimer);
+            }
+          }
+
+          return discovered;
+        })(),
+        timeoutPromise,
+      ]);
+      return models;
+    } catch {
+      return [];
+    } finally {
+      if (probeTimer) {
+        clearTimeout(probeTimer);
+        probeTimer = null;
+      }
+      rejectAllPending(new Error('ACP model discovery ended'));
+      rl.close();
+      if (!proc.stdin.destroyed) {
+        proc.stdin.end();
+      }
+      if (!exited) {
+        proc.kill('SIGTERM');
+        scheduleKillGrace();
+      }
     }
   }
 
@@ -732,10 +1049,13 @@ export class AcpHarnessDriver implements HarnessDriver {
         const rpcParams = (msg.params ?? {}) as Record<string, unknown>;
         if (method === 'session/request_permission') {
           const toolCall = rpcParams.toolCall as AcpToolCallInfo | undefined;
+          const requestMeta = isPlainObject(rpcParams._meta)
+            ? rpcParams._meta
+            : undefined;
           const options = Array.isArray(rpcParams.options)
             ? (rpcParams.options as AcpPermissionOption[])
             : [];
-          const decision = isReadOnlyToolCall(toolCall);
+          const decision = isReadOnlyToolCall(toolCall, requestMeta);
           queue.push({
             type: 'permission_request',
             toolName: decision.toolName,
@@ -806,10 +1126,7 @@ export class AcpHarnessDriver implements HarnessDriver {
     try {
       const initResult = await callRpc('initialize', {
         protocolVersion: 1,
-        clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          terminal: false,
-        },
+        clientCapabilities: this.buildClientCapabilities(),
         clientInfo: { name: 'review-hub', version: '0.1.0' },
       });
 
@@ -852,10 +1169,18 @@ export class AcpHarnessDriver implements HarnessDriver {
       }
 
       if (params.model) {
-        await callRpc('session/set_model', {
-          sessionId: activeSessionId,
-          modelId: params.model,
-        }).catch(() => undefined);
+        try {
+          await callRpc('session/set_model', {
+            sessionId: activeSessionId,
+            modelId: params.model,
+          });
+        } catch {
+          await callRpc('session/set_config_option', {
+            sessionId: activeSessionId,
+            configId: 'model',
+            value: params.model,
+          }).catch(() => undefined);
+        }
       }
 
       const promptResult = await callRpc('session/prompt', {
@@ -969,9 +1294,20 @@ export function createCopilotHarnessDriver(
     command: opts.command ?? 'copilot',
     fallbackCommands:
       opts.fallbackCommands ??
-      (!opts.command ? defaultFallbackCommands('copilot') : []),
+      (!opts.command
+        ? defaultFallbackCommands(
+            'copilot',
+            process.platform,
+            os.homedir(),
+            opts.env ?? process.env,
+          )
+        : []),
     args: ['--acp'],
     detectArgs: ['--version'],
+    discoverModelsViaAcp: true,
+    clientCapabilitiesMeta: {
+      'github.com/copilot': { interactive: true },
+    },
     env: opts.env,
     spawnFn: opts.spawnFn,
     execFileFn: opts.execFileFn,
