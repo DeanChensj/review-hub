@@ -120,6 +120,20 @@ export function getAuthToken(): string {
   return win.__REVIEW_HUB_TOKEN__ ?? '';
 }
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly data: Record<string, unknown>;
+
+  constructor(message: string, status: number, data: Record<string, unknown> = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+    this.code = typeof data.code === 'string' ? data.code : undefined;
+  }
+}
+
 async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getAuthToken();
   const headers: Record<string, string> = {
@@ -140,14 +154,13 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   if (!res.ok) {
+    const data =
+      typeof parsed === 'object' && parsed !== null
+        ? (parsed as Record<string, unknown>)
+        : {};
     const errMsg =
-      typeof parsed === 'object' &&
-      parsed !== null &&
-      'error' in parsed &&
-      typeof (parsed as { error?: unknown }).error === 'string'
-        ? (parsed as { error: string }).error
-        : `HTTP ${res.status}`;
-    throw new Error(errMsg);
+      typeof data.error === 'string' ? data.error : `HTTP ${res.status}`;
+    throw new ApiError(errMsg, res.status, data);
   }
 
   return parsed as T;
@@ -590,7 +603,12 @@ export function savePendingReview(
   owner: string,
   repo: string,
   number: number,
-  input: { body?: string; draftIds?: string[] },
+  input: {
+    body?: string;
+    draftIds?: string[];
+    expectedHeadSha?: string;
+    replaceExistingPending?: boolean;
+  },
 ): Promise<{ result: PublishReviewResult }> {
   if (isStaticDemoMode()) return demoApi.demoSavePendingReview(owner, repo, number, input);
   return apiRequest(
@@ -611,6 +629,8 @@ export function publishReview(
     body: string;
     draftIds?: string[];
     resolveThreadIds?: string[];
+    expectedHeadSha?: string;
+    replaceExistingPending?: boolean;
   },
 ): Promise<{ result: PublishReviewResult; drafts: DraftComment[] }> {
   if (isStaticDemoMode()) return demoApi.demoPublishReview(owner, repo, number, input);

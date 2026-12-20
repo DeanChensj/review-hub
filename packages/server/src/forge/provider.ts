@@ -8,7 +8,21 @@ import {
   PublishReviewAction,
   PublishReviewResult,
   ReviewThread,
+  ViewerPendingReviewInfo,
 } from '@review-hub/shared';
+
+export class PendingReviewExistsError extends Error {
+  readonly pendingReview: ViewerPendingReviewInfo;
+
+  constructor(pendingReview: ViewerPendingReviewInfo, message?: string) {
+    super(
+      message ??
+        `You already have a GitHub PENDING review draft (${pendingReview.commentCount} comment(s)) on this pull request.`,
+    );
+    this.name = 'PendingReviewExistsError';
+    this.pendingReview = pendingReview;
+  }
+}
 
 export interface ForgeAuthStatus {
   authenticated: boolean;
@@ -38,6 +52,7 @@ export interface SavePendingReviewInput {
   body?: string;
   threads: DraftThreadInput[];
   diffFiles?: DiffFile[];
+  replaceExistingPending?: boolean;
 }
 
 export interface PublishReviewInput {
@@ -50,6 +65,7 @@ export interface PublishReviewInput {
   threads: DraftThreadInput[];
   resolveThreadIds?: string[];
   diffFiles?: DiffFile[];
+  replaceExistingPending?: boolean;
 }
 
 export interface ParsedPrReference {

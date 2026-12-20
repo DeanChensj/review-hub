@@ -14,6 +14,7 @@ import {
   PullRequestSummary,
   PublishReviewResult,
   ReviewThread,
+  ViewerPendingReviewInfo,
 } from '@review-hub/shared';
 import { parseUnifiedDiff, validateThreadsAgainstDiff } from './diff-parser.js';
 import {
@@ -21,6 +22,7 @@ import {
   ForgeProvider,
   ListReviewRequestsOptions,
   ParsedPrReference,
+  PendingReviewExistsError,
   PublishReviewInput,
   SavePendingReviewInput,
 } from './provider.js';
@@ -299,7 +301,7 @@ interface GraphQLPullRequestNode {
     }>;
   } | null;
   pendingReviews?: {
-    nodes: Array<{ state: PrReviewState; author?: { login: string } | null }>;
+    nodes: Array<GraphQLPendingReviewNode>;
   } | null;
   statusCheckRollup?: {
     state: 'SUCCESS' | 'FAILURE' | 'ERROR' | 'PENDING' | 'EXPECTED' | null;
@@ -308,6 +310,15 @@ interface GraphQLPullRequestNode {
   viewerReviewedAt?: string;
   headCommitCommittedAt?: string;
   headCommitPushedAt?: string;
+}
+
+interface GraphQLPendingReviewNode {
+  id?: string;
+  state?: PrReviewState;
+  url?: string | null;
+  body?: string | null;
+  comments?: { totalCount: number } | null;
+  author?: { login: string } | null;
 }
 
 interface GraphQLStatusContextNode {
@@ -336,6 +347,27 @@ function safeHttpUrl(raw: string | null | undefined): string | undefined {
     return trimmed;
   }
   return undefined;
+}
+
+function toViewerPendingReviewInfo(node: {
+  id: string;
+  url?: string | null;
+  body?: string | null;
+  comments?: { totalCount: number } | null;
+}): ViewerPendingReviewInfo {
+  const url = safeHttpUrl(node.url);
+  const collapsed = (node.body ?? '').replace(/\s+/g, ' ').trim();
+  const bodyPreview = collapsed
+    ? collapsed.length > 140
+      ? `${collapsed.slice(0, 139)}…`
+      : collapsed
+    : undefined;
+  return {
+    id: node.id,
+    ...(url ? { url } : {}),
+    commentCount: node.comments?.totalCount ?? 0,
+    ...(bodyPreview ? { bodyPreview } : {}),
+  };
 }
 
 function extractFailedChecks(
@@ -658,7 +690,13 @@ const GET_PR_DETAIL_QUERY = `
         }
         pendingReviews: reviews(first: 10, states: [PENDING]) {
           nodes {
+            id
             state
+            url
+            body
+            comments(first: 1) {
+              totalCount
+            }
             author {
               login
             }
@@ -743,6 +781,11 @@ const GET_VIEWER_PENDING_REVIEWS_QUERY = `
         reviews(first: 20, states: [PENDING]) {
           nodes {
             id
+            url
+            body
+            comments(first: 1) {
+              totalCount
+            }
             author {
               login
             }
@@ -1243,6 +1286,16 @@ export class GitHubForgeProvider implements ForgeProvider {
       linkedIssues.push(issue);
     }
 
+    const viewerLower = data.viewer.login.toLowerCase();
+    const viewerPendingNode = (pr.pendingReviews?.nodes ?? []).find(
+      (node): node is GraphQLPendingReviewNode & { id: string } =>
+        Boolean(node.id) &&
+        node.author?.login.toLowerCase() === viewerLower,
+    );
+    const viewerPendingReview = viewerPendingNode
+      ? toViewerPendingReviewInfo(viewerPendingNode)
+      : undefined;
+
     return {
       ...summary,
       body: bodyText,
@@ -1251,6 +1304,7 @@ export class GitHubForgeProvider implements ForgeProvider {
       commitsCount: pr.commits?.totalCount ?? 0,
       linkedIssues,
       ...(failedChecks.length > 0 ? { failedChecks } : {}),
+      ...(viewerPendingReview ? { viewerPendingReview } : {}),
     };
   }
 
@@ -1363,6 +1417,7 @@ export class GitHubForgeProvider implements ForgeProvider {
     owner: string,
     repo: string,
     number: number,
+    replaceExistingPending = false,
   ): Promise<{ pullRequestId: string; deletedCount: number }> {
     const data = await this.graphql<{
       viewer: { login: string };
@@ -1372,6 +1427,9 @@ export class GitHubForgeProvider implements ForgeProvider {
           reviews: {
             nodes: Array<{
               id: string;
+              url?: string | null;
+              body?: string | null;
+              comments?: { totalCount: number } | null;
               author?: { login: string } | null;
             }>;
           };
@@ -1385,12 +1443,17 @@ export class GitHubForgeProvider implements ForgeProvider {
     }
 
     const viewerLogin = data.viewer.login.toLowerCase();
+    const mine = pr.reviews.nodes.filter(
+      (review) => review.author?.login.toLowerCase() === viewerLogin,
+    );
+    if (mine.length > 0 && !replaceExistingPending) {
+      throw new PendingReviewExistsError(toViewerPendingReviewInfo(mine[0]!));
+    }
+
     let deletedCount = 0;
-    for (const review of pr.reviews.nodes) {
-      if (review.author?.login.toLowerCase() === viewerLogin) {
-        await this.graphql(DELETE_REVIEW_MUTATION, { reviewId: review.id });
-        deletedCount += 1;
-      }
+    for (const review of mine) {
+      await this.graphql(DELETE_REVIEW_MUTATION, { reviewId: review.id });
+      deletedCount += 1;
     }
 
     return { pullRequestId: pr.id, deletedCount };
@@ -1414,6 +1477,7 @@ export class GitHubForgeProvider implements ForgeProvider {
         input.owner,
         input.repo,
         input.number,
+        Boolean(input.replaceExistingPending),
       );
 
     const gqlInput: Record<string, unknown> = {
@@ -1489,6 +1553,7 @@ export class GitHubForgeProvider implements ForgeProvider {
       input.owner,
       input.repo,
       input.number,
+      Boolean(input.replaceExistingPending),
     );
 
     let reviewId: string;

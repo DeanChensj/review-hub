@@ -652,6 +652,8 @@ export function App() {
         <PublishModal
           mode={hub.publishMode}
           prTitle={`${prBundle.pr.owner}/${prBundle.pr.repo}#${prBundle.pr.number} — ${prBundle.pr.title}`}
+          headSha={prBundle.pr.headSha}
+          existingPendingReview={prBundle.pr.viewerPendingReview ?? null}
           drafts={prBundle.drafts}
           diffFiles={prBundle.diff.files}
           threads={prBundle.threads}
@@ -659,6 +661,7 @@ export function App() {
           defaultBody={hub.reportSession?.summary ?? hub.activeSession?.summary ?? ''}
           canApprove={hub.capabilities.canApprove}
           defaultAction={defaultPublishAction}
+          onRefreshPr={hub.handleRefreshCurrentPr}
           onUpdateDraft={hub.handleUpdateDraft}
           onClose={() => hub.setPublishMode(null)}
           onConfirmPending={hub.handleConfirmPending}

@@ -1864,22 +1864,52 @@ export function useReviewHub() {
     );
   }, []);
 
+  const handleRefreshCurrentPr = useCallback(async () => {
+    const cur = selectedRefCurrent.current;
+    if (!cur) return;
+    await loadBundleForRef(cur);
+    if (cur.kind === 'pr') {
+      void loadInbox();
+    } else {
+      void loadLocalTargets();
+    }
+  }, [loadBundleForRef, loadInbox, loadLocalTargets]);
+
   const handleConfirmPending = useCallback(
-    async (body: string, draftIds?: string[]) => {
+    async (
+      body: string,
+      draftIds?: string[],
+      opts?: { replaceExistingPending?: boolean },
+    ) => {
       if (!bundle || isLocalBundle(bundle)) return;
       const { result } = await savePendingReview(
         bundle.pr.owner,
         bundle.pr.repo,
         bundle.pr.number,
-        { body, draftIds },
+        {
+          body,
+          draftIds,
+          expectedHeadSha: bundle.pr.headSha,
+          ...(opts?.replaceExistingPending
+            ? { replaceExistingPending: true }
+            : {}),
+        },
       );
       const commentSummary =
         result.degradedCommentCount && result.degradedCommentCount > 0
           ? `${result.publishedCommentCount} inline + ${result.degradedCommentCount} merged into review body`
           : `${result.publishedCommentCount} comment(s)`;
       showToast(`Saved GitHub PENDING review (${commentSummary})`);
+      void loadBundleForRef({
+        kind: 'pr',
+        owner: bundle.pr.owner,
+        repo: bundle.pr.repo,
+        number: bundle.pr.number,
+        prId: bundle.pr.id,
+      });
+      void loadInbox();
     },
-    [bundle, showToast],
+    [bundle, loadBundleForRef, loadInbox, showToast],
   );
 
   const handleConfirmPublish = useCallback(
@@ -1888,6 +1918,7 @@ export function useReviewHub() {
       body: string;
       draftIds?: string[];
       resolveThreadIds: string[];
+      replaceExistingPending?: boolean;
     }) => {
       if (!bundle || isLocalBundle(bundle)) return;
       const orderedPrs = orderedPrsRef.current ?? inbox;
@@ -1896,7 +1927,13 @@ export function useReviewHub() {
         bundle.pr.owner,
         bundle.pr.repo,
         bundle.pr.number,
-        input,
+        {
+          ...input,
+          expectedHeadSha: bundle.pr.headSha,
+          ...(input.replaceExistingPending
+            ? { replaceExistingPending: true }
+            : {}),
+        },
       );
       setBundle((prev) => (prev ? { ...prev, drafts: nextDrafts } : prev));
       const commentSummary =
@@ -1916,15 +1953,13 @@ export function useReviewHub() {
         });
       } else {
         showToast(`Published GitHub review (${result.state}, ${commentSummary})`);
-        if (input.resolveThreadIds.length > 0) {
-          void loadBundleForRef({
-            kind: 'pr',
-            owner: bundle.pr.owner,
-            repo: bundle.pr.repo,
-            number: bundle.pr.number,
-            prId: bundle.pr.id,
-          });
-        }
+        void loadBundleForRef({
+          kind: 'pr',
+          owner: bundle.pr.owner,
+          repo: bundle.pr.repo,
+          number: bundle.pr.number,
+          prId: bundle.pr.id,
+        });
       }
       void loadInbox();
     },
@@ -2153,6 +2188,7 @@ export function useReviewHub() {
     handleCreateDraft,
     handleUpdateDraft,
     handleDeleteDraft,
+    handleRefreshCurrentPr,
     handleConfirmPending,
     handleConfirmPublish,
     handleJumpToDraftFromReport,
