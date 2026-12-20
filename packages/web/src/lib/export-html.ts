@@ -32,9 +32,17 @@ async function renderMermaidSvgsForMarkdown(
   }
 
   const themeConfig = getMermaidThemeConfig(theme);
+  // Match the standalone offline HTML report's system font stack so Mermaid
+  // measures foreignObject label boxes against the font actually available offline.
+  const offlineFontFamily =
+    '-apple-system, BlinkMacSystemFont, "Segoe UI", "SF Pro Text", Helvetica, Arial, sans-serif';
   mermaid.initialize({
     startOnLoad: false,
     ...themeConfig,
+    themeVariables: {
+      ...themeConfig.themeVariables,
+      fontFamily: offlineFontFamily,
+    },
     securityLevel: 'strict',
     flowchart: {
       useMaxWidth: true,

@@ -66,6 +66,7 @@ describe('HarnessRegistry', () => {
       'gemini',
       'opencode',
       'copilot',
+      'dsh',
       'my-acp',
     ]);
   });
@@ -83,12 +84,14 @@ describe('HarnessRegistry', () => {
           gemini: '/cfg/gemini',
           opencode: '/cfg/opencode',
           copilot: '/cfg/copilot',
+          dsh: '/cfg/dsh',
         },
         rubricGlobs: ['AGENTS.md'],
       },
       {
         REVIEW_HUB_CODEX_BIN: '/env/codex',
         REVIEW_HUB_OPENCODE_BIN: '/env/opencode',
+        REVIEW_HUB_DSH_BIN: '/env/dsh',
       },
     );
 
@@ -110,6 +113,9 @@ describe('HarnessRegistry', () => {
     expect(
       (registry.get('copilot') as unknown as { command: string }).command,
     ).toBe('/cfg/copilot');
+    expect(
+      (registry.get('dsh') as unknown as { command: string }).command,
+    ).toBe('/env/dsh');
   });
 
   it('caches and deduplicates listModels calls, supports refresh, and does not cache failures', async () => {
@@ -201,10 +207,11 @@ describe('HarnessRegistry', () => {
       'gemini',
       'opencode',
       'copilot',
+      'dsh',
       'custom-acp',
     ]) {
       const driver = registry.get(id) as unknown as { env?: NodeJS.ProcessEnv };
-      expect(driver?.env, `driver ${id} should receive env`).toBe(customEnv);
+      expect(driver?.env, `driver ${id} should receive env`).toMatchObject(customEnv);
     }
   });
 });

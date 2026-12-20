@@ -32,7 +32,7 @@ export function formatIdleTimeoutDuration(timeoutMs: number): string {
 }
 
 const QUOTA_ERROR_REGEX =
-  /quota|rate[\s_-]?limit|too many requests|\b429\b|usage limit|credit|insufficient_quota|capacity|overloaded|exhausted|billing/i;
+  /quota|rate[\s_-]?limit|too many requests|\b429\b|usage limit|credit|insufficient[\s_-]?(?:quota|balance|funds)|capacity|overloaded|exhausted|billing/i;
 
 const TRANSIENT_ERROR_REGEX =
   /timed?\s*out|idle timeout|etimedout|econnreset|econnrefused|enotfound|epipe|socket hang up|network|temporarily unavailable|\b50[234]\b|service unavailable|bad gateway|gateway timeout|aborted/i;

@@ -3,6 +3,7 @@ import {
   AcpHarnessDriver,
   createAgyHarnessDriver,
   createCopilotHarnessDriver,
+  createDeepSeekHarnessDriver,
   createGeminiHarnessDriver,
   createOpenCodeHarnessDriver,
 } from './acp.js';
@@ -11,7 +12,7 @@ import { CodexHarnessDriver } from './codex.js';
 import { HarnessRegistry } from './driver.js';
 
 function resolveHarnessCommandOverride(
-  id: 'agy' | 'claude' | 'codex' | 'gemini' | 'opencode' | 'copilot',
+  id: 'agy' | 'claude' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'dsh',
   envVar: string,
   config?: ReviewHubConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -65,6 +66,12 @@ export function createDefaultHarnessRegistry(
     config,
     env,
   );
+  const dshCommand = resolveHarnessCommandOverride(
+    'dsh',
+    'REVIEW_HUB_DSH_BIN',
+    config,
+    env,
+  );
 
   registry.register(createAgyHarnessDriver({ command: agyCommand, env }));
   registry.register(new ClaudeHarnessDriver({ command: claudeCommand, env }));
@@ -72,6 +79,7 @@ export function createDefaultHarnessRegistry(
   registry.register(createGeminiHarnessDriver({ command: geminiCommand, env }));
   registry.register(createOpenCodeHarnessDriver({ command: opencodeCommand, env }));
   registry.register(createCopilotHarnessDriver({ command: copilotCommand, env }));
+  registry.register(createDeepSeekHarnessDriver({ command: dshCommand, env }));
 
   for (const custom of config?.customAcpHarnesses ?? []) {
     registry.register(

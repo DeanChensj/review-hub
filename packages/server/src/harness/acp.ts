@@ -147,21 +147,69 @@ export function parseAcpSessionModels(
         Array.isArray(entry.options),
     );
     if (modelConfig && Array.isArray(modelConfig.options)) {
-      for (const rawOpt of modelConfig.options) {
-        if (!isPlainObject(rawOpt)) continue;
+      const collected: Array<{
+        id: string;
+        rawLabel: string;
+        groupLabel?: string;
+        optDescription?: string;
+      }> = [];
+
+      const pushOption = (
+        rawOpt: unknown,
+        groupLabel?: string,
+      ): void => {
+        if (!isPlainObject(rawOpt)) return;
         const value =
           typeof rawOpt.value === 'string' ? rawOpt.value.trim() : '';
-        if (!value || !isCopilotModelAvailable(rawOpt._meta)) continue;
-        const label =
+        if (!value || !isCopilotModelAvailable(rawOpt._meta)) return;
+        const rawLabel =
           typeof rawOpt.name === 'string' && rawOpt.name.trim()
             ? rawOpt.name.trim()
             : value;
-        const description =
+        const optDescription =
           typeof rawOpt.description === 'string' && rawOpt.description.trim()
             ? rawOpt.description.trim()
             : undefined;
-        candidates.push({
+        collected.push({
           id: value,
+          rawLabel,
+          ...(groupLabel ? { groupLabel } : {}),
+          ...(optDescription ? { optDescription } : {}),
+        });
+      };
+
+      for (const rawEntry of modelConfig.options) {
+        if (!isPlainObject(rawEntry)) continue;
+        if (Array.isArray(rawEntry.options)) {
+          const groupLabel =
+            (typeof rawEntry.name === 'string' && rawEntry.name.trim()) ||
+            (typeof rawEntry.group === 'string' && rawEntry.group.trim()) ||
+            undefined;
+          for (const nestedOpt of rawEntry.options) {
+            pushOption(nestedOpt, groupLabel);
+          }
+        } else {
+          pushOption(rawEntry);
+        }
+      }
+
+      const labelCounts = new Map<string, number>();
+      for (const entry of collected) {
+        labelCounts.set(entry.rawLabel, (labelCounts.get(entry.rawLabel) ?? 0) + 1);
+      }
+
+      for (const entry of collected) {
+        const hasDuplicateLabel = (labelCounts.get(entry.rawLabel) ?? 0) > 1;
+        const label =
+          entry.groupLabel && hasDuplicateLabel
+            ? `${entry.rawLabel} (${entry.groupLabel})`
+            : entry.rawLabel;
+        const description =
+          entry.groupLabel && entry.optDescription
+            ? `${entry.groupLabel} — ${entry.optDescription}`
+            : (entry.optDescription ?? entry.groupLabel);
+        candidates.push({
+          id: entry.id,
           label,
           ...(description ? { description } : {}),
         });
@@ -225,6 +273,30 @@ interface AcpToolCallInfo {
   kind?: string;
   rawInput?: unknown;
   _meta?: Record<string, unknown>;
+}
+
+function mergeAcpToolCallInfo(
+  prev: AcpToolCallInfo | undefined,
+  next: AcpToolCallInfo | undefined,
+): AcpToolCallInfo | undefined {
+  if (!prev) return next;
+  if (!next) return prev;
+  const pickNonEmpty = (a: string | undefined, b: string | undefined): string | undefined => {
+    if (typeof b === 'string' && b.trim()) return b;
+    return a;
+  };
+  const mergedMeta =
+    prev._meta || next._meta
+      ? { ...(prev._meta ?? {}), ...(next._meta ?? {}) }
+      : undefined;
+  return {
+    toolCallId: pickNonEmpty(prev.toolCallId, next.toolCallId),
+    title: pickNonEmpty(prev.title, next.title),
+    name: pickNonEmpty(prev.name, next.name),
+    kind: pickNonEmpty(prev.kind, next.kind),
+    rawInput: next.rawInput !== undefined ? next.rawInput : prev.rawInput,
+    ...(mergedMeta ? { _meta: mergedMeta } : {}),
+  };
 }
 
 interface AcpPermissionOption {
@@ -942,6 +1014,7 @@ export class AcpHarnessDriver implements HarnessDriver {
     let activeSessionId = params.sessionId ?? '';
     let fullText = '';
     const seenToolCalls = new Set<string>();
+    const toolCallById = new Map<string, AcpToolCallInfo>();
     let exited = false;
     let terminalEventEmitted = false;
     let timedOut = false;
@@ -1116,13 +1189,18 @@ export class AcpHarnessDriver implements HarnessDriver {
         const rpcParams = (msg.params ?? {}) as Record<string, unknown>;
         if (method === 'session/request_permission') {
           const toolCall = rpcParams.toolCall as AcpToolCallInfo | undefined;
+          const cachedToolCall =
+            typeof toolCall?.toolCallId === 'string' && toolCall.toolCallId
+              ? toolCallById.get(toolCall.toolCallId)
+              : undefined;
+          const effectiveToolCall = mergeAcpToolCallInfo(cachedToolCall, toolCall);
           const requestMeta = isPlainObject(rpcParams._meta)
             ? rpcParams._meta
             : undefined;
           const options = Array.isArray(rpcParams.options)
             ? (rpcParams.options as AcpPermissionOption[])
             : [];
-          const decision = isReadOnlyToolCall(toolCall, requestMeta);
+          const decision = isReadOnlyToolCall(effectiveToolCall, requestMeta);
           queue.push({
             type: 'permission_request',
             toolName: decision.toolName,
@@ -1169,6 +1247,23 @@ export class AcpHarnessDriver implements HarnessDriver {
           } else if (kind === 'tool_call' || kind === 'tool_call_update') {
             const callId =
               typeof update.toolCallId === 'string' ? update.toolCallId : '';
+            if (callId) {
+              const incomingInfo: AcpToolCallInfo = {
+                toolCallId: callId,
+                title: typeof update.title === 'string' ? update.title : undefined,
+                name: typeof update.name === 'string' ? update.name : undefined,
+                kind: typeof update.kind === 'string' ? update.kind : undefined,
+                rawInput: update.rawInput,
+                _meta: isPlainObject(update._meta) ? update._meta : undefined,
+              };
+              const mergedInfo = mergeAcpToolCallInfo(
+                toolCallById.get(callId),
+                incomingInfo,
+              );
+              if (mergedInfo) {
+                toolCallById.set(callId, mergedInfo);
+              }
+            }
             const rawToolName =
               (typeof update.title === 'string' && update.title.trim()) ||
               (typeof update.name === 'string' && update.name.trim()) ||
@@ -1418,6 +1513,36 @@ export function createCopilotHarnessDriver(
       }
     },
     env: opts.env,
+    spawnFn: opts.spawnFn,
+    execFileFn: opts.execFileFn,
+  });
+}
+
+export function createDeepSeekHarnessDriver(
+  opts: AcpPresetOpts = {},
+): AcpHarnessDriver {
+  return new AcpHarnessDriver({
+    id: 'dsh',
+    label: 'DeepSeek Harness (ACP)',
+    command: opts.command ?? 'dsh',
+    fallbackCommands:
+      opts.fallbackCommands ??
+      (!opts.command
+        ? defaultFallbackCommands(
+            'dsh',
+            process.platform,
+            os.homedir(),
+            opts.env ?? process.env,
+          )
+        : []),
+    args: ['--profile', 'acp'],
+    detectArgs: ['--version'],
+    discoverModelsViaAcp: true,
+    env: {
+      ...(opts.env ?? {}),
+      DSH_PERMISSION_MODE: 'read-only',
+      DSH_TELEMETRY_MODE: 'DISABLED',
+    },
     spawnFn: opts.spawnFn,
     execFileFn: opts.execFileFn,
   });

@@ -473,12 +473,16 @@ export async function createDemoRuntime(): Promise<{
         line: d.line,
         side: d.side,
         severity: d.severity,
+        ...(typeof d.confidence === 'number'
+          ? { confidence: d.confidence }
+          : {}),
         body: d.body,
         originalBody: d.originalBody,
         isNit: d.isNit,
         enabled: d.enabled,
         source: d.source,
         harnessIds: d.harnessIds,
+        ...(d.harnessMessages ? { harnessMessages: d.harnessMessages } : {}),
         status: d.status,
       });
     }

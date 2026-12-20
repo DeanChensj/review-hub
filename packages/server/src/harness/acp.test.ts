@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   AcpHarnessDriver,
   createCopilotHarnessDriver,
+  createDeepSeekHarnessDriver,
   isReadOnlyToolCall,
   parseAcpSessionModels,
   parseAgyModelsOutput,
@@ -458,6 +459,8 @@ import fs from 'node:fs';
 import readline from 'node:readline';
 const stateFile = ${JSON.stringify(stateFile)};
 const state = { initMeta: null, closedSessionId: null, configModel: null, perms: [] };
+let pendingPromptId = null;
+let pendingPromptSid = null;
 const save = () => fs.writeFileSync(stateFile, JSON.stringify(state));
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
 const rl = readline.createInterface({ input: process.stdin });
@@ -503,6 +506,8 @@ rl.on('line', (line) => {
     send({ jsonrpc: '2.0', id: msg.id, result: {} });
   } else if (msg.method === 'session/prompt') {
     const sid = msg.params.sessionId;
+    pendingPromptId = msg.id;
+    pendingPromptSid = sid;
     send({
       jsonrpc: '2.0',
       id: 'exec-ro',
@@ -524,20 +529,22 @@ rl.on('line', (line) => {
         options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
       },
     });
-    setTimeout(() => {
+  } else if (msg.id === 'exec-ro' || msg.id === 'exec-rw') {
+    state.perms.push(msg.id + '=' + msg.result?.outcome?.optionId);
+    save();
+    if (state.perms.length === 2 && pendingPromptId !== null) {
       send({
         jsonrpc: '2.0',
         method: 'session/update',
         params: {
-          sessionId: sid,
+          sessionId: pendingPromptSid,
           update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done: ' + state.perms.join(',') } },
         },
       });
-      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
-    }, 30);
-  } else if (msg.id === 'exec-ro' || msg.id === 'exec-rw') {
-    state.perms.push(msg.id + '=' + msg.result?.outcome?.optionId);
-    save();
+      send({ jsonrpc: '2.0', id: pendingPromptId, result: { stopReason: 'end_turn' } });
+      pendingPromptId = null;
+      pendingPromptSid = null;
+    }
   }
 });
 `,
@@ -650,6 +657,7 @@ rl.on('line', (line) => {
     ]);
   });
 
+<<<<<<< HEAD
   it('parses Copilot auth probe output and handles signed-out, env-token, and offline cases', async () => {
     expect(parseCopilotAuthProbe('{"sessions":[]}\n', '')).toBe(true);
     expect(
@@ -723,5 +731,294 @@ rl.on('line', (line) => {
       available: true,
       version: 'GitHub Copilot CLI 1.0.129.',
     });
+  });
+
+  it('parses flat and grouped ACP configOptions models and disambiguates duplicate names', () => {
+    expect(
+      parseAcpSessionModels({
+        configOptions: [
+          {
+            id: 'model',
+            category: 'model',
+            options: [
+              {
+                group: 'deepseek-official',
+                name: 'DeepSeek',
+                options: [
+                  {
+                    value: '["deepseek-official","deepseek-v4-flash"]',
+                    name: 'deepseek-v4-flash',
+                    description: 'Fast coding model',
+                  },
+                  {
+                    value: '["deepseek-official","deepseek-v4-pro"]',
+                    name: 'DeepSeek-V4-Pro',
+                  },
+                ],
+              },
+              {
+                group: 'deepseek-account',
+                name: 'DeepSeek Account',
+                options: [
+                  {
+                    value: '["deepseek-account","deepseek-v4-flash"]',
+                    name: 'deepseek-v4-flash',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    ).toEqual([
+      {
+        id: '["deepseek-official","deepseek-v4-flash"]',
+        label: 'deepseek-v4-flash (DeepSeek)',
+        description: 'DeepSeek — Fast coding model',
+      },
+      {
+        id: '["deepseek-official","deepseek-v4-pro"]',
+        label: 'DeepSeek-V4-Pro',
+        description: 'DeepSeek',
+      },
+      {
+        id: '["deepseek-account","deepseek-v4-flash"]',
+        label: 'deepseek-v4-flash (DeepSeek Account)',
+        description: 'DeepSeek Account',
+      },
+    ]);
+
+    expect(
+      parseAcpSessionModels({
+        configOptions: [
+          {
+            id: 'model',
+            options: [
+              { value: 'model-a', name: 'Model A', description: 'First' },
+              { value: 'model-b', name: 'Model B' },
+            ],
+          },
+        ],
+      }),
+    ).toEqual([
+      { id: 'model-a', label: 'Model A', description: 'First' },
+      { id: 'model-b', label: 'Model B' },
+    ]);
+  });
+
+  it('supports DeepSeek Harness (dsh) preset, grouped configOptions, and toolCallId permission correlation', async () => {
+    const stateFile = path.join(tmpDir, 'dsh-state.json');
+    const dshServerPath = path.join(tmpDir, 'mock-dsh-server.mjs');
+    await fs.writeFile(
+      dshServerPath,
+      `
+import fs from 'node:fs';
+import readline from 'node:readline';
+const stateFile = ${JSON.stringify(stateFile)};
+const state = { closedSessionId: null, configModel: null, perms: [] };
+const save = () => fs.writeFileSync(stateFile, JSON.stringify(state));
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const rl = readline.createInterface({ input: process.stdin });
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { sessionCapabilities: { close: {}, resume: {} } },
+      },
+    });
+  } else if (msg.method === 'session/new') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: 'dsh-sess-1',
+        configOptions: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            options: [
+              {
+                group: 'deepseek-official',
+                name: 'DeepSeek',
+                options: [
+                  { value: '["deepseek-official","deepseek-v4-flash"]', name: 'deepseek-v4-flash' },
+                  { value: '["deepseek-official","deepseek-v4-pro"]', name: 'DeepSeek-V4-Pro' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+  } else if (msg.method === 'session/close') {
+    state.closedSessionId = msg.params?.sessionId ?? null;
+    save();
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  } else if (msg.method === 'session/set_model') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
+  } else if (msg.method === 'session/set_config_option') {
+    state.configModel = msg.params?.value ?? null;
+    save();
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  } else if (msg.method === 'session/prompt') {
+    const sid = msg.params.sessionId;
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: { sessionUpdate: 'tool_call', toolCallId: 'tc-read', title: 'Read src/app.ts', kind: 'read' },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-read', status: 'pending' },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: { sessionUpdate: 'tool_call', toolCallId: 'tc-edit', title: 'Edit src/app.ts', kind: 'edit' },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      id: 'perm-read',
+      method: 'session/request_permission',
+      params: {
+        sessionId: sid,
+        toolCall: { toolCallId: 'tc-read' },
+        options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      id: 'perm-edit',
+      method: 'session/request_permission',
+      params: {
+        sessionId: sid,
+        toolCall: { toolCallId: 'tc-edit' },
+        options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      id: 'perm-unknown',
+      method: 'session/request_permission',
+      params: {
+        sessionId: sid,
+        toolCall: { toolCallId: 'tc-unknown' },
+        options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
+      },
+    });
+    setTimeout(() => {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: sid,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Perms: ' + state.perms.join(',') } },
+        },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    }, 30);
+  } else if (msg.id === 'perm-read' || msg.id === 'perm-edit' || msg.id === 'perm-unknown') {
+    state.perms.push(msg.id + '=' + msg.result?.outcome?.optionId);
+    save();
+  }
+});
+`,
+      'utf8',
+    );
+
+    const capturedArgs: string[][] = [];
+    const capturedEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+    const driver = createDeepSeekHarnessDriver({
+      command: process.execPath,
+      env: {
+        DSH_PERMISSION_MODE: 'workspace-write',
+        DSH_TELEMETRY_MODE: 'FEEDBACK_ONLY',
+      },
+      execFileFn: async () => ({
+        stdout: 'dsh 0.4.2\n',
+        stderr: '',
+      }),
+      spawnFn: (cmd, args, opts) => {
+        capturedArgs.push(args);
+        capturedEnvs.push(opts.env);
+        return spawn(cmd, [dshServerPath], opts);
+      },
+    });
+
+    expect(driver.id).toBe('dsh');
+    expect(driver.label).toBe('DeepSeek Harness (ACP)');
+    expect(await driver.detect()).toEqual({
+      available: true,
+      version: 'dsh 0.4.2',
+    });
+
+    const models = await driver.listModels();
+    expect(models).toEqual([
+      {
+        id: '["deepseek-official","deepseek-v4-flash"]',
+        label: 'deepseek-v4-flash',
+        description: 'DeepSeek',
+      },
+      {
+        id: '["deepseek-official","deepseek-v4-pro"]',
+        label: 'DeepSeek-V4-Pro',
+        description: 'DeepSeek',
+      },
+    ]);
+
+    const afterProbe = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+    expect(afterProbe.closedSessionId).toBe('dsh-sess-1');
+
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review PR',
+      readOnly: true,
+      model: '["deepseek-official","deepseek-v4-pro"]',
+    })) {
+      events.push(ev);
+    }
+
+    expect(capturedArgs).toEqual([
+      ['--profile', 'acp'],
+      ['--profile', 'acp'],
+    ]);
+    expect(capturedEnvs).toHaveLength(2);
+    for (const spawnEnv of capturedEnvs) {
+      expect(spawnEnv?.DSH_PERMISSION_MODE).toBe('read-only');
+      expect(spawnEnv?.DSH_TELEMETRY_MODE).toBe('DISABLED');
+    }
+
+    const perms = events.filter((e) => e.type === 'permission_request');
+    expect(perms).toHaveLength(3);
+    expect(perms[0]).toMatchObject({ toolName: 'Read src/app.ts', granted: true });
+    expect(perms[1]).toMatchObject({ toolName: 'Edit src/app.ts', granted: false });
+    expect(perms[2]).toMatchObject({ granted: false });
+    expect(events.find((e) => e.type === 'done')).toEqual({
+      type: 'done',
+      fullText: 'Perms: perm-read=allow_once,perm-edit=reject_once,perm-unknown=reject_once',
+      stopReason: 'end_turn',
+    });
+
+    const afterSession = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+    expect(afterSession.configModel).toBe('["deepseek-official","deepseek-v4-pro"]');
   });
 });
