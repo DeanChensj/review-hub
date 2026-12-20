@@ -77,6 +77,7 @@ export function App() {
           hub.reportSession?.verdict ||
             hub.reportSession?.summary ||
             hub.reportSession?.walkthroughMarkdown ||
+            prBundle.localState?.latestVerdict ||
             prBundle.localState?.latestSummary,
         ),
         session: hub.reportSession,
@@ -667,6 +668,10 @@ export function App() {
           mode={hub.publishMode}
           prTitle={`${prBundle.pr.owner}/${prBundle.pr.repo}#${prBundle.pr.number} — ${prBundle.pr.title}`}
           headSha={prBundle.pr.headSha}
+          hasPriorReview={Boolean(
+            prBundle.localState?.lastReviewedSha ||
+              prBundle.pr.viewerReviewedSha,
+          )}
           staleReportInfo={prStaleReportInfo}
           existingPendingReview={prBundle.pr.viewerPendingReview ?? null}
           drafts={prBundle.drafts}

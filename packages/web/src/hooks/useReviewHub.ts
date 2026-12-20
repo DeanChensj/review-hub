@@ -1441,7 +1441,11 @@ export function useReviewHub() {
   );
 
   const runReviewForHarness = useCallback(
-    async (harnessId: string, mode: 'review' | 'verify' = 'review') => {
+    async (
+      harnessId: string,
+      mode: 'review' | 'verify' = 'review',
+      opts?: { baseSha?: string },
+    ) => {
       const target = selectedRef;
       if (!target) return;
       const targetPrId = target.prId;
@@ -1474,6 +1478,7 @@ export function useReviewHub() {
                   target.repo,
                   target.number,
                   {
+                    ...(opts?.baseSha ? { baseSha: opts.baseSha } : {}),
                     harnessId,
                     model,
                   },
@@ -1535,9 +1540,12 @@ export function useReviewHub() {
   handleRunReviewRef.current = handleRunReview;
   isReviewBusyRef.current = isReviewRunning || crossCheckRunning;
 
-  const handleVerifyFixes = useCallback(async () => {
-    await runReviewForHarness(selectedHarnessId, 'verify');
-  }, [runReviewForHarness, selectedHarnessId]);
+  const handleVerifyFixes = useCallback(
+    async (opts?: { baseSha?: string }) => {
+      await runReviewForHarness(selectedHarnessId, 'verify', opts);
+    },
+    [runReviewForHarness, selectedHarnessId],
+  );
 
   const handleRetryWithHarness = useCallback(
     async (harnessId: string, mode: 'review' | 'verify' = 'review') => {
@@ -1907,8 +1915,9 @@ export function useReviewHub() {
         number: bundle.pr.number,
         prId: bundle.pr.id,
       });
+      void loadInbox();
     },
-    [bundle, loadBundleForRef, showToast],
+    [bundle, loadBundleForRef, loadInbox, showToast],
   );
 
   const handleConfirmPublish = useCallback(
@@ -1952,18 +1961,13 @@ export function useReviewHub() {
         });
       } else {
         showToast(`Published GitHub review (${result.state}, ${commentSummary})`);
-        if (
-          input.resolveThreadIds.length > 0 ||
-          Boolean(bundle.pr.viewerPendingReview)
-        ) {
-          void loadBundleForRef({
-            kind: 'pr',
-            owner: bundle.pr.owner,
-            repo: bundle.pr.repo,
-            number: bundle.pr.number,
-            prId: bundle.pr.id,
-          });
-        }
+        void loadBundleForRef({
+          kind: 'pr',
+          owner: bundle.pr.owner,
+          repo: bundle.pr.repo,
+          number: bundle.pr.number,
+          prId: bundle.pr.id,
+        });
       }
       void loadInbox();
     },

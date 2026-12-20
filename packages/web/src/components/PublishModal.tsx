@@ -29,6 +29,7 @@ interface PublishModalProps {
   mode: 'pending' | 'publish';
   prTitle: string;
   headSha?: string;
+  hasPriorReview?: boolean;
   staleReportInfo?: StaleReportInfo | null;
   existingPendingReview?: ViewerPendingReviewInfo | null;
   drafts: DraftComment[];
@@ -39,7 +40,7 @@ interface PublishModalProps {
   canApprove?: boolean;
   defaultAction?: Exclude<PublishReviewAction, 'PENDING'>;
   onRefreshPr?: () => Promise<void>;
-  onVerifyFixes?: () => Promise<void>;
+  onVerifyFixes?: (opts?: { baseSha?: string }) => Promise<void>;
   onUpdateDraft?: (
     draftId: string,
     patch: Partial<
@@ -68,6 +69,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   mode,
   prTitle,
   headSha,
+  hasPriorReview = false,
   staleReportInfo = null,
   existingPendingReview = null,
   drafts,
@@ -218,11 +220,16 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   const handleRefreshAfterMismatch = async (alsoVerify: boolean) => {
     setRefreshing(true);
     setError(null);
+    const mismatchExpectedSha = headMismatch?.expectedHeadSha;
     try {
       await onRefreshPr?.();
       onClose();
       if (alsoVerify) {
-        void onVerifyFixes?.();
+        void onVerifyFixes?.(
+          !hasPriorReview && mismatchExpectedSha
+            ? { baseSha: mismatchExpectedSha }
+            : undefined,
+        );
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

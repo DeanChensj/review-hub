@@ -6,7 +6,11 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ViewerPendingReviewInfo } from '@review-hub/shared';
 import { WorktreeManager } from './core/worktree.js';
-import { ForgeProvider, ListReviewRequestsOptions } from './forge/provider.js';
+import {
+  ForgeProvider,
+  ListReviewRequestsOptions,
+  PendingReviewExistsError,
+} from './forge/provider.js';
 import { HarnessDriver, HarnessEvent, HarnessRegistry } from './harness/driver.js';
 import { ReviewHubServer } from './server.js';
 import { ReviewHubStore } from './store/db.js';
@@ -32,6 +36,7 @@ describe('ReviewHubServer', () => {
   let prReviewStateOverride: 'NONE' | 'CHANGES_REQUESTED' | null = null;
   let prViewerReviewedShaOverride: string | undefined;
   let prViewerPendingReviewOverride: ViewerPendingReviewInfo | undefined;
+  let throwPendingRaceError: ViewerPendingReviewInfo | null = null;
   let lastReplaceExistingPending: boolean | undefined;
 
   beforeEach(async () => {
@@ -66,6 +71,7 @@ describe('ReviewHubServer', () => {
     prReviewStateOverride = null;
     prViewerReviewedShaOverride = undefined;
     prViewerPendingReviewOverride = undefined;
+    throwPendingRaceError = null;
     lastReplaceExistingPending = undefined;
 
     const mockForge: ForgeProvider = {
@@ -179,6 +185,9 @@ describe('ReviewHubServer', () => {
         return [];
       },
       async savePendingReview(input) {
+        if (throwPendingRaceError && !input.replaceExistingPending) {
+          throw new PendingReviewExistsError(throwPendingRaceError);
+        }
         pendingSavedCount = input.threads.length;
         lastPendingInput = { body: input.body, threads: input.threads };
         lastReplaceExistingPending = input.replaceExistingPending;
@@ -190,6 +199,9 @@ describe('ReviewHubServer', () => {
         };
       },
       async publishReview(input) {
+        if (throwPendingRaceError && !input.replaceExistingPending) {
+          throw new PendingReviewExistsError(throwPendingRaceError);
+        }
         publishedCalls += 1;
         lastPublishInput = { body: input.body, threads: input.threads };
         lastReplaceExistingPending = input.replaceExistingPending;
@@ -1495,6 +1507,75 @@ describe('ReviewHubServer', () => {
       },
     );
     expect(allowedPublish.status).toBe(200);
+    expect(publishedCalls).toBe(1);
+    expect(lastReplaceExistingPending).toBe(true);
+  });
+
+  it('converts race-condition PendingReviewExistsError from forge into 409 PENDING_REVIEW_EXISTS', async () => {
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+    // Simulate a draft created on GitHub after getPullRequest returned no viewerPendingReview
+    prViewerPendingReviewOverride = undefined;
+    throwPendingRaceError = {
+      id: 'REV_RACE_PENDING',
+      url: 'https://github.com/acme/app/pull/7#pullrequestreview-99',
+      commentCount: 1,
+      bodyPreview: 'Created concurrently on GitHub',
+    };
+
+    const pendingRes = await fetch(
+      `${baseUrl}/api/prs/acme/app/7/pending-review`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          body: 'New draft',
+          expectedHeadSha: headSha,
+        }),
+      },
+    );
+    expect(pendingRes.status).toBe(409);
+    expect(await pendingRes.json()).toMatchObject({
+      code: 'PENDING_REVIEW_EXISTS',
+      pendingReview: throwPendingRaceError,
+    });
+    expect(pendingSavedCount).toBe(0);
+
+    const publishRes = await fetch(
+      `${baseUrl}/api/prs/acme/app/7/publish-review`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          action: 'COMMENT',
+          body: 'Publish note',
+          expectedHeadSha: headSha,
+        }),
+      },
+    );
+    expect(publishRes.status).toBe(409);
+    expect(await publishRes.json()).toMatchObject({
+      code: 'PENDING_REVIEW_EXISTS',
+      pendingReview: throwPendingRaceError,
+    });
+    expect(publishedCalls).toBe(0);
+
+    const retryPublishRes = await fetch(
+      `${baseUrl}/api/prs/acme/app/7/publish-review`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          action: 'COMMENT',
+          body: 'Publish note',
+          expectedHeadSha: headSha,
+          replaceExistingPending: true,
+        }),
+      },
+    );
+    expect(retryPublishRes.status).toBe(200);
     expect(publishedCalls).toBe(1);
     expect(lastReplaceExistingPending).toBe(true);
   });
