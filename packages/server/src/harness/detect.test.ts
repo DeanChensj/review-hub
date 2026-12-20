@@ -65,6 +65,27 @@ describe('harness detection helpers', () => {
     expect(macCopilot).toContain('/custom/share/gh/copilot/copilot');
     expect(macCopilot).toContain('/Users/test/.local/share/gh/copilot/copilot');
     expect(macCopilot).toContain('/opt/homebrew/bin/copilot');
+
+    const macDsh = defaultFallbackCommands('dsh', 'darwin', '/Users/test');
+    expect(macDsh).toContain('/Users/test/.dsh/bin/dsh');
+    expect(macDsh).toContain('/Users/test/.local/bin/dsh');
+    expect(macDsh).toContain(
+      '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh',
+    );
+    expect(macDsh).toContain('/opt/homebrew/bin/dsh');
+    expect(macDsh).toContain('/usr/local/bin/dsh');
+
+    const linuxDsh = defaultFallbackCommands('dsh', 'linux', '/home/test');
+    expect(linuxDsh).toContain('/home/test/.dsh/bin/dsh');
+    expect(linuxDsh).toContain('/home/test/.local/bin/dsh');
+    expect(linuxDsh).toContain('/usr/local/bin/dsh');
+
+    const winDsh = defaultFallbackCommands('dsh', 'win32', 'C:\\Users\\test', {
+      LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local',
+    });
+    expect(winDsh.some((p) => p.includes('DeepSeek Harness') && p.endsWith('dsh.exe'))).toBe(
+      true,
+    );
   });
 
   it('falls back on ENOENT but stops immediately on non-ENOENT errors', async () => {

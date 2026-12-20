@@ -31,7 +31,7 @@ export function extractVersionLine(stdout: string, stderr: string): string {
 }
 
 export function defaultFallbackCommands(
-  kind: 'agy' | 'claude' | 'codex' | 'gemini' | 'opencode' | 'copilot',
+  kind: 'agy' | 'claude' | 'codex' | 'gemini' | 'opencode' | 'copilot' | 'dsh',
   platform: NodeJS.Platform = process.platform,
   homeDir: string = os.homedir(),
   env: NodeJS.ProcessEnv = process.env,
@@ -100,6 +100,42 @@ export function defaultFallbackCommands(
       ...(platform === 'darwin'
         ? ['/opt/homebrew/bin/copilot', '/usr/local/bin/copilot']
         : ['/usr/local/bin/copilot']),
+    ];
+  }
+
+  if (kind === 'dsh') {
+    if (platform === 'win32') {
+      const localAppData = env.LOCALAPPDATA?.trim();
+      return [
+        path.join(homeDir, '.dsh', 'bin', 'dsh'),
+        path.join(homeDir, '.local', 'bin', 'dsh'),
+        ...(localAppData
+          ? [
+              path.join(
+                localAppData,
+                'Programs',
+                'DeepSeek Harness',
+                'resources',
+                'runtime',
+                'cli',
+                'bin',
+                'dsh.exe',
+              ),
+            ]
+          : []),
+      ];
+    }
+
+    return [
+      path.join(homeDir, '.dsh', 'bin', 'dsh'),
+      path.join(homeDir, '.local', 'bin', 'dsh'),
+      ...(platform === 'darwin'
+        ? [
+            '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh',
+            '/opt/homebrew/bin/dsh',
+            '/usr/local/bin/dsh',
+          ]
+        : ['/usr/local/bin/dsh']),
     ];
   }
 
