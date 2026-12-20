@@ -61,7 +61,6 @@ interface ReviewReportViewProps {
   showEngineBadges?: boolean;
   harnesses?: HarnessInfo[];
   selectedHarnessId?: string;
-  selectedModelLabel?: string;
   lastJobError?: string | null;
   deltaInfo?: {
     available: boolean;
@@ -189,7 +188,6 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   showEngineBadges = false,
   harnesses = [],
   selectedHarnessId,
-  selectedModelLabel = '',
   lastJobError = null,
   deltaInfo = null,
   onRunReview,
@@ -918,13 +916,6 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                     <Play className="h-3 w-3" />
                     <span>Run Review</span>
                   </button>
-
-                  {selectedHarnessId && (
-                    <div className="font-mono text-[10.5px] text-[var(--rh-muted)]">
-                      Engine: {selectedHarnessId}
-                      {selectedModelLabel ? ` · ${selectedModelLabel}` : ''}
-                    </div>
-                  )}
 
                   {onChangeReviewFocus &&
                     (showFocusInput ? (

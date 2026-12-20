@@ -16,6 +16,7 @@ import {
   Lock,
   MessageSquare,
   Play,
+  RotateCw,
   Square,
   XCircle,
 } from 'lucide-react';
@@ -51,6 +52,7 @@ interface HarnessToolbarProps {
   lastReviewedSha?: string | null;
   onVerifyFixes?: () => Promise<void>;
   onRunReview: () => Promise<void>;
+  hasReport?: boolean;
   hidePrimaryRunButton?: boolean;
   reviewFocus?: string;
   onChangeReviewFocus?: (value: string) => void;
@@ -100,6 +102,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   lastReviewedSha = null,
   onVerifyFixes,
   onRunReview,
+  hasReport = false,
   hidePrimaryRunButton = false,
   reviewFocus = '',
   onChangeReviewFocus,
@@ -194,6 +197,9 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   const runReviewTitle = selectedModelLabel
     ? `Run review with ${selectedHarnessId} · ${selectedModelLabel}${focusHint}`
     : `Run review with ${selectedHarnessId}${focusHint}`;
+  const rerunReviewTitle = selectedModelLabel
+    ? `Start a fresh review session with ${selectedHarnessId} · ${selectedModelLabel}${focusHint}`
+    : `Start a fresh review session with ${selectedHarnessId}${focusHint}`;
 
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-2.5 sm:px-3">
@@ -388,17 +394,28 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
               )}
               <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
             </button>
-            {!hidePrimaryRunButton && (
-              <button
-                type="button"
-                title={runReviewTitle}
-                onClick={() => void onRunReview()}
-                className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--rh-btn-primary-bg)] px-2.5 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
-              >
-                <Play className="h-3 w-3 shrink-0" />
-                <span>Run Review</span>
-              </button>
-            )}
+            {!hidePrimaryRunButton &&
+              (hasReport ? (
+                <button
+                  type="button"
+                  title={rerunReviewTitle}
+                  onClick={() => void onRunReview()}
+                  className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 text-xs font-medium text-[var(--rh-text-secondary)] transition hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)] active:translate-y-[0.5px]"
+                >
+                  <RotateCw className="h-3 w-3 shrink-0" />
+                  <span>Re-run</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  title={runReviewTitle}
+                  onClick={() => void onRunReview()}
+                  className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--rh-btn-primary-bg)] px-2.5 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
+                >
+                  <Play className="h-3 w-3 shrink-0" />
+                  <span>Run Review</span>
+                </button>
+              ))}
 
             {menuOpen && (
               <div className="rh-popover-in absolute right-0 top-full z-40 mt-1.5 w-76 rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-3 text-xs shadow-[var(--rh-shadow-popover)]">

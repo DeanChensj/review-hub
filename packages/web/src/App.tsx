@@ -114,10 +114,6 @@ export function App() {
       ),
       localChangedFiles: localBundle ? localBundle.target.changedFiles : null,
     });
-  const selectedModelLabel = hub.toolbarSelectedModel
-    ? (hub.toolbarModels.find((m) => m.id === hub.toolbarSelectedModel)?.label ??
-      hub.toolbarSelectedModel)
-    : '';
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--rh-bg)] text-[var(--rh-text)]">
@@ -527,6 +523,7 @@ export function App() {
               lastReviewedSha={hub.bundle.deltaInfo?.lastReviewedSha ?? null}
               onVerifyFixes={hub.handleVerifyFixes}
               onRunReview={hub.handleRunReview}
+              hasReport={reportHasBody}
               hidePrimaryRunButton={hideToolbarRunButton}
               reviewFocus={hub.reviewFocus}
               onChangeReviewFocus={hub.handleChangeReviewFocus}
@@ -555,7 +552,6 @@ export function App() {
                   showEngineBadges={hub.showEngineBadges}
                   harnesses={hub.harnesses}
                   selectedHarnessId={hub.selectedHarnessId}
-                  selectedModelLabel={selectedModelLabel}
                   lastJobError={hub.currentJobError}
                   deltaInfo={hub.bundle.deltaInfo ?? null}
                   onRunReview={hub.handleRunReview}
@@ -626,25 +622,40 @@ export function App() {
               onRemoveQuote={hub.handleRemoveQuote}
               onClearQuotes={hub.handleClearQuotes}
               inlineAction={
-                !localBundle && !showStickyBar ? (
-                  <button
-                    type="button"
-                    onClick={() => hub.setPublishMode('publish')}
-                    className="inline-flex h-[32px] shrink-0 items-center gap-1.5 rounded-md bg-[var(--rh-btn-publish-bg)] px-3 text-xs font-medium text-[var(--rh-btn-publish-text)] transition hover:bg-[var(--rh-btn-publish-hover)] active:translate-y-[0.5px]"
-                  >
-                    {isLgtmApprove ? (
-                      <>
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Approve PR
-                      </>
-                    ) : (
-                      <>
-                        <Send className="h-3 w-3" />
-                        Publish Review
-                      </>
-                    )}
-                  </button>
-                ) : undefined
+                !localBundle && !showStickyBar
+                  ? reportHasBody
+                    ? (
+                        <button
+                          type="button"
+                          onClick={() => hub.setPublishMode('publish')}
+                          className="inline-flex h-[32px] shrink-0 items-center gap-1.5 rounded-md bg-[var(--rh-btn-publish-bg)] px-3 text-xs font-medium text-[var(--rh-btn-publish-text)] transition hover:bg-[var(--rh-btn-publish-hover)] active:translate-y-[0.5px]"
+                        >
+                          {isLgtmApprove ? (
+                            <>
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Approve PR
+                            </>
+                          ) : (
+                            <>
+                              <Send className="h-3 w-3" />
+                              Publish Review
+                            </>
+                          )}
+                        </button>
+                      )
+                    : hub.activeTab === 'files'
+                      ? (
+                          <button
+                            type="button"
+                            onClick={() => hub.setPublishMode('publish')}
+                            className="inline-flex h-[32px] shrink-0 items-center gap-1.5 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] px-3 text-xs font-medium text-[var(--rh-text-secondary)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                          >
+                            <Send className="h-3 w-3" />
+                            Publish Review
+                          </button>
+                        )
+                      : undefined
+                  : undefined
               }
               onSendMessage={hub.handleSendChat}
               onCancel={hub.handleCancelActive}
