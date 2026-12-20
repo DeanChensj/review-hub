@@ -34,6 +34,7 @@ export function defaultFallbackCommands(
   kind: 'agy' | 'claude' | 'codex' | 'gemini' | 'opencode' | 'copilot',
   platform: NodeJS.Platform = process.platform,
   homeDir: string = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   if (kind === 'codex') {
     return [
@@ -78,8 +79,24 @@ export function defaultFallbackCommands(
   }
 
   if (kind === 'copilot') {
+    if (platform === 'win32') {
+      const localAppData = env.LOCALAPPDATA?.trim();
+      return [
+        path.join(homeDir, '.local', 'bin', 'copilot'),
+        ...(localAppData
+          ? [path.join(localAppData, 'GitHub CLI', 'copilot', 'copilot.exe')]
+          : []),
+        path.join(homeDir, 'AppData', 'Local', 'GitHub CLI', 'copilot', 'copilot.exe'),
+      ];
+    }
+
+    const xdgDataHome = env.XDG_DATA_HOME?.trim();
     return [
       path.join(homeDir, '.local', 'bin', 'copilot'),
+      ...(xdgDataHome
+        ? [path.join(xdgDataHome, 'gh', 'copilot', 'copilot')]
+        : []),
+      path.join(homeDir, '.local', 'share', 'gh', 'copilot', 'copilot'),
       ...(platform === 'darwin'
         ? ['/opt/homebrew/bin/copilot', '/usr/local/bin/copilot']
         : ['/usr/local/bin/copilot']),

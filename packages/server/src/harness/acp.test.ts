@@ -5,7 +5,9 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   AcpHarnessDriver,
+  createCopilotHarnessDriver,
   isReadOnlyToolCall,
+  parseAcpSessionModels,
   parseAgyModelsOutput,
   summarizeToolInput,
 } from './acp.js';
@@ -130,8 +132,94 @@ rl.on('line', (line) => {
     expect(isReadOnlyToolCall({ kind: 'search', title: 'grep_search' }).allowed).toBe(true);
     expect(isReadOnlyToolCall({ kind: 'edit', title: 'replace_file_content' }).allowed).toBe(false);
     expect(isReadOnlyToolCall({ kind: 'execute', title: 'run_command' }).allowed).toBe(false);
+    expect(
+      isReadOnlyToolCall(
+        { kind: 'execute', title: 'rg write src/' },
+        { 'github.com/copilot': { readOnly: true } },
+      ).allowed,
+    ).toBe(true);
+    expect(
+      isReadOnlyToolCall({
+        kind: 'execute',
+        title: 'git status',
+        _meta: { 'github.com/copilot': { readOnly: true } },
+      }).allowed,
+    ).toBe(true);
+    expect(
+      isReadOnlyToolCall(
+        { kind: 'execute', title: 'rm -rf dist' },
+        { 'github.com/copilot': { readOnly: false } },
+      ).allowed,
+    ).toBe(false);
+    expect(
+      isReadOnlyToolCall(
+        { kind: 'edit', title: 'replace_file_content' },
+        { 'github.com/copilot': { readOnly: true } },
+      ).allowed,
+    ).toBe(false);
     expect(isReadOnlyToolCall({ kind: 'read', title: 'write_file' }).allowed).toBe(false);
     expect(isReadOnlyToolCall({ kind: 'read', name: 'write_file', title: 'File src/app.ts' }).allowed).toBe(false);
+  });
+
+  it('parses ACP session models from availableModels and configOptions fallback', () => {
+    expect(
+      parseAcpSessionModels({
+        models: {
+          availableModels: [
+            { modelId: 'auto', name: 'Auto', description: 'Let Copilot pick' },
+            {
+              modelId: 'claude-sonnet-5.5',
+              name: 'Claude Sonnet 5.5',
+              description: 'Versatile · Medium cost',
+              _meta: { copilotEnablement: 'enabled' },
+            },
+            {
+              modelId: 'mai-code-2.1',
+              name: 'MAI Code 2.1 (Early Access)',
+              _meta: { copilotEnablement: 'required' },
+            },
+            {
+              modelId: 'disabled-model',
+              name: 'Disabled',
+              _meta: { copilotEnablement: 'disabled' },
+            },
+            {
+              modelId: 'claude-sonnet-5.5',
+              name: 'Duplicate',
+            },
+          ],
+        },
+      }),
+    ).toEqual([
+      { id: 'auto', label: 'Auto', description: 'Let Copilot pick' },
+      {
+        id: 'claude-sonnet-5.5',
+        label: 'Claude Sonnet 5.5',
+        description: 'Versatile · Medium cost',
+      },
+    ]);
+
+    expect(
+      parseAcpSessionModels({
+        configOptions: [
+          { id: 'mode', category: 'mode', options: [{ value: 'agent', name: 'Agent' }] },
+          {
+            id: 'model',
+            category: 'model',
+            options: [
+              { value: 'claude-haiku-4.5', name: 'Claude Haiku 4.5', description: 'Fast' },
+              {
+                value: 'gated-model',
+                name: 'Gated',
+                _meta: { copilotEnablement: 'required' },
+              },
+            ],
+          },
+        ],
+      }),
+    ).toEqual([
+      { id: 'claude-haiku-4.5', label: 'Claude Haiku 4.5', description: 'Fast' },
+    ]);
   });
 
   it('formats tool input objects into clean repo-relative paths and line ranges without raw JSON', () => {
@@ -357,5 +445,204 @@ rl.on('line', (line) => {
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ type: 'error' });
     expect((events[0] as { error: string }).error).toMatch(/idle timeout/i);
+  });
+
+  it('discovers models via ACP session/new, sends clientCapabilities._meta, and calls session/close', async () => {
+    const stateFile = path.join(tmpDir, 'probe-state.json');
+    const probeServerPath = path.join(tmpDir, 'mock-copilot-server.mjs');
+    await fs.writeFile(
+      probeServerPath,
+      `
+import fs from 'node:fs';
+import readline from 'node:readline';
+const stateFile = ${JSON.stringify(stateFile)};
+const state = { initMeta: null, closedSessionId: null, configModel: null, perms: [] };
+const save = () => fs.writeFileSync(stateFile, JSON.stringify(state));
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const rl = readline.createInterface({ input: process.stdin });
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    state.initMeta = msg.params?.clientCapabilities?._meta ?? null;
+    save();
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { sessionCapabilities: { close: {} } },
+      },
+    });
+  } else if (msg.method === 'session/new') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: 'cop-sess-1',
+        models: {
+          availableModels: [
+            { modelId: 'auto', name: 'Auto' },
+            { modelId: 'claude-haiku-4.5', name: 'Claude Haiku 4.5', _meta: { copilotEnablement: 'enabled' } },
+            { modelId: 'mai-code-2.1', name: 'MAI Code 2.1', _meta: { copilotEnablement: 'required' } },
+          ],
+        },
+      },
+    });
+  } else if (msg.method === 'session/close') {
+    state.closedSessionId = msg.params?.sessionId ?? null;
+    save();
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  } else if (msg.method === 'session/set_model') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
+  } else if (msg.method === 'session/set_config_option') {
+    state.configModel = msg.params?.value ?? null;
+    save();
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  } else if (msg.method === 'session/prompt') {
+    const sid = msg.params.sessionId;
+    send({
+      jsonrpc: '2.0',
+      id: 'exec-ro',
+      method: 'session/request_permission',
+      params: {
+        sessionId: sid,
+        toolCall: { title: 'git rev-parse --short HEAD', kind: 'execute' },
+        options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
+        _meta: { 'github.com/copilot': { readOnly: true } },
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      id: 'exec-rw',
+      method: 'session/request_permission',
+      params: {
+        sessionId: sid,
+        toolCall: { title: 'git reset --hard', kind: 'execute' },
+        options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
+      },
+    });
+    setTimeout(() => {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: sid,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done: ' + state.perms.join(',') } },
+        },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    }, 30);
+  } else if (msg.id === 'exec-ro' || msg.id === 'exec-rw') {
+    state.perms.push(msg.id + '=' + msg.result?.outcome?.optionId);
+    save();
+  }
+});
+`,
+      'utf8',
+    );
+
+    const driver = new AcpHarnessDriver({
+      id: 'copilot',
+      label: 'GitHub Copilot CLI (ACP)',
+      command: process.execPath,
+      args: [probeServerPath],
+      detectArgs: ['-e', 'console.log("1.0.129")'],
+      discoverModelsViaAcp: true,
+      clientCapabilitiesMeta: { 'github.com/copilot': { interactive: true } },
+      spawnFn: (cmd, args, opts) => spawn(cmd, args, opts),
+    });
+
+    const models = await driver.listModels();
+    expect(models).toEqual([
+      { id: 'auto', label: 'Auto' },
+      { id: 'claude-haiku-4.5', label: 'Claude Haiku 4.5' },
+    ]);
+
+    const afterProbe = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+    expect(afterProbe.initMeta).toEqual({
+      'github.com/copilot': { interactive: true },
+    });
+    expect(afterProbe.closedSessionId).toBe('cop-sess-1');
+
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Check HEAD',
+      readOnly: true,
+      model: 'claude-haiku-4.5',
+    })) {
+      events.push(ev);
+    }
+
+    const perms = events.filter((e) => e.type === 'permission_request');
+    expect(perms).toHaveLength(2);
+    expect(perms[0]).toMatchObject({
+      toolName: 'git rev-parse --short HEAD',
+      granted: true,
+    });
+    expect(perms[1]).toMatchObject({
+      toolName: 'git reset --hard',
+      granted: false,
+    });
+    expect(events.find((e) => e.type === 'done')).toEqual({
+      type: 'done',
+      fullText: 'Done: exec-ro=allow_once,exec-rw=reject_once',
+      stopReason: 'end_turn',
+    });
+
+    const afterSession = JSON.parse(await fs.readFile(stateFile, 'utf8'));
+    expect(afterSession.configModel).toBe('claude-haiku-4.5');
+  });
+
+  it('returns [] cleanly when ACP model discovery process fails', async () => {
+    const driver = new AcpHarnessDriver({
+      id: 'copilot',
+      label: 'GitHub Copilot CLI (ACP)',
+      command: process.execPath,
+      args: ['-e', 'process.exit(1)'],
+      detectArgs: ['-e', 'console.log("1.0.129")'],
+      discoverModelsViaAcp: true,
+      spawnFn: (cmd, args, opts) => spawn(cmd, args, opts),
+    });
+
+    expect(await driver.listModels()).toEqual([]);
+  });
+
+  it('configures Copilot preset with telemetry disabled, write denied, and handles early stdin exit', async () => {
+    const capturedArgs: string[][] = [];
+    const driver = createCopilotHarnessDriver({
+      command: process.execPath,
+      execFileFn: async () => ({
+        stdout: 'GitHub Copilot CLI 1.0.129.\n',
+        stderr: '',
+      }),
+      spawnFn: (cmd, args, opts) => {
+        capturedArgs.push(args);
+        return spawn(cmd, ['-e', 'process.exit(0)'], opts);
+      },
+    });
+
+    expect(await driver.detect()).toEqual({
+      available: true,
+      version: 'GitHub Copilot CLI 1.0.129.',
+    });
+    expect(await driver.listModels()).toEqual([]);
+
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review',
+      readOnly: true,
+    })) {
+      events.push(ev);
+    }
+
+    expect(events.some((e) => e.type === 'error')).toBe(true);
+    expect(capturedArgs).toEqual([
+      ['--acp', '--disable-client-telemetry', '--deny-tool', 'write'],
+      ['--acp', '--disable-client-telemetry', '--deny-tool', 'write'],
+    ]);
   });
 });

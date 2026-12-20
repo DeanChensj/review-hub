@@ -54,9 +54,17 @@ describe('harness detection helpers', () => {
     expect(macOpenCode).toContain('/Users/test/.opencode/bin/opencode');
     expect(macOpenCode).toContain('/Users/test/.local/bin/opencode');
 
-    const linuxCopilot = defaultFallbackCommands('copilot', 'linux', '/home/test');
+    const linuxCopilot = defaultFallbackCommands('copilot', 'linux', '/home/test', {});
     expect(linuxCopilot).toContain('/home/test/.local/bin/copilot');
+    expect(linuxCopilot).toContain('/home/test/.local/share/gh/copilot/copilot');
     expect(linuxCopilot).toContain('/usr/local/bin/copilot');
+
+    const macCopilot = defaultFallbackCommands('copilot', 'darwin', '/Users/test', {
+      XDG_DATA_HOME: '/custom/share',
+    });
+    expect(macCopilot).toContain('/custom/share/gh/copilot/copilot');
+    expect(macCopilot).toContain('/Users/test/.local/share/gh/copilot/copilot');
+    expect(macCopilot).toContain('/opt/homebrew/bin/copilot');
   });
 
   it('falls back on ENOENT but stops immediately on non-ENOENT errors', async () => {

@@ -71,7 +71,7 @@ export function createDefaultHarnessRegistry(
   registry.register(new CodexHarnessDriver({ command: codexCommand }));
   registry.register(createGeminiHarnessDriver({ command: geminiCommand }));
   registry.register(createOpenCodeHarnessDriver({ command: opencodeCommand }));
-  registry.register(createCopilotHarnessDriver({ command: copilotCommand }));
+  registry.register(createCopilotHarnessDriver({ command: copilotCommand, env }));
 
   for (const custom of config?.customAcpHarnesses ?? []) {
     registry.register(
