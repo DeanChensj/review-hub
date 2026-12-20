@@ -305,7 +305,7 @@ process.stdin.on('end', () => {
     });
   });
 
-  it('streams multi-turn stream_event text deltas without double-emitting assistant blocks', async () => {
+  it('streams multi-turn stream_event text deltas without double-emitting cumulative assistant blocks or tool_use IDs', async () => {
     const streamScript = path.join(tmpDir, 'mock-claude-stream.mjs');
     await fs.writeFile(
       streamScript,
@@ -313,13 +313,24 @@ process.stdin.on('end', () => {
 process.stdin.resume();
 process.stdin.on('end', () => {
   console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'claude-stream-1' }));
+  console.log(JSON.stringify({ type: 'stream_event', event: { type: 'message_start' } }));
   console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Checking ' } } }));
   console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'files.' } } }));
+  console.log(JSON.stringify({
+    type: 'assistant',
+    message: { content: [{ type: 'text', text: 'Checking files.' }] }
+  }));
   console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use' } } }));
   console.log(JSON.stringify({
     type: 'assistant',
-    message: { content: [{ type: 'text', text: 'Checking files.' }, { type: 'tool_use', name: 'Read', input: { file_path: 'a.ts' } }] }
+    message: { content: [{ type: 'text', text: 'Checking files.' }, { type: 'tool_use', id: 'tu_1', name: 'Read', input: { file_path: 'a.ts' } }] }
   }));
+  console.log(JSON.stringify({
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', id: 'tu_1', name: 'Read', input: { file_path: 'a.ts' } }] }
+  }));
+  console.log(JSON.stringify({ type: 'user', message: { content: [] } }));
+  console.log(JSON.stringify({ type: 'stream_event', event: { type: 'message_start' } }));
   console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'All good.' } } }));
   console.log(JSON.stringify({
     type: 'assistant',
@@ -350,6 +361,47 @@ process.stdin.on('end', () => {
       type: 'done',
       fullText: 'Checking files.\n\nAll good.',
       stopReason: 'success',
+    });
+  });
+
+  it('ignores synthetic is_api_error_message assistant frames before error result', async () => {
+    const authErrScript = path.join(tmpDir, 'mock-claude-auth-err.mjs');
+    await fs.writeFile(
+      authErrScript,
+      `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'claude-err-1' }));
+  console.log(JSON.stringify({
+    type: 'assistant',
+    is_api_error_message: true,
+    error: 'authentication_failed',
+    message: { content: [{ type: 'text', text: 'Not logged in · Please run /login' }] }
+  }));
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', session_id: 'claude-err-1' }));
+});
+`,
+      'utf8',
+    );
+
+    const driver = new ClaudeHarnessDriver({
+      spawnFn: (_cmd, args, opts) =>
+        spawn(process.execPath, [authErrScript, ...args], opts),
+    });
+
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review',
+      readOnly: true,
+    })) {
+      events.push(ev);
+    }
+
+    expect(events.filter((e) => e.type === 'text_delta')).toHaveLength(0);
+    expect(events.find((e) => e.type === 'error')).toEqual({
+      type: 'error',
+      error: 'Not logged in · Please run /login',
     });
   });
 

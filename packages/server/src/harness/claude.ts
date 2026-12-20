@@ -353,8 +353,9 @@ export class ClaudeHarnessDriver implements HarnessDriver {
     const rl = readline.createInterface({ input: proc.stdout });
     const stderrChunks: string[] = [];
     let fullText = '';
-    let sawStreamEventTextInTurn = false;
+    let sawStreamEventText = false;
     let sawTextInCurrentBlock = false;
+    const seenToolUseIds = new Set<string>();
     let emittedSessionId = false;
     let terminalEmitted = false;
     let exited = false;
@@ -449,6 +450,10 @@ export class ClaudeHarnessDriver implements HarnessDriver {
 
       if (ev.type === 'stream_event') {
         const inner = ev.event as Record<string, unknown> | undefined;
+        if (inner?.type === 'message_start') {
+          sawTextInCurrentBlock = false;
+          return;
+        }
         if (inner?.type === 'content_block_start') {
           const contentBlock = inner.content_block as
             | { type?: unknown }
@@ -473,7 +478,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
                   : '\n\n'
               : '';
           const chunk = sep + delta.text;
-          sawStreamEventTextInTurn = true;
+          sawStreamEventText = true;
           sawTextInCurrentBlock = true;
           fullText += chunk;
           queue.push({ type: 'text_delta', delta: chunk });
@@ -481,21 +486,36 @@ export class ClaudeHarnessDriver implements HarnessDriver {
         return;
       }
 
+      if (ev.type === 'user') {
+        sawTextInCurrentBlock = false;
+        return;
+      }
+
       if (ev.type === 'assistant') {
+        if (ev.is_api_error_message === true) {
+          return;
+        }
         const message = ev.message as
           | { content?: Array<Record<string, unknown>> }
           | undefined;
         const blocks = Array.isArray(message?.content) ? message.content : [];
         for (const block of blocks) {
           if (block.type === 'text' && typeof block.text === 'string') {
-            // Avoid double-emitting if stream_event already streamed text deltas for this turn
-            if (!sawStreamEventTextInTurn) {
+            // Avoid double-emitting if stream_event already streamed text deltas
+            if (!sawStreamEventText) {
               const delta =
                 fullText.length > 0 ? `\n\n${block.text}` : block.text;
               fullText += delta;
               queue.push({ type: 'text_delta', delta });
             }
           } else if (block.type === 'tool_use') {
+            const toolUseId = typeof block.id === 'string' ? block.id : '';
+            if (toolUseId) {
+              if (seenToolUseIds.has(toolUseId)) {
+                continue;
+              }
+              seenToolUseIds.add(toolUseId);
+            }
             const toolName =
               typeof block.name === 'string' ? block.name : 'tool';
             queue.push({
@@ -505,7 +525,6 @@ export class ClaudeHarnessDriver implements HarnessDriver {
             });
           }
         }
-        sawStreamEventTextInTurn = false;
         sawTextInCurrentBlock = false;
         return;
       }
