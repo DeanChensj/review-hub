@@ -153,22 +153,12 @@ export function App() {
             </button>
           )}
           <div className="flex items-center gap-2">
-            <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-[var(--rh-surface-2)] text-[var(--rh-text)] ring-1 ring-inset ring-[var(--rh-border-strong)]">
-              <svg
-                viewBox="0 0 16 16"
-                fill="none"
-                className="h-3.5 w-3.5"
-                aria-hidden="true"
-              >
-                <path
-                  d="M4.5 3.25v9.5M4.5 5.25h4.25a2.25 2.25 0 0 1 0 4.5H4.5M9 9.75l2.75 3"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </span>
+            <img
+              src={`${import.meta.env.BASE_URL}favicon.svg`}
+              alt=""
+              aria-hidden="true"
+              className="h-6 w-6 shrink-0"
+            />
             <span className="text-[13px] font-semibold tracking-[-0.02em] text-[var(--rh-text)]">
               Review Hub
             </span>
