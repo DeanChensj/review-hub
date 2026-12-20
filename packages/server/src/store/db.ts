@@ -72,6 +72,7 @@ export interface CreateDraftInput {
   line: number;
   side?: CommentSide;
   severity?: CommentSeverity;
+  confidence?: number;
   body: string;
   originalBody?: string;
   isNit?: boolean;
@@ -148,6 +149,7 @@ interface DraftCommentRow {
   line: number;
   side: string;
   severity: string;
+  confidence?: number | null;
   body: string;
   original_body: string;
   is_nit: number;
@@ -291,6 +293,7 @@ function mapDraftRow(row: DraftCommentRow): DraftComment {
     line: row.line,
     side: row.side as CommentSide,
     severity: row.severity as CommentSeverity,
+    ...(typeof row.confidence === 'number' ? { confidence: row.confidence } : {}),
     body: row.body,
     originalBody: row.original_body,
     isNit: row.is_nit === 1,
@@ -385,6 +388,7 @@ export class ReviewHubStore {
         line INTEGER NOT NULL,
         side TEXT NOT NULL,
         severity TEXT NOT NULL,
+        confidence INTEGER,
         body TEXT NOT NULL,
         original_body TEXT NOT NULL,
         is_nit INTEGER NOT NULL DEFAULT 0,
@@ -453,6 +457,9 @@ export class ReviewHubStore {
       this.db.exec(
         "ALTER TABLE draft_comments ADD COLUMN harness_messages_json TEXT NOT NULL DEFAULT '{}';",
       );
+    }
+    if (!draftCols.some((c) => c.name === 'confidence')) {
+      this.db.exec('ALTER TABLE draft_comments ADD COLUMN confidence INTEGER;');
     }
   }
 
@@ -709,10 +716,10 @@ export class ReviewHubStore {
 
     const stmt = this.db.prepare(`
       INSERT INTO draft_comments (
-        id, pr_id, session_id, file, line, side, severity,
+        id, pr_id, session_id, file, line, side, severity, confidence,
         body, original_body, is_nit, enabled, source,
         harness_ids_json, harness_messages_json, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     stmt.run(
       id,
@@ -722,6 +729,7 @@ export class ReviewHubStore {
       input.line,
       side,
       severity,
+      typeof input.confidence === 'number' ? Math.round(input.confidence) : null,
       input.body,
       originalBody,
       isNit ? 1 : 0,
@@ -847,6 +855,7 @@ export class ReviewHubStore {
         line: c.line,
         side: c.side ?? 'RIGHT',
         severity: c.severity ?? 'nit',
+        ...(typeof c.confidence === 'number' ? { confidence: c.confidence } : {}),
         message: c.message,
         source,
         harnessIds,
@@ -869,6 +878,7 @@ export class ReviewHubStore {
       line: number;
       side: CommentSide;
       severity: CommentSeverity;
+      confidence?: number;
       message: string;
       source: DraftSource;
       harnessIds: string[];
@@ -886,6 +896,7 @@ export class ReviewHubStore {
       line: number;
       side: CommentSide;
       severity: CommentSeverity;
+      confidence?: number;
       message: string;
       source: DraftSource;
       harnessIds: string[];
@@ -925,6 +936,9 @@ export class ReviewHubStore {
             line: item.line,
             side,
             severity,
+            ...(typeof item.confidence === 'number'
+              ? { confidence: item.confidence }
+              : {}),
             body: item.message,
             originalBody: item.message,
             isNit: severity === 'nit',
@@ -958,10 +972,17 @@ export class ReviewHubStore {
                 ...(match.harnessMessages ?? {}),
                 ...(item.harnessMessages ?? {}),
               };
+        const nextConfidence =
+          typeof item.confidence === 'number'
+            ? Math.round(item.confidence)
+            : typeof match.confidence === 'number'
+              ? Math.round(match.confidence)
+              : null;
         const stmt = this.db.prepare(`
           UPDATE draft_comments SET
             session_id = ?,
             severity = ?,
+            confidence = ?,
             body = ?,
             original_body = ?,
             is_nit = ?,
@@ -974,6 +995,7 @@ export class ReviewHubStore {
         stmt.run(
           sessionId,
           severity,
+          nextConfidence,
           item.message,
           item.message,
           severity === 'nit' ? 1 : 0,

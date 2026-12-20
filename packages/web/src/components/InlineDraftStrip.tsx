@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
+import { confidenceBadgeClass } from '../lib/confidence.js';
 
 interface InlineDraftStripProps {
   draft: DraftComment;
@@ -124,6 +125,14 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
           >
             {draft.severity}
           </span>
+          {typeof draft.confidence === 'number' && (
+            <span
+              title={`AI confidence: ${draft.confidence}%`}
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${confidenceBadgeClass(draft.confidence)}`}
+            >
+              {draft.confidence}%
+            </span>
+          )}
           {(draft.source === 'human' || isConsensus || showEngineBadge) && (
             <span className="inline-flex items-center gap-1 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
               {draft.source === 'human' ? (

@@ -190,6 +190,7 @@ export function createDemoDataset(): DemoDataset {
         line: 39,
         side: 'RIGHT',
         severity: 'blocking',
+        confidence: 96,
         message:
           'Pass nx: true to deps.redis.set(lockKey, "1", { ex: 60, nx: true }). Without NX, two concurrent webhook retries both overwrite the key, receive truthy "OK", and bypass the idempotency lock.',
       },
@@ -198,6 +199,7 @@ export function createDemoDataset(): DemoDataset {
         line: 44,
         side: 'RIGHT',
         severity: 'blocking',
+        confidence: 92,
         message:
           'Wrap applyPaymentEvent, markProcessed, and redis.del(lockKey) in a try/finally block so a transient DB error does not leave the event stuck returning 409 for 60 seconds.',
       },
@@ -206,6 +208,7 @@ export function createDemoDataset(): DemoDataset {
         line: 47,
         side: 'RIGHT',
         severity: 'nit',
+        confidence: 86,
         message:
           'nit: Consider adding a unique constraint check or catching 23505 (unique_violation) on ledger_entries.event_id so Postgres enforces idempotency even if Redis restarts.',
       },
@@ -330,6 +333,7 @@ export function createDemoDataset(): DemoDataset {
       line: 39,
       side: 'RIGHT',
       severity: 'blocking',
+      confidence: 96,
       body: 'Pass nx: true to deps.redis.set(lockKey, "1", { ex: 60, nx: true }). Without NX, two concurrent webhook retries both overwrite the key, receive truthy "OK", and bypass the idempotency lock.',
       originalBody:
         'Pass nx: true to deps.redis.set(lockKey, "1", { ex: 60, nx: true }). Without NX, two concurrent webhook retries both overwrite the key, receive truthy "OK", and bypass the idempotency lock.',
@@ -355,6 +359,7 @@ export function createDemoDataset(): DemoDataset {
       line: 44,
       side: 'RIGHT',
       severity: 'blocking',
+      confidence: 92,
       body: 'Wrap applyPaymentEvent, markProcessed, and redis.del(lockKey) in a try/finally block so a transient DB error does not leave the event stuck returning 409 for 60 seconds.',
       originalBody:
         'Wrap applyPaymentEvent, markProcessed, and redis.del(lockKey) in a try/finally block so a transient DB error does not leave the event stuck returning 409 for 60 seconds.',
@@ -374,6 +379,7 @@ export function createDemoDataset(): DemoDataset {
       line: 47,
       side: 'RIGHT',
       severity: 'nit',
+      confidence: 86,
       body: 'nit: Consider adding a unique constraint check or catching 23505 (unique_violation) on ledger_entries.event_id so Postgres enforces idempotency even if Redis restarts.',
       originalBody:
         'nit: Consider adding a unique constraint check or catching 23505 (unique_violation) on ledger_entries.event_id so Postgres enforces idempotency even if Redis restarts.',
@@ -399,6 +405,7 @@ export function createDemoDataset(): DemoDataset {
         line: 39,
         side: 'RIGHT',
         severity: 'blocking',
+        confidence: 96,
         message:
           'Redis lock acquisition omits `nx: true`, allowing concurrent Stripe webhook deliveries to both enter `applyPaymentEvent`.',
         consensus: true,
@@ -418,6 +425,7 @@ export function createDemoDataset(): DemoDataset {
         line: 44,
         side: 'RIGHT',
         severity: 'blocking',
+        confidence: 92,
         message:
           'Lock key is not deleted in a `finally` block — if `applyPaymentEvent` throws, retries return `409` until the 60s TTL expires.',
         consensus: false,
@@ -433,6 +441,7 @@ export function createDemoDataset(): DemoDataset {
         line: 47,
         side: 'RIGHT',
         severity: 'nit',
+        confidence: 86,
         message:
           'Handle Postgres unique-violation (`23505`) on `ledger_entries.event_id` for defense-in-depth if Redis fails over.',
         consensus: false,
@@ -472,6 +481,7 @@ export function createDemoDataset(): DemoDataset {
           line: 27,
           side: 'RIGHT',
           severity: 'nit',
+          confidence: 84,
           message: 'nit: Consider capping `formatterCache` entries if `locale` can be arbitrary.',
         },
       ],
@@ -854,6 +864,7 @@ export function createDemoDataset(): DemoDataset {
             line: 27,
             side: 'RIGHT',
             severity: 'nit',
+            confidence: 84,
             body: 'nit: Consider capping `formatterCache` entries if `locale` can be arbitrary.',
             originalBody:
               'nit: Consider capping `formatterCache` entries if `locale` can be arbitrary.',

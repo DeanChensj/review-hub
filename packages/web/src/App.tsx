@@ -545,6 +545,8 @@ export function App() {
                   hub.bundle.localState?.latestSummary,
               )}
               onCopyReport={hub.handleCopyReport}
+              onOpenHtmlReport={hub.handleOpenHtmlReport}
+              onDownloadHtmlReport={hub.handleDownloadHtmlReport}
             />
 
             <div className="relative flex min-h-0 flex-1 overflow-hidden">

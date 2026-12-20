@@ -1579,4 +1579,29 @@ describe('ReviewHubServer', () => {
     expect(publishedCalls).toBe(1);
     expect(lastReplaceExistingPending).toBe(true);
   });
+
+  it('serves authenticated self-contained HTML report for PRs with XSS escaping', async () => {
+    const unauth = await fetch(`${baseUrl}/api/prs/acme/app/7/report.html`);
+    expect(unauth.status).toBe(401);
+
+    const authHeaders = { Authorization: `Bearer ${token}` };
+    const reportRes = await fetch(
+      `${baseUrl}/api/prs/acme/app/7/report.html?download=1&theme=dark`,
+      { headers: authHeaders },
+    );
+    expect(reportRes.status).toBe(200);
+    expect(reportRes.headers.get('content-type')).toContain('text/html');
+    expect(reportRes.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(reportRes.headers.get('content-security-policy')).toContain(
+      "default-src 'none'",
+    );
+    expect(reportRes.headers.get('content-disposition')).toContain(
+      'attachment; filename="review-acme-app-7-',
+    );
+    const html = await reportRes.text();
+    expect(html).toContain('<!DOCTYPE html>');
+    expect(html).toContain('data-theme="dark"');
+    expect(html).toContain('acme/app#7');
+    expect(html).not.toMatch(/<script[^>]+src=/i);
+  });
 });
