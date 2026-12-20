@@ -1,7 +1,9 @@
 import type { InboxScope } from '@review-hub/shared';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   GitBranch,
   GitPullRequest,
@@ -10,6 +12,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Send,
+  Star,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -56,6 +59,31 @@ export function App() {
   hub.visibleNavTargetsRef.current = triage.visibleNavTargets;
   hub.orderedPrsRef.current = triage.visibleOrderedPrs;
   const isDemo = isStaticDemoMode() || Boolean(hub.health?.demoMode);
+  const [copiedDemoCli, setCopiedDemoCli] = useState(false);
+  const copiedDemoCliTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copiedDemoCliTimerRef.current !== null) {
+        window.clearTimeout(copiedDemoCliTimerRef.current);
+      }
+    };
+  }, []);
+  const handleCopyDemoCli = () => {
+    const cmd = 'npx @review-hub/cli';
+    const markCopied = () => {
+      setCopiedDemoCli(true);
+      if (copiedDemoCliTimerRef.current !== null) {
+        window.clearTimeout(copiedDemoCliTimerRef.current);
+      }
+      copiedDemoCliTimerRef.current = window.setTimeout(() => {
+        setCopiedDemoCli(false);
+        copiedDemoCliTimerRef.current = null;
+      }, 1800);
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(cmd).then(markCopied).catch(() => {});
+    }
+  };
   const localBundle = hub.bundle && isLocalBundle(hub.bundle) ? hub.bundle : null;
   const prBundle = hub.bundle && !isLocalBundle(hub.bundle) ? hub.bundle : null;
   const activeBundleId = localBundle
@@ -318,17 +346,34 @@ export function App() {
               Interactive Demo · Simulated local SQLite &amp; AI streams · Zero GitHub writes
             </span>
           </div>
-          <div className="flex shrink-0 items-center gap-2.5">
-            <code className="hidden rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--rh-text)] sm:inline">
-              npx @review-hub/cli
-            </code>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCopyDemoCli}
+              title={copiedDemoCli ? 'Copied!' : 'Copy CLI command'}
+              aria-label={copiedDemoCli ? 'Copied npx @review-hub/cli' : 'Copy npx @review-hub/cli'}
+              className="hidden items-center gap-1.5 rounded-md border border-[var(--rh-border)] bg-[var(--rh-surface)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--rh-text)] transition hover:border-[var(--rh-border-strong)] hover:bg-[var(--rh-surface-hover)] sm:inline-flex"
+            >
+              {copiedDemoCli ? (
+                <>
+                  <Check className="h-3 w-3 text-emerald-500" />
+                  <span>Copied!</span>
+                </>
+              ) : (
+                <>
+                  <span>npx @review-hub/cli</span>
+                  <Copy className="h-3 w-3 text-[var(--rh-muted)]" />
+                </>
+              )}
+            </button>
             <a
               href="https://github.com/DeanChensj/review-hub"
               target="_blank"
               rel="noreferrer"
-              className="font-medium text-[var(--rh-accent)] hover:underline"
+              className="inline-flex items-center gap-1 rounded-md bg-[var(--rh-accent)] px-2 py-0.5 text-[11px] font-medium text-white transition hover:opacity-90"
             >
-              GitHub ↗
+              <Star className="h-3 w-3 fill-current" />
+              <span>Star on GitHub</span>
             </a>
           </div>
         </div>
