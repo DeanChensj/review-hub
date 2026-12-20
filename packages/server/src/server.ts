@@ -370,7 +370,10 @@ export class ReviewHubServer {
       await this.serveStatic(pathname, method === 'HEAD', res);
     } catch (err) {
       if (err instanceof HttpError) {
-        sendJson(res, err.status, { error: err.message });
+        sendJson(res, err.status, {
+          error: err.message,
+          ...(err.details ?? {}),
+        });
         return;
       }
       if (err instanceof z.ZodError) {

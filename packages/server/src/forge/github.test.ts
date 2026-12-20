@@ -347,6 +347,7 @@ describe('GitHubForgeProvider', () => {
       repo: 'core',
       number: 7,
       body: 'Summary',
+      replaceExistingPending: true,
       threads: [
         {
           path: 'src/app.ts',
@@ -369,6 +370,153 @@ describe('GitHubForgeProvider', () => {
     });
     expect(gqlCalls.map((c) => c.variables)).not.toContainEqual({
       reviewId: 'REV_OTHER',
+    });
+  });
+
+  it('throws PendingReviewExistsError without deleting existing PENDING review when replaceExistingPending is false', async () => {
+    const gqlQueries: string[] = [];
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+        gqlQueries.push(body.query);
+
+        if (body.query.includes('ViewerPendingReviews')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'reviewer1' },
+                repository: {
+                  pullRequest: {
+                    id: 'PR_NODE_1',
+                    reviews: {
+                      nodes: [
+                        {
+                          id: 'REV_OLD_MINE',
+                          url: 'https://github.com/acme/core/pull/7#pullrequestreview-1',
+                          body: 'Half-finished   review\nnotes',
+                          comments: { totalCount: 3 },
+                          author: { login: 'Reviewer1' },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+
+        throw new Error(`Unexpected query: ${body.query}`);
+      }),
+    });
+
+    await expect(
+      provider.savePendingReview({
+        owner: 'acme',
+        repo: 'core',
+        number: 7,
+        body: 'New summary',
+        threads: [],
+      }),
+    ).rejects.toMatchObject({
+      name: 'PendingReviewExistsError',
+      pendingReview: {
+        id: 'REV_OLD_MINE',
+        url: 'https://github.com/acme/core/pull/7#pullrequestreview-1',
+        commentCount: 3,
+        bodyPreview: 'Half-finished review notes',
+      },
+    });
+
+    await expect(
+      provider.publishReview({
+        owner: 'acme',
+        repo: 'core',
+        number: 7,
+        action: 'COMMENT',
+        body: 'New summary',
+        threads: [],
+      }),
+    ).rejects.toMatchObject({
+      name: 'PendingReviewExistsError',
+      pendingReview: {
+        id: 'REV_OLD_MINE',
+        commentCount: 3,
+      },
+    });
+
+    expect(gqlQueries.some((q) => q.includes('DeletePendingReview'))).toBe(false);
+    expect(gqlQueries.some((q) => q.includes('AddPullRequestReview'))).toBe(false);
+  });
+
+  it('populates viewerPendingReview on getPullRequest only for the viewer own PENDING review', async () => {
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async () => {
+        return new Response(
+          JSON.stringify({
+            data: {
+              viewer: { login: 'me' },
+              repository: {
+                pullRequest: {
+                  id: 'PR_NODE_42',
+                  number: 42,
+                  title: 'Test pending detection',
+                  body: 'Details',
+                  url: 'https://github.com/acme/core/pull/42',
+                  state: 'OPEN',
+                  isDraft: false,
+                  createdAt: '2026-12-01T00:00:00Z',
+                  updatedAt: '2026-12-02T00:00:00Z',
+                  baseRefName: 'main',
+                  headRefName: 'feat/x',
+                  baseRefOid: 'aaaa111',
+                  headRefOid: 'bbbb222',
+                  additions: 5,
+                  deletions: 2,
+                  changedFiles: 1,
+                  commits: { totalCount: 1, nodes: [] },
+                  author: { login: 'alice' },
+                  repository: { name: 'core', owner: { login: 'acme' } },
+                  labels: { nodes: [] },
+                  latestReviews: { nodes: [] },
+                  pendingReviews: {
+                    nodes: [
+                      {
+                        id: 'REV_OTHER',
+                        state: 'PENDING',
+                        url: 'https://github.com/acme/core/pull/42#pullrequestreview-9',
+                        body: 'Other user draft',
+                        comments: { totalCount: 5 },
+                        author: { login: 'other' },
+                      },
+                      {
+                        id: 'REV_MINE',
+                        state: 'PENDING',
+                        url: 'javascript:alert(1)',
+                        body: 'My draft note',
+                        comments: { totalCount: 2 },
+                        author: { login: 'ME' },
+                      },
+                    ],
+                  },
+                  closingIssuesReferences: { nodes: [] },
+                },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }),
+    });
+
+    const pr = await provider.getPullRequest('acme', 'core', 42);
+    expect(pr.viewerPendingReview).toEqual({
+      id: 'REV_MINE',
+      commentCount: 2,
+      bodyPreview: 'My draft note',
     });
   });
 

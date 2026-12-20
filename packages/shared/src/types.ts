@@ -94,6 +94,18 @@ export const LinkedIssueSchema = z.object({
 });
 export type LinkedIssue = z.infer<typeof LinkedIssueSchema>;
 
+const HEX_SHA_REGEX = /^[0-9a-fA-F]{7,64}$/;
+
+export const ViewerPendingReviewInfoSchema = z.object({
+  id: z.string(),
+  url: z.string().optional(),
+  commentCount: z.number().int().nonnegative(),
+  bodyPreview: z.string().optional(),
+});
+export type ViewerPendingReviewInfo = z.infer<
+  typeof ViewerPendingReviewInfoSchema
+>;
+
 export const FailedCiCheckSchema = z.object({
   name: z.string(),
   status: z.string(),
@@ -109,6 +121,7 @@ export const PullRequestDetailSchema = PullRequestSummarySchema.extend({
   commitsCount: z.number().int().nonnegative(),
   linkedIssues: z.array(LinkedIssueSchema).optional(),
   failedChecks: z.array(FailedCiCheckSchema).optional(),
+  viewerPendingReview: ViewerPendingReviewInfoSchema.optional(),
 });
 export type PullRequestDetail = z.infer<typeof PullRequestDetailSchema>;
 
@@ -376,11 +389,27 @@ export const PublishReviewActionSchema = z.enum([
 ]);
 export type PublishReviewAction = z.infer<typeof PublishReviewActionSchema>;
 
+export const PendingReviewRequestSchema = z.object({
+  body: z.string().default(''),
+  draftIds: z.array(z.string()).optional(),
+  expectedHeadSha: z
+    .string()
+    .regex(HEX_SHA_REGEX, 'expectedHeadSha must be a 7-64 char hex commit SHA')
+    .optional(),
+  replaceExistingPending: z.boolean().optional(),
+});
+export type PendingReviewRequest = z.infer<typeof PendingReviewRequestSchema>;
+
 export const PublishReviewRequestSchema = z.object({
   action: PublishReviewActionSchema,
   body: z.string().default(''),
   draftIds: z.array(z.string()).optional(),
   resolveThreadIds: z.array(z.string()).default([]),
+  expectedHeadSha: z
+    .string()
+    .regex(HEX_SHA_REGEX, 'expectedHeadSha must be a 7-64 char hex commit SHA')
+    .optional(),
+  replaceExistingPending: z.boolean().optional(),
 });
 export type PublishReviewRequest = z.infer<typeof PublishReviewRequestSchema>;
 

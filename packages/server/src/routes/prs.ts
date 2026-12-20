@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   makePrId,
+  PendingReviewRequestSchema,
+  type PullRequestDetail,
   PublishReviewRequestSchema,
   type ReviewCapabilities,
 } from '@review-hub/shared';
@@ -11,7 +13,10 @@ import {
   appendDegradedThreadsToBody,
   partitionThreadsAgainstDiff,
 } from '../forge/diff-parser.js';
-import type { DraftThreadInput } from '../forge/provider.js';
+import {
+  type DraftThreadInput,
+  PendingReviewExistsError,
+} from '../forge/provider.js';
 import type { ReviewHubStore } from '../store/db.js';
 import {
   HttpError,
@@ -55,10 +60,41 @@ const ChatPrSchema = z.object({
   model: z.string().trim().min(1).optional(),
 });
 
-const PendingReviewBodySchema = z.object({
-  body: z.string().default(''),
-  draftIds: z.array(z.string()).optional(),
-});
+function assertExpectedHeadSha(
+  currentHeadSha: string,
+  expectedHeadSha?: string,
+): void {
+  if (
+    expectedHeadSha &&
+    currentHeadSha.toLowerCase() !== expectedHeadSha.toLowerCase()
+  ) {
+    throw new HttpError(
+      409,
+      `Pull request head commit changed from ${expectedHeadSha.slice(0, 7)} to ${currentHeadSha.slice(0, 7)}. Refresh and verify fixes before submitting.`,
+      {
+        code: 'HEAD_SHA_MISMATCH',
+        expectedHeadSha,
+        currentHeadSha,
+      },
+    );
+  }
+}
+
+function assertNoUnhandledPendingReview(
+  pr: PullRequestDetail,
+  replaceExistingPending?: boolean,
+): void {
+  if (!replaceExistingPending && pr.viewerPendingReview) {
+    throw new HttpError(
+      409,
+      `You already have a GitHub PENDING review draft (${pr.viewerPendingReview.commentCount} comment(s)) on this pull request.`,
+      {
+        code: 'PENDING_REVIEW_EXISTS',
+        pendingReview: pr.viewerPendingReview,
+      },
+    );
+  }
+}
 
 export async function handlePrRoutes(
   ctx: RouteContext,
@@ -324,8 +360,10 @@ export async function handlePrRoutes(
   }
 
   if (action === 'pending-review') {
-    const body = PendingReviewBodySchema.parse(await readJsonBody(req));
+    const body = PendingReviewRequestSchema.parse(await readJsonBody(req));
     const pr = await ctx.forge.getPullRequest(owner, repo, number);
+    assertExpectedHeadSha(pr.headSha, body.expectedHeadSha);
+    assertNoUnhandledPendingReview(pr, body.replaceExistingPending);
     const diff = await ctx.forge.getPullRequestDiff(
       owner,
       repo,
@@ -343,15 +381,27 @@ export async function handlePrRoutes(
     const { valid, invalid } = partitionThreadsAgainstDiff(threads, diff.files);
     const effectiveBody = appendDegradedThreadsToBody(body.body, invalid);
 
-    const result = await ctx.forge.savePendingReview({
-      owner,
-      repo,
-      number,
-      commitOid: pr.headSha,
-      body: effectiveBody,
-      threads: valid,
-      diffFiles: diff.files,
-    });
+    let result;
+    try {
+      result = await ctx.forge.savePendingReview({
+        owner,
+        repo,
+        number,
+        commitOid: pr.headSha,
+        body: effectiveBody,
+        threads: valid,
+        diffFiles: diff.files,
+        replaceExistingPending: Boolean(body.replaceExistingPending),
+      });
+    } catch (err) {
+      if (err instanceof PendingReviewExistsError) {
+        throw new HttpError(409, err.message, {
+          code: 'PENDING_REVIEW_EXISTS',
+          pendingReview: err.pendingReview,
+        });
+      }
+      throw err;
+    }
 
     sendJson(res, 200, {
       result:
@@ -368,6 +418,8 @@ export async function handlePrRoutes(
     throw new HttpError(400, 'Use /pending-review endpoint for PENDING action');
   }
   const pr = await ctx.forge.getPullRequest(owner, repo, number);
+  assertExpectedHeadSha(pr.headSha, body.expectedHeadSha);
+  assertNoUnhandledPendingReview(pr, body.replaceExistingPending);
   const diff = await ctx.forge.getPullRequestDiff(
     owner,
     repo,
@@ -385,17 +437,29 @@ export async function handlePrRoutes(
   const { valid, invalid } = partitionThreadsAgainstDiff(threads, diff.files);
   const effectiveBody = appendDegradedThreadsToBody(body.body, invalid);
 
-  const result = await ctx.forge.publishReview({
-    owner,
-    repo,
-    number,
-    action: body.action,
-    commitOid: pr.headSha,
-    body: effectiveBody,
-    threads: valid,
-    resolveThreadIds: body.resolveThreadIds,
-    diffFiles: diff.files,
-  });
+  let result;
+  try {
+    result = await ctx.forge.publishReview({
+      owner,
+      repo,
+      number,
+      action: body.action,
+      commitOid: pr.headSha,
+      body: effectiveBody,
+      threads: valid,
+      resolveThreadIds: body.resolveThreadIds,
+      diffFiles: diff.files,
+      replaceExistingPending: Boolean(body.replaceExistingPending),
+    });
+  } catch (err) {
+    if (err instanceof PendingReviewExistsError) {
+      throw new HttpError(409, err.message, {
+        code: 'PENDING_REVIEW_EXISTS',
+        pendingReview: err.pendingReview,
+      });
+    }
+    throw err;
+  }
 
   ctx.store.markDraftsPublishedAndRecordPrecision(
     prId,

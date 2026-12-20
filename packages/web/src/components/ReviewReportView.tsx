@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import { sanitizeUrl } from '../lib/markdown.js';
+import { getStaleReportInfo } from '../lib/publish-guardrails.js';
 import { stripRedundantReportHeader } from '../lib/report.js';
 import {
   formatToolTraceEntry,
@@ -324,6 +325,17 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
         (formattedTrace.length > 0 || contextSources.length > 0)),
   );
   const verdictStyle = verdict ? verdictBadgeClass(verdict) : null;
+  const currentHeadSha = localTarget
+    ? localTarget.snapshotId
+    : (pr?.headSha ?? null);
+  const staleReport = !anyRunning
+    ? getStaleReportInfo({
+        hasReportBody,
+        session,
+        deltaInfo,
+        currentHeadSha,
+      })
+    : null;
 
   const sessionFailed = session?.status === 'failed';
   const errorMessage = sessionFailed
@@ -558,16 +570,86 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
         {/* Unified Report Surface (Flattened Editorial Card) */}
         {hasReportBody ? (
           <section className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)]">
+            {staleReport && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-t-xl border-b border-amber-500/30 bg-amber-500/10 px-5 py-3 text-xs text-amber-800 dark:text-amber-200">
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <div className="min-w-0">
+                    <div className="font-semibold">
+                      Outdated review — newer changes since last analysis
+                    </div>
+                    <div className="mt-0.5 text-[11.5px] opacity-90">
+                      {localTarget ? (
+                        <>
+                          Conclusions below are from snapshot{' '}
+                          <code className="font-mono">
+                            {staleReport.reviewedSha
+                              ? staleReport.reviewedSha.slice(0, 7)
+                              : 'prev'}
+                          </code>
+                          ; local workspace has newer changes (
+                          <code className="font-mono">
+                            {staleReport.currentHeadSha.slice(0, 7)}
+                          </code>
+                          ).
+                        </>
+                      ) : (
+                        <>
+                          Conclusions below are from commit{' '}
+                          <code className="font-mono">
+                            {staleReport.reviewedSha
+                              ? staleReport.reviewedSha.slice(0, 7)
+                              : 'prev'}
+                          </code>
+                          ; PR head is now{' '}
+                          <code className="font-mono">
+                            {staleReport.currentHeadSha.slice(0, 7)}
+                          </code>
+                          .
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {onVerifyFixes && (
+                    <button
+                      type="button"
+                      onClick={() => void onVerifyFixes()}
+                      className="rounded-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)]"
+                    >
+                      Verify Fixes
+                    </button>
+                  )}
+                  {onRunReview && (
+                    <button
+                      type="button"
+                      onClick={() => void onRunReview()}
+                      className="rounded-md border border-amber-500/40 bg-[var(--rh-bg)] px-2.5 py-1 text-[11px] font-medium text-amber-800 transition hover:bg-amber-500/15 dark:text-amber-200"
+                    >
+                      Re-run Full Review
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             {(verdict || summary) && (
               <div className="p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     {verdict && verdictStyle && (
                       <span
-                        className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold ${verdictStyle.pill}`}
+                        className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold ${verdictStyle.pill} ${
+                          staleReport ? 'opacity-70' : ''
+                        }`}
                       >
                         <span className={`h-1.5 w-1.5 rounded-full ${verdictStyle.dot}`} />
                         {verdict}
+                      </span>
+                    )}
+                    {staleReport && (
+                      <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-semibold text-amber-800 dark:text-amber-300">
+                        Outdated
                       </span>
                     )}
                     {risk && (
@@ -577,7 +659,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                         Risk: {risk}
                       </span>
                     )}
-                    {deltaInfo?.available && !anyRunning && (
+                    {deltaInfo?.available && !anyRunning && !staleReport && (
                       <button
                         type="button"
                         onClick={() => void onVerifyFixes?.()}

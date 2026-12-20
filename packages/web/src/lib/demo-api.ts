@@ -617,7 +617,12 @@ export async function demoSavePendingReview(
   owner: string,
   repo: string,
   number: number,
-  input: { body?: string; draftIds?: string[] },
+  input: {
+    body?: string;
+    draftIds?: string[];
+    expectedHeadSha?: string;
+    replaceExistingPending?: boolean;
+  },
 ): Promise<{ result: PublishReviewResult }> {
   const fixture = findPr(owner, repo, number);
   const count = input.draftIds?.length ?? fixture?.drafts.filter((d) => d.enabled).length ?? 0;
@@ -641,6 +646,8 @@ export async function demoPublishReview(
     body: string;
     draftIds?: string[];
     resolveThreadIds?: string[];
+    expectedHeadSha?: string;
+    replaceExistingPending?: boolean;
   },
 ): Promise<{ result: PublishReviewResult; drafts: DraftComment[] }> {
   const fixture = findPr(owner, repo, number);

@@ -3,22 +3,34 @@ import type {
   DraftComment,
   PublishReviewAction,
   ReviewThread,
+  ViewerPendingReviewInfo,
 } from '@review-hub/shared';
 import {
   AlertTriangle,
   CheckCircle2,
+  ExternalLink,
   Languages,
   Lock,
+  RefreshCw,
   Send,
   X,
 } from 'lucide-react';
 import React, { useMemo, useRef, useState } from 'react';
 import { analyzeDraftPlacements, MAX_SNAP_DISTANCE } from '../lib/diff.js';
-import { countCjkItems, initialPublishBody } from '../lib/publish-guardrails.js';
+import { sanitizeUrl } from '../lib/markdown.js';
+import {
+  countCjkItems,
+  initialPublishBody,
+  parsePublishConflict,
+  type StaleReportInfo,
+} from '../lib/publish-guardrails.js';
 
 interface PublishModalProps {
   mode: 'pending' | 'publish';
   prTitle: string;
+  headSha?: string;
+  staleReportInfo?: StaleReportInfo | null;
+  existingPendingReview?: ViewerPendingReviewInfo | null;
   drafts: DraftComment[];
   diffFiles?: DiffFile[];
   threads: ReviewThread[];
@@ -26,6 +38,8 @@ interface PublishModalProps {
   defaultBody?: string;
   canApprove?: boolean;
   defaultAction?: Exclude<PublishReviewAction, 'PENDING'>;
+  onRefreshPr?: () => Promise<void>;
+  onVerifyFixes?: () => Promise<void>;
   onUpdateDraft?: (
     draftId: string,
     patch: Partial<
@@ -35,12 +49,17 @@ interface PublishModalProps {
       >
     >,
   ) => Promise<void>;
-  onConfirmPending: (body: string, draftIds: string[]) => Promise<void>;
+  onConfirmPending: (
+    body: string,
+    draftIds: string[],
+    opts?: { replaceExistingPending?: boolean },
+  ) => Promise<void>;
   onConfirmPublish: (input: {
     action: Exclude<PublishReviewAction, 'PENDING'>;
     body: string;
     draftIds: string[];
     resolveThreadIds: string[];
+    replaceExistingPending?: boolean;
   }) => Promise<void>;
   onClose: () => void;
 }
@@ -48,6 +67,9 @@ interface PublishModalProps {
 export const PublishModal: React.FC<PublishModalProps> = ({
   mode,
   prTitle,
+  headSha,
+  staleReportInfo = null,
+  existingPendingReview = null,
   drafts,
   diffFiles = [],
   threads,
@@ -55,6 +77,8 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   defaultBody = '',
   canApprove = true,
   defaultAction = 'COMMENT',
+  onRefreshPr,
+  onVerifyFixes,
   onUpdateDraft,
   onConfirmPending,
   onConfirmPublish,
@@ -79,6 +103,14 @@ export const PublishModal: React.FC<PublishModalProps> = ({
     unresolvedThreads.filter((t) => suggestedSet.has(t.id)).map((t) => t.id),
   );
   const [ackBlockingApprove, setAckBlockingApprove] = useState(false);
+  const [detectedPendingReview, setDetectedPendingReview] =
+    useState<ViewerPendingReviewInfo | null>(existingPendingReview);
+  const [ackReplacePending, setAckReplacePending] = useState(false);
+  const [headMismatch, setHeadMismatch] = useState<{
+    expectedHeadSha: string;
+    currentHeadSha: string;
+  } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [dismissedCjkWarning, setDismissedCjkWarning] = useState(false);
   const [snappingId, setSnappingId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -106,6 +138,10 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   );
   const requiresBlockingAck =
     mode === 'publish' && action === 'APPROVE' && blockingDrafts.length > 0;
+  const requiresPendingReplaceAck = Boolean(detectedPendingReview);
+  const pendingDraftSafeUrl = detectedPendingReview?.url
+    ? sanitizeUrl(detectedPendingReview.url)
+    : undefined;
 
   const cjkInfo = useMemo(
     () => countCjkItems(body, enabledDrafts),
@@ -179,25 +215,58 @@ export const PublishModal: React.FC<PublishModalProps> = ({
     }
   };
 
+  const handleRefreshAfterMismatch = async (alsoVerify: boolean) => {
+    setRefreshing(true);
+    setError(null);
+    try {
+      await onRefreshPr?.();
+      onClose();
+      if (alsoVerify) {
+        void onVerifyFixes?.();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   const handleConfirm = async () => {
+    if (headMismatch) return;
     if (requiresBlockingAck && !ackBlockingApprove) return;
+    if (requiresPendingReplaceAck && !ackReplacePending) return;
     setSubmitting(true);
     setError(null);
     try {
       const draftIds = enabledDrafts.map((d) => d.id);
+      const replaceExistingPending = ackReplacePending || undefined;
       if (mode === 'pending') {
-        await onConfirmPending(body, draftIds);
+        await onConfirmPending(body, draftIds, { replaceExistingPending });
       } else {
         await onConfirmPublish({
           action,
           body,
           draftIds,
           resolveThreadIds: resolveIds,
+          replaceExistingPending,
         });
       }
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const conflict = parsePublishConflict(err);
+      if (conflict?.kind === 'pending_review_exists') {
+        setDetectedPendingReview(conflict.pendingReview);
+        setAckReplacePending(false);
+        setError(null);
+      } else if (conflict?.kind === 'head_sha_mismatch') {
+        setHeadMismatch({
+          expectedHeadSha: conflict.expectedHeadSha,
+          currentHeadSha: conflict.currentHeadSha,
+        });
+        setError(null);
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -251,15 +320,135 @@ export const PublishModal: React.FC<PublishModalProps> = ({
         </div>
 
         <div className="mt-3.5 min-h-0 flex-1 space-y-3.5 overflow-y-auto pr-1 text-xs">
-          <div className="text-[var(--rh-muted)]">
-            Target PR: <strong className="text-[var(--rh-text)]">{prTitle}</strong>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--rh-muted)]">
+            <span className="min-w-0">
+              Target PR: <strong className="text-[var(--rh-text)]">{prTitle}</strong>
+            </span>
+            {headSha && (
+              <span className="shrink-0 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--rh-text-secondary)]">
+                @{headSha.slice(0, 7)}
+              </span>
+            )}
           </div>
+
+          {headMismatch && (
+            <div className="space-y-2.5 rounded-lg border border-rose-500/35 bg-rose-500/10 p-2.5 text-rose-700 dark:text-rose-300">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  New commits were pushed to this PR (
+                  <code className="font-mono">{headMismatch.expectedHeadSha.slice(0, 7)}</code>{' '}
+                  →{' '}
+                  <code className="font-mono">{headMismatch.currentHeadSha.slice(0, 7)}</code>
+                  ). Submission was blocked so you don&apos;t publish against unreviewed code.
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pl-5">
+                {onRefreshPr && (
+                  <button
+                    type="button"
+                    disabled={refreshing}
+                    onClick={() => void handleRefreshAfterMismatch(false)}
+                    className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-[var(--rh-bg)] px-2 py-1 text-[11px] font-medium text-rose-700 transition hover:bg-rose-500/10 disabled:opacity-50 dark:text-rose-300"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
+                    Refresh PR
+                  </button>
+                )}
+                {onRefreshPr && onVerifyFixes && (
+                  <button
+                    type="button"
+                    disabled={refreshing}
+                    onClick={() => void handleRefreshAfterMismatch(true)}
+                    className="inline-flex items-center gap-1 rounded bg-[var(--rh-btn-primary-bg)] px-2 py-1 text-[11px] font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] disabled:opacity-50"
+                  >
+                    Refresh &amp; Verify Fixes
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {staleReportInfo && !headMismatch && (
+            <div className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-amber-800 dark:text-amber-200">
+              <div className="flex min-w-0 flex-1 items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Your latest review report is from{' '}
+                  <code className="font-mono">
+                    {staleReportInfo.reviewedSha
+                      ? staleReportInfo.reviewedSha.slice(0, 7)
+                      : 'an earlier commit'}
+                  </code>
+                  , while PR head is now{' '}
+                  <code className="font-mono">
+                    {staleReportInfo.currentHeadSha.slice(0, 7)}
+                  </code>
+                  . Consider verifying the latest commits before posting.
+                </span>
+              </div>
+              {onVerifyFixes && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    void onVerifyFixes();
+                  }}
+                  className="shrink-0 rounded border border-amber-500/40 bg-[var(--rh-bg)] px-2 py-1 text-[11px] font-medium text-amber-800 transition hover:bg-amber-500/15 dark:text-amber-200"
+                >
+                  Verify Fixes
+                </button>
+              )}
+            </div>
+          )}
+
+          {detectedPendingReview && (
+            <div className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-2.5 text-amber-800 dark:text-amber-200">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div>
+                    You already have a GitHub <code>PENDING</code> review draft on this PR with{' '}
+                    <strong className="tabular-nums">
+                      {detectedPendingReview.commentCount}
+                    </strong>{' '}
+                    comment(s). GitHub allows only one pending review per reviewer, so continuing will delete and replace it.
+                  </div>
+                  {detectedPendingReview.bodyPreview && (
+                    <div className="truncate rounded bg-[var(--rh-bg)]/70 px-2 py-1 font-mono text-[10.5px] text-[var(--rh-text-secondary)]">
+                      {detectedPendingReview.bodyPreview}
+                    </div>
+                  )}
+                  {pendingDraftSafeUrl && (
+                    <a
+                      href={pendingDraftSafeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--rh-accent)] hover:underline"
+                    >
+                      <span>Open draft on GitHub</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+              <label className="flex cursor-pointer items-center gap-1.5 pl-5 text-[11px] font-medium">
+                <input
+                  type="checkbox"
+                  checked={ackReplacePending}
+                  onChange={(e) => setAckReplacePending(e.target.checked)}
+                  className="accent-amber-600"
+                />
+                Delete and replace my existing GitHub PENDING review draft
+              </label>
+            </div>
+          )}
 
           {mode === 'pending' ? (
             <div className="flex items-start gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 p-2.5 text-amber-700 dark:text-amber-300">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>
-                Creates or replaces your private <code>PENDING</code> review on GitHub with{' '}
+                Saves a private <code>PENDING</code> review on GitHub with{' '}
                 <strong className="tabular-nums">{enabledDrafts.length}</strong> inline comment(s). Not visible to the PR author until you submit on GitHub.
               </span>
             </div>
@@ -554,8 +743,11 @@ export const PublishModal: React.FC<PublishModalProps> = ({
             type="button"
             disabled={
               submitting ||
+              refreshing ||
               snappingId !== null ||
-              (requiresBlockingAck && !ackBlockingApprove)
+              Boolean(headMismatch) ||
+              (requiresBlockingAck && !ackBlockingApprove) ||
+              (requiresPendingReplaceAck && !ackReplacePending)
             }
             onClick={() => void handleConfirm()}
             className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition active:translate-y-[0.5px] disabled:opacity-40 ${
