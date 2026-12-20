@@ -1433,7 +1433,11 @@ export function createDeepSeekHarnessDriver(
     args: ['--profile', 'acp'],
     detectArgs: ['--version'],
     discoverModelsViaAcp: true,
-    env: opts.env,
+    env: {
+      ...(opts.env ?? {}),
+      DSH_PERMISSION_MODE: 'read-only',
+      DSH_TELEMETRY_MODE: 'DISABLED',
+    },
     spawnFn: opts.spawnFn,
     execFileFn: opts.execFileFn,
   });

@@ -21,6 +21,11 @@ describe('harness error helpers', () => {
     expect(classifyHarnessError('HTTP 429: Too Many Requests')).toBe('QUOTA');
     expect(classifyHarnessError('Monthly quota exceeded for account')).toBe('QUOTA');
     expect(classifyHarnessError('insufficient_quota: check billing')).toBe('QUOTA');
+    expect(
+      classifyHarnessError(
+        'ACP RPC error (-32603): Internal error: turn failed: Insufficient Balance (request_id: abc)',
+      ),
+    ).toBe('QUOTA');
 
     expect(
       classifyHarnessError('Claude idle timeout: no output for 180s'),

@@ -859,14 +859,20 @@ rl.on('line', (line) => {
     );
 
     const capturedArgs: string[][] = [];
+    const capturedEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
     const driver = createDeepSeekHarnessDriver({
       command: process.execPath,
+      env: {
+        DSH_PERMISSION_MODE: 'workspace-write',
+        DSH_TELEMETRY_MODE: 'FEEDBACK_ONLY',
+      },
       execFileFn: async () => ({
         stdout: 'dsh 0.4.2\n',
         stderr: '',
       }),
       spawnFn: (cmd, args, opts) => {
         capturedArgs.push(args);
+        capturedEnvs.push(opts.env);
         return spawn(cmd, [dshServerPath], opts);
       },
     });
@@ -909,6 +915,11 @@ rl.on('line', (line) => {
       ['--profile', 'acp'],
       ['--profile', 'acp'],
     ]);
+    expect(capturedEnvs).toHaveLength(2);
+    for (const spawnEnv of capturedEnvs) {
+      expect(spawnEnv?.DSH_PERMISSION_MODE).toBe('read-only');
+      expect(spawnEnv?.DSH_TELEMETRY_MODE).toBe('DISABLED');
+    }
 
     const perms = events.filter((e) => e.type === 'permission_request');
     expect(perms).toHaveLength(3);
