@@ -457,6 +457,8 @@ import fs from 'node:fs';
 import readline from 'node:readline';
 const stateFile = ${JSON.stringify(stateFile)};
 const state = { initMeta: null, closedSessionId: null, configModel: null, perms: [] };
+let pendingPromptId = null;
+let pendingPromptSid = null;
 const save = () => fs.writeFileSync(stateFile, JSON.stringify(state));
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
 const rl = readline.createInterface({ input: process.stdin });
@@ -502,6 +504,8 @@ rl.on('line', (line) => {
     send({ jsonrpc: '2.0', id: msg.id, result: {} });
   } else if (msg.method === 'session/prompt') {
     const sid = msg.params.sessionId;
+    pendingPromptId = msg.id;
+    pendingPromptSid = sid;
     send({
       jsonrpc: '2.0',
       id: 'exec-ro',
@@ -523,20 +527,22 @@ rl.on('line', (line) => {
         options: [{ optionId: 'allow_once', kind: 'allow_once' }, { optionId: 'reject_once', kind: 'reject_once' }],
       },
     });
-    setTimeout(() => {
+  } else if (msg.id === 'exec-ro' || msg.id === 'exec-rw') {
+    state.perms.push(msg.id + '=' + msg.result?.outcome?.optionId);
+    save();
+    if (state.perms.length === 2 && pendingPromptId !== null) {
       send({
         jsonrpc: '2.0',
         method: 'session/update',
         params: {
-          sessionId: sid,
+          sessionId: pendingPromptSid,
           update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done: ' + state.perms.join(',') } },
         },
       });
-      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
-    }, 30);
-  } else if (msg.id === 'exec-ro' || msg.id === 'exec-rw') {
-    state.perms.push(msg.id + '=' + msg.result?.outcome?.optionId);
-    save();
+      send({ jsonrpc: '2.0', id: pendingPromptId, result: { stopReason: 'end_turn' } });
+      pendingPromptId = null;
+      pendingPromptSid = null;
+    }
   }
 });
 `,

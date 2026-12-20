@@ -1196,6 +1196,8 @@ a:hover { text-decoration: underline; }
 .rh-mermaid-canvas[data-svg-theme="light"],
 .rh-modal-body[data-svg-theme="light"] { background: #ffffff; }
 .rh-mermaid-canvas svg { max-width: 100%; height: auto; margin: 0 auto; }
+.rh-mermaid-canvas svg foreignObject,
+.rh-modal-body svg foreignObject { overflow: visible; }
 .rh-files-details > summary {
   cursor: pointer;
   list-style: none;
@@ -1473,7 +1475,12 @@ export function renderHtmlReviewReport(input: HtmlReviewReportInput): string {
   ];
   if (walkthroughRendered.html) {
     tocLinks.push('<a href="#sec-walkthrough">Walkthrough</a>');
-    for (const h of walkthroughRendered.headings.slice(0, 12)) {
+    const headings = walkthroughRendered.headings.slice(0, 12);
+    for (let idx = 0; idx < headings.length; idx++) {
+      const h = headings[idx]!;
+      if (idx === 0 && /^(architecture\s+)?walkthrough$/i.test(h.text.trim())) {
+        continue;
+      }
       tocLinks.push(
         `<a href="#${escapeHtml(h.id)}" class="${h.level >= 3 ? 'rh-toc-sub' : ''}">${escapeHtml(h.text)}</a>`,
       );

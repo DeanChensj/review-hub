@@ -396,4 +396,36 @@ describe('html-report', () => {
     expect(twoSeverityDrafts).toContain('data-filter="severity" data-value="nit"');
     expect(twoSeverityDrafts).not.toContain('data-filter="severity" data-value="style"');
   });
+
+  it('deduplicates leading Walkthrough heading in TOC and keeps Mermaid foreignObject overflow visible', () => {
+    const html = renderHtmlReviewReport({
+      targetKind: 'pr',
+      title: 'Dedup TOC test',
+      baseRef: 'main',
+      headRef: 'feat/toc',
+      headSha: 'abc1234',
+      additions: 100,
+      deletions: 20,
+      changedFiles: 5,
+      verdict: 'LGTM',
+      risk: 'Low',
+      summary: 'Checks TOC deduplication.',
+      walkthroughMarkdown: [
+        '## Walkthrough',
+        'High level summary.',
+        '## Architecture & Flow',
+        'Details here.',
+      ].join('\n\n'),
+      drafts: [sampleDrafts[0]!],
+    });
+    const tocMatch = html.match(/<nav class="rh-toc"[\s\S]*?<\/nav>/);
+    expect(tocMatch).not.toBeNull();
+    const toc = tocMatch![0];
+    const walkthroughLinks = toc.match(/>Walkthrough<\/a>/g) ?? [];
+    expect(walkthroughLinks).toHaveLength(1);
+    expect(toc).toContain('>Architecture &amp; Flow</a>');
+    expect(html).toContain(
+      '.rh-mermaid-canvas svg foreignObject,\n.rh-modal-body svg foreignObject { overflow: visible; }',
+    );
+  });
 });
