@@ -175,11 +175,14 @@ export const ReviewThreadSchema = z.object({
 });
 export type ReviewThread = z.infer<typeof ReviewThreadSchema>;
 
+export const DEFAULT_MIN_CONFIDENCE = 80;
+
 export const ActionPlanDraftCommentSchema = z.object({
   file: z.string().min(1),
   line: z.number().int().positive(),
   side: CommentSideSchema.default('RIGHT'),
   severity: CommentSeveritySchema.default('nit'),
+  confidence: z.number().int().min(0).max(100).optional(),
   message: z.string().min(1),
 });
 export type ActionPlanDraftComment = z.infer<typeof ActionPlanDraftCommentSchema>;
@@ -207,6 +210,7 @@ export const DraftCommentSchema = z.object({
   line: z.number().int().positive(),
   side: CommentSideSchema,
   severity: CommentSeveritySchema,
+  confidence: z.number().int().min(0).max(100).optional(),
   body: z.string(),
   originalBody: z.string(),
   isNit: z.boolean(),
@@ -332,6 +336,7 @@ export const CrossCheckFindingSchema = z.object({
   line: z.number().int().positive(),
   side: CommentSideSchema,
   severity: CommentSeveritySchema,
+  confidence: z.number().int().min(0).max(100).optional(),
   message: z.string(),
   consensus: z.boolean(),
   harnessIds: z.array(z.string()).min(1),
@@ -498,6 +503,7 @@ export const ReviewHubConfigSchema = z.object({
     .default(['AGENTS.md', 'CLAUDE.md', '.github/review*.md']),
   discoverLocalContext: z.boolean().optional(),
   extraSkillDirs: z.array(z.string().trim().min(1)).optional(),
+  minConfidence: z.number().int().min(0).max(100).optional(),
 });
 export type ReviewHubConfig = z.infer<typeof ReviewHubConfigSchema>;
 

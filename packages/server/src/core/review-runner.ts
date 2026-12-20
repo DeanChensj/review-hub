@@ -3,6 +3,7 @@ import {
   CommentSeverity,
   CommentSide,
   CrossCheckResult,
+  DEFAULT_MIN_CONFIDENCE,
   DraftComment,
   LocalWorkspaceTarget,
   PullRequestDetail,
@@ -520,7 +521,9 @@ export class ReviewRunner {
       throw new Error(`Harness '${driver.id}' review failed: ${errorMessage}`);
     }
 
-    const parsed = parseReviewActionPlan(fullText);
+    const parsed = parseReviewActionPlan(fullText, {
+      minConfidence: this.config.minConfidence ?? DEFAULT_MIN_CONFIDENCE,
+    });
     this.store.appendSessionMessage(
       session.id,
       'assistant',
@@ -726,7 +729,9 @@ export class ReviewRunner {
       throw new Error(`Follow-up failed: ${errorMessage}`);
     }
 
-    const parsed = parseReviewActionPlan(fullText);
+    const parsed = parseReviewActionPlan(fullText, {
+      minConfidence: this.config.minConfidence ?? DEFAULT_MIN_CONFIDENCE,
+    });
     const answerMarkdown =
       parsed.walkthroughMarkdown || parsed.actionPlan?.summary || fullText;
     this.store.appendSessionMessage(existing.id, 'assistant', answerMarkdown);
@@ -922,6 +927,7 @@ export class ReviewRunner {
         line: f.line,
         side: f.side,
         severity: f.severity,
+        ...(typeof f.confidence === 'number' ? { confidence: f.confidence } : {}),
         message: f.message,
         source: f.consensus ? 'consensus' : 'ai',
         harnessIds: f.harnessIds,
@@ -1107,7 +1113,9 @@ export class ReviewRunner {
       throw new Error(`Harness '${driver.id}' chat failed: ${errorMessage}`);
     }
 
-    const parsed = parseReviewActionPlan(fullText);
+    const parsed = parseReviewActionPlan(fullText, {
+      minConfidence: this.config.minConfidence ?? DEFAULT_MIN_CONFIDENCE,
+    });
     const answerMarkdown = parsed.walkthroughMarkdown || fullText;
     this.store.appendSessionMessage(session.id, 'assistant', answerMarkdown);
 

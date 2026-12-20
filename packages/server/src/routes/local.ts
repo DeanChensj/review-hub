@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  buildHtmlReportFilename,
   LocalDiffMode,
   LocalDiffModeSchema,
   LocalWorkspaceTarget,
+  renderHtmlReviewReport,
   ReviewCapabilities,
 } from '@review-hub/shared';
 import { z } from 'zod';
@@ -283,6 +285,67 @@ export async function handleLocalRoutes(
     const repoPath = await resolveWorkspacePath(ctx, refsMatch[1]);
     const result = await ctx.localGit.listBaseRefCandidates(repoPath);
     sendJson(res, 200, result);
+    return true;
+  }
+
+  const reportMatch = /^\/api\/local\/targets\/([^/]+)\/report\.html$/.exec(
+    pathname,
+  );
+  if (method === 'GET' && reportMatch?.[1]) {
+    const repoPath = await resolveWorkspacePath(ctx, reportMatch[1]);
+    const mode = parseModeParam(urlObj.searchParams.get('mode'));
+    const baseRef = parseBaseParam(urlObj.searchParams.get('base'));
+    const { target, diff } = await inspectWorktreeOr400(ctx, repoPath, {
+      mode,
+      baseRef,
+    });
+    const localState = ctx.store.getPrState(target.id);
+    const sessions = ctx.store.listSessionsByPr(target.id);
+    const reportSession =
+      sessions.find((s) => s.mode !== 'chat' && s.status === 'completed') ??
+      sessions.find((s) => s.mode !== 'chat') ??
+      sessions[0] ??
+      null;
+    const drafts = ctx.store.listDraftsByPr(target.id);
+    const download = urlObj.searchParams.get('download') === '1';
+    const theme = urlObj.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
+    const html = renderHtmlReviewReport({
+      targetKind: 'local',
+      title: `${target.repoName} (${target.branch})`,
+      subtitle: target.diffMode,
+      baseRef: target.baseRef,
+      headRef: target.branch,
+      headSha: target.snapshotId,
+      additions: target.additions,
+      deletions: target.deletions,
+      changedFiles: target.changedFiles,
+      verdict: reportSession?.verdict ?? localState?.latestVerdict ?? null,
+      risk: reportSession?.risk ?? localState?.latestRisk ?? null,
+      summary: reportSession?.summary ?? localState?.latestSummary ?? null,
+      walkthroughMarkdown: reportSession?.walkthroughMarkdown ?? '',
+      drafts,
+      diffFiles: diff.files,
+      contextSources: reportSession?.contextSources,
+      harnessId: reportSession?.harnessId,
+      theme,
+    });
+    const filename = buildHtmlReportFilename({
+      targetKind: 'local',
+      repoName: target.repoName,
+      branch: target.branch,
+      headSha: target.snapshotId,
+    });
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy':
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'",
+      ...(download
+        ? { 'Content-Disposition': `attachment; filename="${filename}"` }
+        : {}),
+    });
+    res.end(html);
     return true;
   }
 

@@ -137,6 +137,7 @@ interface FindingClusterItem {
   line: number;
   side: CommentSide;
   severity: CommentSeverity;
+  confidence?: number;
   message: string;
 }
 
@@ -194,6 +195,7 @@ export function clusterCrossCheckFindings(
           line: c.line,
           side,
           severity,
+          ...(typeof c.confidence === 'number' ? { confidence: c.confidence } : {}),
           message: c.message,
         });
         if (SEVERITY_RANK[severity] > SEVERITY_RANK[bestCluster.severity]) {
@@ -212,6 +214,7 @@ export function clusterCrossCheckFindings(
               line: c.line,
               side,
               severity,
+              ...(typeof c.confidence === 'number' ? { confidence: c.confidence } : {}),
               message: c.message,
             },
           ],
@@ -231,12 +234,18 @@ export function clusterCrossCheckFindings(
     }
     const primaryMsg = cl.items[0]?.message ?? '';
     const isConsensus = harnessIds.length >= 2;
+    const confidences = cl.items
+      .map((it) => it.confidence)
+      .filter((v): v is number => typeof v === 'number');
+    const maxConfidence =
+      confidences.length > 0 ? Math.max(...confidences) : undefined;
     const finding: CrossCheckFinding = {
       id: crypto.randomUUID(),
       file: cl.file,
       line: cl.line,
       side: cl.side,
       severity: cl.severity,
+      ...(maxConfidence !== undefined ? { confidence: maxConfidence } : {}),
       message: primaryMsg,
       consensus: isConsensus,
       harnessIds,
