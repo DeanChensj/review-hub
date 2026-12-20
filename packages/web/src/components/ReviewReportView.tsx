@@ -386,15 +386,23 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
         : 'Review Failed';
   const isQuotaError = errorKind === 'QUOTA';
 
+  const innerContainerClass = showChecklistCard
+    ? 'mx-auto w-full max-w-[920px] px-4 py-6 @[1100px]:max-w-[1440px] @[1100px]:px-6'
+    : !anyRunning && !showErrorBanner
+      ? `mx-auto flex w-full ${linkedIssues.length > 0 ? 'max-w-[680px]' : 'max-w-[600px]'} flex-1 flex-col justify-center gap-4 px-4 pb-16 pt-8 @[1100px]:px-6`
+      : 'mx-auto flex w-full max-w-[920px] flex-col gap-5 px-4 py-6 @[1100px]:px-6';
+
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--rh-bg)]">
-      <div
-        className={`mx-auto max-w-[820px] space-y-5 px-6 ${
-          !showChecklistCard && !anyRunning && !showErrorBanner
-            ? 'pt-12 pb-6'
-            : 'py-6'
-        }`}
-      >
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-[var(--rh-bg)]">
+      <div className={innerContainerClass}>
+        <div
+          className={
+            showChecklistCard
+              ? 'space-y-5 @[1100px]:grid @[1100px]:grid-cols-[minmax(0,1fr)_380px] @[1100px]:items-start @[1100px]:gap-6 @[1100px]:space-y-0 @[1400px]:grid-cols-[minmax(0,1fr)_440px]'
+              : 'contents'
+          }
+        >
+          <div className={showChecklistCard ? 'min-w-0 space-y-5' : 'contents'}>
         {linkedIssues.length > 0 && (
           <section className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-3 text-xs">
             <div className="flex flex-wrap items-center gap-2">
@@ -978,10 +986,11 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
             </section>
           )
         )}
+          </div>
 
         {/* Action Plan / Findings Checklist (hidden when empty before first review) */}
         {showChecklistCard ? (
-          <section className="overflow-hidden rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)]">
+          <section className="overflow-hidden rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] @[1100px]:sticky @[1100px]:top-6">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rh-border)] px-5 py-3">
               <div className="flex items-center gap-2 text-xs font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
                 <ListChecks className="h-4 w-4 text-[var(--rh-accent)]" />
@@ -1165,7 +1174,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
               )}
             </div>
           ) : (
-            <div className="divide-y divide-[var(--rh-border)]">
+            <div className="divide-y divide-[var(--rh-border)] @[1100px]:max-h-[calc(100vh-14.5rem)] @[1100px]:overflow-y-auto">
               {drafts.map((d) => {
                 const hasNit = /^\s*nit:\s*/i.test(d.body);
                 const isConsensus =
@@ -1173,84 +1182,93 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                 return (
                   <div
                     key={d.id}
-                    className={`group flex items-start gap-3 px-5 py-3 text-xs transition hover:bg-[var(--rh-surface-hover)] ${
+                    className={`group px-4 py-3 text-xs transition hover:bg-[var(--rh-surface-hover)] ${
                       d.enabled ? '' : 'opacity-55'
                     }`}
                   >
-                    <input
-                      type="checkbox"
-                      checked={d.enabled}
-                      onChange={(e) =>
-                        void onUpdateDraft(d.id, { enabled: e.target.checked })
-                      }
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--rh-accent)]"
-                    />
-                    <span
-                      className={`mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${severityPillClass(d.severity)}`}
-                    >
-                      {d.severity}
-                    </span>
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onJumpToDraft(d)}
-                          className="font-mono text-[11px] font-medium tabular-nums text-[var(--rh-accent)] hover:underline"
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={d.enabled}
+                          onChange={(e) =>
+                            void onUpdateDraft(d.id, { enabled: e.target.checked })
+                          }
+                          className="h-3.5 w-3.5 shrink-0 accent-[var(--rh-accent)]"
+                        />
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${severityPillClass(d.severity)}`}
                         >
-                          {d.file}:{d.line}
-                        </button>
+                          {d.severity}
+                        </span>
                         {(d.source === 'human' || isConsensus || showEngineBadges) && (
-                          <span className="inline-flex items-center gap-1 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
+                          <span className="inline-flex min-w-0 items-center gap-1 truncate rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
                             {d.source === 'consensus' ? (
                               <>
-                                <GitCompareArrows className="h-2.5 w-2.5 text-[var(--rh-accent)]" />
-                                Consensus · {d.harnessIds.join('+')}
+                                <GitCompareArrows className="h-2.5 w-2.5 shrink-0 text-[var(--rh-accent)]" />
+                                <span className="truncate">
+                                  Consensus · {d.harnessIds.join('+')}
+                                </span>
                               </>
                             ) : d.source === 'human' ? (
                               'human'
                             ) : (
                               <>
-                                <Sparkles className="h-2.5 w-2.5" />
-                                {d.harnessIds.join('+') || 'ai'}
+                                <Sparkles className="h-2.5 w-2.5 shrink-0" />
+                                <span className="truncate">
+                                  {d.harnessIds.join('+') || 'ai'}
+                                </span>
                               </>
                             )}
                           </span>
                         )}
                       </div>
-                      <p className="text-[12.5px] leading-relaxed text-[var(--rh-text-secondary)]">
+
+                      <div className="flex shrink-0 items-center gap-1 opacity-75 transition group-hover:opacity-100 focus-within:opacity-100">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void onUpdateDraft(d.id, {
+                              body: hasNit
+                                ? d.body.replace(/^\s*nit:\s*/i, '')
+                                : `nit: ${d.body}`,
+                              isNit: !hasNit,
+                              severity: !hasNit ? 'nit' : d.severity,
+                            })
+                          }
+                          title="Toggle nit: prefix"
+                          className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition ${
+                            hasNit
+                              ? 'border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-400'
+                              : 'border-[var(--rh-border)] text-[var(--rh-muted)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
+                          }`}
+                        >
+                          nit:
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteDraft(d.id)}
+                          title="Delete draft"
+                          aria-label="Delete draft"
+                          className="rounded-md p-1 text-[var(--rh-muted)] transition hover:bg-rose-500/12 hover:text-rose-500"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="mt-1.5 space-y-1 pl-5.5">
+                      <button
+                        type="button"
+                        onClick={() => onJumpToDraft(d)}
+                        title={`${d.file}:${d.line}`}
+                        className="block max-w-full truncate text-left font-mono text-[11px] font-medium tabular-nums text-[var(--rh-accent)] hover:underline"
+                      >
+                        {d.file}:{d.line}
+                      </button>
+                      <p className="break-words text-[12px] leading-relaxed text-[var(--rh-text-secondary)]">
                         {d.body}
                       </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1 opacity-75 transition group-hover:opacity-100 focus-within:opacity-100">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void onUpdateDraft(d.id, {
-                            body: hasNit
-                              ? d.body.replace(/^\s*nit:\s*/i, '')
-                              : `nit: ${d.body}`,
-                            isNit: !hasNit,
-                            severity: !hasNit ? 'nit' : d.severity,
-                          })
-                        }
-                        title="Toggle nit: prefix"
-                        className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition ${
-                          hasNit
-                            ? 'border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-400'
-                            : 'border-[var(--rh-border)] text-[var(--rh-muted)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
-                        }`}
-                      >
-                        nit:
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void onDeleteDraft(d.id)}
-                        title="Delete draft"
-                        aria-label="Delete draft"
-                        className="rounded-md p-1 text-[var(--rh-muted)] transition hover:bg-rose-500/12 hover:text-rose-500"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
                     </div>
                   </div>
                 );
@@ -1287,6 +1305,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
             </div>
           )
         )}
+        </div>
       </div>
     </div>
   );

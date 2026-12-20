@@ -132,7 +132,7 @@ export const TargetDetailHeader: React.FC<TargetDetailHeaderProps> = ({
   if (!pr && !localTarget) return null;
 
   return (
-    <div className="relative z-20 shrink-0 bg-[var(--rh-surface)] px-3 pb-1.5 pt-2.5">
+    <div className="relative z-20 shrink-0 bg-[var(--rh-surface)] px-3 pb-1.5 pt-2.5 @[1100px]:px-6">
       {/* Row 1: Calm Title + Inline Star */}
       <div className="flex items-center gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">

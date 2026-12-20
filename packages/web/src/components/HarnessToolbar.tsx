@@ -202,7 +202,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
     : `Start a fresh review session with ${selectedHarnessId}${focusHint}`;
 
   return (
-    <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-2.5 sm:px-3">
+    <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-2.5 sm:px-3 @[1100px]:px-6">
       {/* 3 Clean Main Stage Tabs: Report / Files (N) / Conversation */}
       <nav
         className="flex h-full min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
