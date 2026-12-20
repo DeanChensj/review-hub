@@ -7,7 +7,7 @@
   },
   "type": "module",
   "license": "Apache-2.0",
-  "description": "Local-first AI PR review cockpit for GitHub — reuse Claude Code, Codex, Antigravity & ACP CLIs with zero bot spam, Cross-Check consensus, and Delta Verify Fixes.",
+  "description": "Local-first AI PR & self-review cockpit — reuse Claude Code, Codex, Antigravity, Copilot, DeepSeek & ACP CLIs with zero bot spam, Cross-Check consensus, and offline HTML reports.",
   "bin": {
     "review-hub": "dist/cli.js"
   },
@@ -39,6 +39,10 @@
     "claude-code",
     "codex",
     "acp",
+    "deepseek",
+    "gemini-cli",
+    "copilot",
+    "self-review",
     "ai-code-review",
     "developer-tools",
     "local-first"
