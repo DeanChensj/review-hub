@@ -9,6 +9,7 @@ import {
   isReadOnlyToolCall,
   parseAcpSessionModels,
   parseAgyModelsOutput,
+  parseCopilotAuthProbe,
   summarizeToolInput,
 } from './acp.js';
 import { HarnessEvent } from './driver.js';
@@ -614,10 +615,12 @@ rl.on('line', (line) => {
     const capturedArgs: string[][] = [];
     const driver = createCopilotHarnessDriver({
       command: process.execPath,
-      execFileFn: async () => ({
-        stdout: 'GitHub Copilot CLI 1.0.129.\n',
-        stderr: '',
-      }),
+      execFileFn: async (_file, args) => {
+        if (args[0] === '--version') {
+          return { stdout: 'GitHub Copilot CLI 1.0.129.\n', stderr: '' };
+        }
+        return { stdout: '{"sessions":[]}\n', stderr: '' };
+      },
       spawnFn: (cmd, args, opts) => {
         capturedArgs.push(args);
         return spawn(cmd, ['-e', 'process.exit(0)'], opts);
@@ -626,6 +629,7 @@ rl.on('line', (line) => {
 
     expect(await driver.detect()).toEqual({
       available: true,
+      authenticated: true,
       version: 'GitHub Copilot CLI 1.0.129.',
     });
     expect(await driver.listModels()).toEqual([]);
@@ -644,5 +648,80 @@ rl.on('line', (line) => {
       ['--acp', '--disable-client-telemetry', '--deny-tool', 'write'],
       ['--acp', '--disable-client-telemetry', '--deny-tool', 'write'],
     ]);
+  });
+
+  it('parses Copilot auth probe output and handles signed-out, env-token, and offline cases', async () => {
+    expect(parseCopilotAuthProbe('{"sessions":[]}\n', '')).toBe(true);
+    expect(
+      parseCopilotAuthProbe(
+        '',
+        'copilot: failed to list remote sessions: Not authenticated. Please authenticate first.. Run `copilot login` to authenticate.',
+      ),
+    ).toBe(false);
+    expect(
+      parseCopilotAuthProbe('', 'network timeout reaching github.com'),
+    ).toBeUndefined();
+
+    let spawnCount = 0;
+    const loggedOutDriver = createCopilotHarnessDriver({
+      command: process.execPath,
+      env: { COPILOT_GITHUB_TOKEN: '', GH_TOKEN: '', GITHUB_TOKEN: '' },
+      execFileFn: async (_file, args) => {
+        if (args[0] === '--version') {
+          return { stdout: 'GitHub Copilot CLI 1.0.129.\n', stderr: '' };
+        }
+        const err = new Error('exit 1') as Error & {
+          stdout?: string;
+          stderr?: string;
+        };
+        err.stderr =
+          'Not authenticated. Please authenticate first.. Run `copilot login` to authenticate.';
+        throw err;
+      },
+      spawnFn: (cmd, args, opts) => {
+        spawnCount += 1;
+        return spawn(cmd, args, opts);
+      },
+    });
+    expect(await loggedOutDriver.detect()).toEqual({
+      available: false,
+      authenticated: false,
+      version: 'GitHub Copilot CLI 1.0.129.',
+      reason:
+        "Not signed in — run 'copilot login' (or set COPILOT_GITHUB_TOKEN / GH_TOKEN)",
+    });
+    expect(await loggedOutDriver.listModels()).toEqual([]);
+    expect(spawnCount).toBe(0);
+
+    const envTokenDriver = createCopilotHarnessDriver({
+      command: process.execPath,
+      env: { COPILOT_GITHUB_TOKEN: 'github_pat_test' },
+      execFileFn: async (_file, args) => {
+        if (args[0] === '--version') {
+          return { stdout: 'GitHub Copilot CLI 1.0.129.\n', stderr: '' };
+        }
+        throw new Error('sessions list should not be called when token env is set');
+      },
+    });
+    expect(await envTokenDriver.detect()).toEqual({
+      available: true,
+      authenticated: true,
+      version: 'GitHub Copilot CLI 1.0.129.',
+    });
+
+    const offlineDriver = createCopilotHarnessDriver({
+      command: process.execPath,
+      env: { COPILOT_GITHUB_TOKEN: '', GH_TOKEN: '', GITHUB_TOKEN: '' },
+      execFileFn: async (_file, args) => {
+        if (args[0] === '--version') {
+          return { stdout: 'GitHub Copilot CLI 1.0.129.\n', stderr: '' };
+        }
+        throw new Error('Unable to resolve the process log path');
+      },
+    });
+    expect(await offlineDriver.detect()).toEqual({
+      available: true,
+      version: 'GitHub Copilot CLI 1.0.129.',
+    });
   });
 });

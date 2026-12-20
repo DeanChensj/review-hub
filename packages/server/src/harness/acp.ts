@@ -35,6 +35,16 @@ export type SpawnFn = (
   options: { cwd?: string; env?: NodeJS.ProcessEnv; stdio: ['pipe', 'pipe', 'pipe'] },
 ) => ChildProcessWithoutNullStreams;
 
+export type AcpAuthCheckFn = (ctx: {
+  command: string;
+  env: NodeJS.ProcessEnv;
+  execFileFn: ExecFileFn;
+}) => Promise<
+  | { authenticated: true }
+  | { authenticated: false; reason: string }
+  | { authenticated?: undefined }
+>;
+
 export interface AcpHarnessDriverOptions {
   id: string;
   label: string;
@@ -45,6 +55,7 @@ export interface AcpHarnessDriverOptions {
   listModelsArgs?: string[];
   discoverModelsViaAcp?: boolean;
   clientCapabilitiesMeta?: Record<string, unknown>;
+  checkAuth?: AcpAuthCheckFn;
   env?: NodeJS.ProcessEnv;
   spawnFn?: SpawnFn;
   execFileFn?: ExecFileFn;
@@ -55,6 +66,32 @@ const ANSI_ESCAPE_REGEX = /\x1b\[[0-9;]*[A-Za-z]/g;
 const MODEL_WARNING_LINE_REGEX =
   /^(?:WARNING|WARN|Warning|DeprecationWarning)\b/i;
 const MODEL_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/;
+const COPILOT_LOGGED_OUT_REGEX =
+  /not authenticated|authentication required|please authenticate|run [`'"]?copilot login[`'"]?|not logged in/i;
+const COPILOT_NOT_SIGNED_IN_REASON =
+  "Not signed in — run 'copilot login' (or set COPILOT_GITHUB_TOKEN / GH_TOKEN)";
+
+export function parseCopilotAuthProbe(
+  stdout: string,
+  stderr: string,
+): boolean | undefined {
+  const combined = `${stdout}\n${stderr}`;
+  if (COPILOT_LOGGED_OUT_REGEX.test(combined)) {
+    return false;
+  }
+  const trimmed = stdout.trim();
+  if (trimmed) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (isPlainObject(parsed) && Array.isArray(parsed.sessions)) {
+        return true;
+      }
+    } catch {
+      // Fall through to fail-open undefined
+    }
+  }
+  return undefined;
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -504,6 +541,7 @@ export class AcpHarnessDriver implements HarnessDriver {
   private readonly listModelsArgs?: string[];
   private readonly discoverModelsViaAcp: boolean;
   private readonly clientCapabilitiesMeta?: Record<string, unknown>;
+  private readonly checkAuth?: AcpAuthCheckFn;
   private hasDetected = false;
   private readonly env?: NodeJS.ProcessEnv;
   private readonly spawnFn: SpawnFn;
@@ -521,6 +559,7 @@ export class AcpHarnessDriver implements HarnessDriver {
     this.listModelsArgs = opts.listModelsArgs;
     this.discoverModelsViaAcp = opts.discoverModelsViaAcp ?? false;
     this.clientCapabilitiesMeta = opts.clientCapabilitiesMeta;
+    this.checkAuth = opts.checkAuth;
     this.env = opts.env;
     this.idleTimeoutMs = opts.idleTimeoutMs;
     this.spawnFn =
@@ -562,6 +601,30 @@ export class AcpHarnessDriver implements HarnessDriver {
       };
     }
     this.resolvedCommand = probe.command;
+    if (this.checkAuth) {
+      const auth = await this.checkAuth({
+        command: probe.command,
+        env: mergedEnv,
+        execFileFn: this.execFileFn,
+      });
+      if (auth.authenticated === false) {
+        this.hasDetected = false;
+        return {
+          available: false,
+          authenticated: false,
+          version: probe.version,
+          reason: auth.reason,
+        };
+      }
+      if (auth.authenticated === true) {
+        this.hasDetected = true;
+        return {
+          available: true,
+          authenticated: true,
+          version: probe.version,
+        };
+      }
+    }
     this.hasDetected = true;
     return {
       available: true,
@@ -1311,6 +1374,48 @@ export function createCopilotHarnessDriver(
     discoverModelsViaAcp: true,
     clientCapabilitiesMeta: {
       'github.com/copilot': { interactive: true },
+    },
+    checkAuth: async ({ command, env, execFileFn }) => {
+      if (
+        env.COPILOT_GITHUB_TOKEN?.trim() ||
+        env.GH_TOKEN?.trim() ||
+        env.GITHUB_TOKEN?.trim() ||
+        env.COPILOT_PROVIDER_BASE_URL?.trim()
+      ) {
+        return { authenticated: true };
+      }
+      try {
+        const { stdout, stderr } = await execFileFn(
+          command,
+          ['sessions', 'list', '--remote', '--json', '--limit', '1'],
+          { env, timeout: 5_000 },
+        );
+        const auth = parseCopilotAuthProbe(stdout, stderr);
+        if (auth === false) {
+          return { authenticated: false, reason: COPILOT_NOT_SIGNED_IN_REASON };
+        }
+        if (auth === true) {
+          return { authenticated: true };
+        }
+        return {};
+      } catch (err) {
+        const e = err as {
+          stdout?: string;
+          stderr?: string;
+          message?: string;
+        };
+        const auth = parseCopilotAuthProbe(
+          e.stdout ?? '',
+          `${e.stderr ?? ''}\n${e.message ?? ''}`,
+        );
+        if (auth === false) {
+          return { authenticated: false, reason: COPILOT_NOT_SIGNED_IN_REASON };
+        }
+        if (auth === true) {
+          return { authenticated: true };
+        }
+        return {};
+      }
     },
     env: opts.env,
     spawnFn: opts.spawnFn,

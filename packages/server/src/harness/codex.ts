@@ -284,6 +284,8 @@ export class CodexHarnessDriver implements HarnessDriver {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
+    proc.stdin.on('error', () => undefined);
+
     const rl = readline.createInterface({ input: proc.stdout });
     const stderrChunks: string[] = [];
     let fullText = '';

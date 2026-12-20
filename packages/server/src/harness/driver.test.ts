@@ -170,4 +170,41 @@ describe('HarnessRegistry', () => {
     expect(calls).toBe(3);
     expect(recovered).toEqual(r1);
   });
+
+  it('propagates env to all registered drivers in createDefaultHarnessRegistry', () => {
+    const customEnv = { CUSTOM_TEST_VAR: 'enabled' };
+    const registry = createDefaultHarnessRegistry(
+      {
+        version: 1,
+        defaultHarness: 'agy',
+        linkedRepos: {},
+        watchedRepos: [],
+        rubricGlobs: [],
+        extraSkillDirs: [],
+        minConfidence: 80,
+        customAcpHarnesses: [
+          {
+            id: 'custom-acp',
+            label: 'Custom ACP',
+            command: 'custom-bin',
+            args: ['--acp'],
+          },
+        ],
+      },
+      customEnv,
+    );
+
+    for (const id of [
+      'agy',
+      'claude',
+      'codex',
+      'gemini',
+      'opencode',
+      'copilot',
+      'custom-acp',
+    ]) {
+      const driver = registry.get(id) as unknown as { env?: NodeJS.ProcessEnv };
+      expect(driver?.env, `driver ${id} should receive env`).toBe(customEnv);
+    }
+  });
 });
