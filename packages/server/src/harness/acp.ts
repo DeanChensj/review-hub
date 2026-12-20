@@ -628,6 +628,8 @@ export class AcpHarnessDriver implements HarnessDriver {
       return [];
     }
 
+    proc.stdin.on('error', () => undefined);
+
     const rl = readline.createInterface({ input: proc.stdout });
     let nextId = 1;
     const pending = new Map<
@@ -860,6 +862,8 @@ export class AcpHarnessDriver implements HarnessDriver {
       env: { ...process.env, ...(this.env ?? {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+
+    proc.stdin.on('error', () => undefined);
 
     const rl = readline.createInterface({ input: proc.stdout });
     let nextId = 1;
@@ -1302,7 +1306,7 @@ export function createCopilotHarnessDriver(
             opts.env ?? process.env,
           )
         : []),
-    args: ['--acp'],
+    args: ['--acp', '--disable-client-telemetry', '--deny-tool', 'write'],
     detectArgs: ['--version'],
     discoverModelsViaAcp: true,
     clientCapabilitiesMeta: {

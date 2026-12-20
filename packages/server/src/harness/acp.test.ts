@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   AcpHarnessDriver,
+  createCopilotHarnessDriver,
   isReadOnlyToolCall,
   parseAcpSessionModels,
   parseAgyModelsOutput,
@@ -607,5 +608,41 @@ rl.on('line', (line) => {
     });
 
     expect(await driver.listModels()).toEqual([]);
+  });
+
+  it('configures Copilot preset with telemetry disabled, write denied, and handles early stdin exit', async () => {
+    const capturedArgs: string[][] = [];
+    const driver = createCopilotHarnessDriver({
+      command: process.execPath,
+      execFileFn: async () => ({
+        stdout: 'GitHub Copilot CLI 1.0.129.\n',
+        stderr: '',
+      }),
+      spawnFn: (cmd, args, opts) => {
+        capturedArgs.push(args);
+        return spawn(cmd, ['-e', 'process.exit(0)'], opts);
+      },
+    });
+
+    expect(await driver.detect()).toEqual({
+      available: true,
+      version: 'GitHub Copilot CLI 1.0.129.',
+    });
+    expect(await driver.listModels()).toEqual([]);
+
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review',
+      readOnly: true,
+    })) {
+      events.push(ev);
+    }
+
+    expect(events.some((e) => e.type === 'error')).toBe(true);
+    expect(capturedArgs).toEqual([
+      ['--acp', '--disable-client-telemetry', '--deny-tool', 'write'],
+      ['--acp', '--disable-client-telemetry', '--deny-tool', 'write'],
+    ]);
   });
 });
