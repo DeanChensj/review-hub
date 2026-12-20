@@ -152,7 +152,7 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
         </div>
       )}
       <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1 line-clamp-2 text-[12.5px] font-medium leading-[1.35] tracking-[-0.01em] text-[var(--rh-text)]">
+        <div className="min-w-0 flex-1 line-clamp-2 text-[13px] font-medium leading-[1.35] tracking-[-0.01em] text-[var(--rh-text)]">
           {pr.isDraft && (
             <span className="mr-1.5 rounded bg-[var(--rh-surface-2)] px-1 py-0.5 text-[9.5px] font-semibold tracking-wide text-[var(--rh-muted)]">
               DRAFT

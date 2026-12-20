@@ -197,13 +197,13 @@ kbd,
 }
 
 .rh-prose-report {
-  font-size: 0.84375rem;
-  line-height: 1.65;
+  font-size: 0.9375rem;
+  line-height: 1.7;
 }
 
 .rh-prose-compact {
-  font-size: 0.78125rem;
-  line-height: 1.55;
+  font-size: 0.875rem;
+  line-height: 1.6;
 }
 
 .rh-prose > :first-child {
@@ -231,17 +231,17 @@ kbd,
 }
 
 .rh-prose h1 {
-  font-size: 1.05rem;
+  font-size: 1.2rem;
 }
 
 .rh-prose h2 {
-  font-size: 0.9375rem;
+  font-size: 1.0625rem;
   padding-bottom: 0.25rem;
   border-bottom: 1px solid var(--rh-border);
 }
 
 .rh-prose h3 {
-  font-size: 0.84375rem;
+  font-size: 0.95rem;
 }
 
 .rh-prose ul,
@@ -288,7 +288,7 @@ kbd,
   width: 100%;
   border-collapse: collapse;
   margin: 0.65rem 0;
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
 }
 
 .rh-prose th,
@@ -326,7 +326,7 @@ kbd,
   padding: 0;
   border: 0;
   background: transparent;
-  font-size: 0.78rem;
+  font-size: 0.84rem;
 }
 
 /* Lightweight Diff Syntax Highlighting */

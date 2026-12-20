@@ -124,6 +124,13 @@ export function App() {
       ),
       localChangedFiles: localBundle ? localBundle.target.changedFiles : null,
     });
+  const reportShowsTwoCol = reportHasBody || hub.drafts.length > 0;
+  const dockWidthClass =
+    hub.activeTab === 'files'
+      ? 'w-full'
+      : hub.activeTab === 'report' && reportShowsTwoCol
+        ? 'mx-auto w-full max-w-[1440px]'
+        : 'mx-auto w-full max-w-[960px]';
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--rh-bg)] text-[var(--rh-text)]">
@@ -457,7 +464,7 @@ export function App() {
         )}
 
         {hub.bundle ? (
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {!hub.focusDiff && (
               <TargetDetailHeader
                 pr={prBundle?.pr ?? null}
@@ -630,17 +637,39 @@ export function App() {
               selectedHarnessId={hub.selectedHarnessId}
               inputRef={hub.chatInputRef}
               quotes={hub.diffQuotes}
+              containerClassName={dockWidthClass}
               onUpdateQuoteQuestion={hub.handleUpdateQuoteQuestion}
               onRemoveQuote={hub.handleRemoveQuote}
               onClearQuotes={hub.handleClearQuotes}
+              inlineActionClassName={
+                showStickyBar
+                  ? 'hidden @[1160px]:flex shrink-0 items-center gap-2'
+                  : undefined
+              }
               inlineAction={
-                !localBundle && !showStickyBar
+                showStickyBar ? (
+                  <PrivateStickyBar
+                    variant="inline"
+                    enabledCount={hub.enabledDraftCount}
+                    totalCount={hub.drafts.length}
+                    verdict={hub.verdict}
+                    capabilities={hub.capabilities}
+                    unresolvedThreadCount={hub.unresolvedThreadCount}
+                    includeThreadsInFixPrompt={hub.includeThreadsInFixPrompt}
+                    onToggleIncludeThreadsInFixPrompt={
+                      hub.setIncludeThreadsInFixPrompt
+                    }
+                    onSavePending={() => hub.setPublishMode('pending')}
+                    onPublish={() => hub.setPublishMode('publish')}
+                    onCopyFixPrompt={() => void hub.handleCopyFixPrompt()}
+                  />
+                ) : !localBundle
                   ? reportHasBody
                     ? (
                         <button
                           type="button"
                           onClick={() => hub.setPublishMode('publish')}
-                          className="inline-flex h-[32px] shrink-0 items-center gap-1.5 rounded-md bg-[var(--rh-btn-publish-bg)] px-3 text-xs font-medium text-[var(--rh-btn-publish-text)] transition hover:bg-[var(--rh-btn-publish-hover)] active:translate-y-[0.5px]"
+                          className="inline-flex h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--rh-btn-publish-bg)] px-3 text-[13px] font-medium text-[var(--rh-btn-publish-text)] transition hover:bg-[var(--rh-btn-publish-hover)] active:translate-y-[0.5px]"
                         >
                           {isLgtmApprove ? (
                             <>
@@ -660,7 +689,7 @@ export function App() {
                           <button
                             type="button"
                             onClick={() => hub.setPublishMode('publish')}
-                            className="inline-flex h-[32px] shrink-0 items-center gap-1.5 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] px-3 text-xs font-medium text-[var(--rh-text-secondary)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                            className="inline-flex h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] px-3 text-[13px] font-medium text-[var(--rh-text-secondary)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
                           >
                             <Send className="h-3 w-3" />
                             Publish Review
@@ -675,6 +704,9 @@ export function App() {
 
             {showStickyBar && (
               <PrivateStickyBar
+                variant="footer"
+                className="@[1160px]:hidden"
+                containerClassName={dockWidthClass}
                 enabledCount={hub.enabledDraftCount}
                 totalCount={hub.drafts.length}
                 verdict={hub.verdict}

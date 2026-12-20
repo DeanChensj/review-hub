@@ -131,7 +131,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   };
 
   return (
-    <aside className="flex h-full w-[288px] shrink-0 flex-col border-r border-[var(--rh-border)] bg-[var(--rh-surface)]">
+    <aside className="flex h-full w-[288px] shrink-0 flex-col border-r border-[var(--rh-border)] bg-[var(--rh-surface)] xl:w-[312px] 2xl:w-[340px]">
       <div className="flex-1 overflow-y-auto divide-y divide-[var(--rh-border)]">
         {filteredLocalTargets.length > 0 && onSelectLocalTarget && (
           <div className="divide-y divide-[var(--rh-border)]">

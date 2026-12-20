@@ -148,7 +148,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
           railTurns.length >= 2 ? 'lg:pr-10' : ''
         }`}
       >
-        <div className="mx-auto max-w-[820px] space-y-4 px-6 py-6">
+        <div className="mx-auto w-full max-w-[960px] space-y-4 px-4 py-6 @[1100px]:px-6">
         <div className="space-y-2.5 border-b border-[var(--rh-border)] pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">

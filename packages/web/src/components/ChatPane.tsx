@@ -17,7 +17,9 @@ interface ChatPaneProps {
   onUpdateQuoteQuestion?: (quoteId: string, question: string) => void;
   onRemoveQuote?: (quoteId: string) => void;
   onClearQuotes?: () => void;
+  containerClassName?: string;
   inlineAction?: React.ReactNode;
+  inlineActionClassName?: string;
   onSendMessage: (question: string) => Promise<void>;
   onCancel?: () => Promise<void>;
 }
@@ -41,10 +43,14 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
   onUpdateQuoteQuestion,
   onRemoveQuote,
   onClearQuotes,
+  containerClassName,
   inlineAction,
+  inlineActionClassName,
   onSendMessage,
   onCancel,
 }) => {
+  const innerContainer =
+    containerClassName ?? (inlineAction ? 'w-full' : 'mx-auto w-full max-w-[960px]');
   const [question, setQuestion] = useState('');
   const [sending, setSending] = useState(false);
   const questionRef = useRef(question);
@@ -65,11 +71,11 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     const el = localInputRef.current;
     if (!el) return;
     if (!question) {
-      el.style.height = '32px';
+      el.style.height = '34px';
       return;
     }
     el.style.height = 'auto';
-    el.style.height = `${Math.max(32, Math.min(el.scrollHeight, 112))}px`;
+    el.style.height = `${Math.max(34, Math.min(el.scrollHeight, 112))}px`;
   }, [question]);
 
   const inputDisabled = isChatRunning || disabled || sending;
@@ -128,9 +134,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       {quotes.length > 0 && (
         <div
           aria-label="Quoted diff context"
-          className="border-b border-[var(--rh-border)] bg-[var(--rh-surface-2)]/65 px-3 py-1.5"
+          className="border-b border-[var(--rh-border)] bg-[var(--rh-surface-2)]/65 px-4 py-1.5 @[1100px]:px-6"
         >
-          <div className={inlineAction ? 'w-full space-y-1' : 'mx-auto max-w-[820px] space-y-1'}>
+          <div className={`${innerContainer} space-y-1`}>
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-[10.5px] font-medium text-[var(--rh-text-secondary)]">
                 <Quote className="h-3 w-3 text-[var(--rh-accent)]" />
@@ -231,18 +237,12 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       )}
 
       {/* Always-Visible Single-Row Bottom Input Bar */}
-      <div className="px-3 py-1.5">
-        <div
-          className={
-            inlineAction
-              ? 'flex w-full items-end gap-2'
-              : 'mx-auto flex max-w-[820px] items-end gap-2'
-          }
-        >
+      <div className="px-4 py-2 @[1100px]:px-6">
+        <div className={`${innerContainer} flex items-end gap-2`}>
           {threadHarnessId && (
             <span
               title={`Current thread is locked to ${threadHarnessId} — follow-ups always resume this session`}
-              className="inline-flex h-[32px] shrink-0 items-center gap-1 rounded-md border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-2 font-mono text-[11px] font-medium text-[var(--rh-text-secondary)]"
+              className="inline-flex h-[34px] shrink-0 items-center gap-1 rounded-md border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-2 font-mono text-[11px] font-medium text-[var(--rh-text-secondary)]"
             >
               <Lock className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
               <span>{threadHarnessId}</span>
@@ -252,7 +252,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           <div className="relative min-w-0 flex-1">
             <MessageSquare
               aria-hidden="true"
-              className="pointer-events-none absolute left-2.5 top-[9px] h-3.5 w-3.5 text-[var(--rh-muted)]"
+              className="pointer-events-none absolute left-2.5 top-[10px] h-3.5 w-3.5 text-[var(--rh-muted)]"
             />
             <textarea
               ref={setTextareaRef}
@@ -276,7 +276,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   void handleSubmit();
                 }
               }}
-              className={`block max-h-28 min-h-[32px] w-full resize-none rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] py-1 pl-8 pr-3 text-xs leading-5 text-[var(--rh-text)] placeholder:truncate placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)] disabled:opacity-50 ${
+              className={`block max-h-28 min-h-[34px] w-full resize-none rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] py-[6px] pl-8 pr-3 text-[13px] leading-5 text-[var(--rh-text)] placeholder:truncate placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)] disabled:opacity-50 ${
                 question ? 'overflow-y-auto' : 'overflow-hidden whitespace-nowrap'
               }`}
             />
@@ -286,7 +286,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             <button
               type="button"
               onClick={() => void onCancel()}
-              className="inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-rose-600 px-3 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition hover:bg-rose-700 active:translate-y-[0.5px]"
+              className="inline-flex h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-rose-600 px-3 text-[13px] font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition hover:bg-rose-700 active:translate-y-[0.5px]"
             >
               <Square className="h-3 w-3" />
               Stop
@@ -296,7 +296,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               type="button"
               disabled={inputDisabled || !canSend}
               onClick={() => void handleSubmit()}
-              className="inline-flex h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-[var(--rh-btn-primary-bg)] px-3 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px] disabled:bg-[var(--rh-surface-2)] disabled:text-[var(--rh-muted)]"
+              className="inline-flex h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-[var(--rh-btn-primary-bg)] px-3 text-[13px] font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px] disabled:bg-[var(--rh-surface-2)] disabled:text-[var(--rh-muted)]"
             >
               <Send className="h-3 w-3" />
               Send
@@ -304,10 +304,10 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
           )}
 
           {inlineAction && (
-            <>
+            <div className={inlineActionClassName ?? 'flex shrink-0 items-center gap-2'}>
               <div className="mx-0.5 my-auto h-5 w-px shrink-0 bg-[var(--rh-border)]" />
-              <div className="flex shrink-0 items-center">{inlineAction}</div>
-            </>
+              {inlineAction}
+            </div>
           )}
         </div>
       </div>
