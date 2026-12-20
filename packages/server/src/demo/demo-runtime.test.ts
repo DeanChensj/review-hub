@@ -41,11 +41,25 @@ describe('demo runtime', () => {
       );
       expect(bundleRes.status).toBe(200);
       const bundle = (await bundleRes.json()) as {
-        drafts: Array<{ id: string }>;
+        drafts: Array<{
+          id: string;
+          line: number;
+          confidence?: number;
+          source: string;
+          harnessMessages?: Record<string, string>;
+        }>;
         threads: Array<{ id: string }>;
       };
       expect(bundle.drafts.length).toBeGreaterThan(0);
       expect(bundle.threads.length).toBeGreaterThan(0);
+      expect(
+        bundle.drafts
+          .map((d) => d.confidence)
+          .sort((a, b) => (b ?? 0) - (a ?? 0)),
+      ).toEqual([96, 92, 86]);
+      const consensusDraft = bundle.drafts.find((d) => d.source === 'consensus');
+      expect(consensusDraft?.harnessMessages?.codex).toBeTruthy();
+      expect(consensusDraft?.harnessMessages?.agy).toBeTruthy();
 
       const createDraftRes = await fetch(
         `${info.url}/api/prs/acme/payments-api/142/drafts`,
