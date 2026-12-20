@@ -297,4 +297,22 @@ process.stdin.on('end', () => {
     expect(events[0]).toMatchObject({ type: 'error' });
     expect((events[0] as { error: string }).error).toMatch(/idle timeout/i);
   });
+
+  it('handles early stdin exit while writing a large prompt without throwing EPIPE', async () => {
+    const driver = new CodexHarnessDriver({
+      command: process.execPath,
+      spawnFn: (_cmd, _args, opts) =>
+        spawn(process.execPath, ['-e', 'process.exit(1)'], opts),
+    });
+
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'x'.repeat(200_000),
+      readOnly: true,
+    })) {
+      events.push(ev);
+    }
+    expect(events.some((e) => e.type === 'error')).toBe(true);
+  });
 });

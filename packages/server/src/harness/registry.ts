@@ -73,11 +73,11 @@ export function createDefaultHarnessRegistry(
     env,
   );
 
-  registry.register(createAgyHarnessDriver({ command: agyCommand }));
+  registry.register(createAgyHarnessDriver({ command: agyCommand, env }));
   registry.register(new ClaudeHarnessDriver({ command: claudeCommand, env }));
-  registry.register(new CodexHarnessDriver({ command: codexCommand }));
-  registry.register(createGeminiHarnessDriver({ command: geminiCommand }));
-  registry.register(createOpenCodeHarnessDriver({ command: opencodeCommand }));
+  registry.register(new CodexHarnessDriver({ command: codexCommand, env }));
+  registry.register(createGeminiHarnessDriver({ command: geminiCommand, env }));
+  registry.register(createOpenCodeHarnessDriver({ command: opencodeCommand, env }));
   registry.register(createCopilotHarnessDriver({ command: copilotCommand, env }));
   registry.register(createDeepSeekHarnessDriver({ command: dshCommand, env }));
 
@@ -88,6 +88,7 @@ export function createDefaultHarnessRegistry(
         label: custom.label,
         command: custom.command,
         args: custom.args,
+        env,
       }),
     );
   }
