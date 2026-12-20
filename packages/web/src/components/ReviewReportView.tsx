@@ -40,6 +40,7 @@ import { getStaleReportInfo } from '../lib/publish-guardrails.js';
 import {
   hasReviewReportContent,
   shouldShowReportLaunchCard,
+  sortDraftsForChecklist,
   stripRedundantReportHeader,
 } from '../lib/report.js';
 import {
@@ -336,25 +337,25 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     showDraftFilters &&
     (severityFilter !== 'all' || confidenceFilter !== 'all');
   const filteredDrafts = useMemo(() => {
-    if (!showDraftFilters) {
-      return drafts;
-    }
-    return drafts.filter((d) => {
-      if (hasBlockingAndMinor) {
-        if (severityFilter === 'blocking' && d.severity !== 'blocking') {
-          return false;
-        }
-        if (severityFilter === 'minor' && d.severity === 'blocking') {
-          return false;
-        }
-      }
-      if (hasHighConfSplit && confidenceFilter === '90') {
-        if (typeof d.confidence !== 'number' || d.confidence < 90) {
-          return false;
-        }
-      }
-      return true;
-    });
+    const base = showDraftFilters
+      ? drafts.filter((d) => {
+          if (hasBlockingAndMinor) {
+            if (severityFilter === 'blocking' && d.severity !== 'blocking') {
+              return false;
+            }
+            if (severityFilter === 'minor' && d.severity === 'blocking') {
+              return false;
+            }
+          }
+          if (hasHighConfSplit && confidenceFilter === '90') {
+            if (typeof d.confidence !== 'number' || d.confidence < 90) {
+              return false;
+            }
+          }
+          return true;
+        })
+      : drafts;
+    return sortDraftsForChecklist(base);
   }, [
     drafts,
     showDraftFilters,
@@ -804,34 +805,65 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
               </div>
             )}
 
-            {/* Lightweight collapsible Loaded Review Context strip */}
-            {contextSources.length > 0 && (
-              <div
-                className={`mx-5 mb-3 overflow-hidden rounded-lg bg-[var(--rh-surface-2)]/65 text-xs ${
-                  !(verdict || summary) ? 'mt-4' : ''
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => setContextOpen((o) => !o)}
-                  className="flex w-full items-center justify-between px-3 py-2 text-left text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
-                >
-                  <span className="inline-flex min-w-0 items-center gap-1.5">
-                    <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--rh-accent)]" />
-                    <span className="truncate">{summarizeContextSources(contextSources)}</span>
-                    {contextOpen ? (
-                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                    )}
-                  </span>
-                  <span className="shrink-0 pl-2 font-mono text-[11px] tabular-nums">
-                    {contextSources.length} loaded
-                  </span>
-                </button>
+            {/* Lightweight merged inline metadata strip for Review Context & Read-Only Tool Trace */}
+            {(contextSources.length > 0 || formattedTrace.length > 0) && (
+              <div className={!(verdict || summary) ? 'pt-3.5' : ''}>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-5 pb-3 text-[11.5px] text-[var(--rh-muted)]">
+                  {contextSources.length > 0 && (
+                    <button
+                      type="button"
+                      aria-expanded={contextOpen}
+                      onClick={() => {
+                        setContextOpen((o) => !o);
+                        setTraceOpen(false);
+                      }}
+                      className={`inline-flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] ${
+                        contextOpen ? 'text-[var(--rh-text)]' : ''
+                      }`}
+                    >
+                      <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--rh-accent)]" />
+                      <span className="truncate">
+                        {summarizeContextSources(contextSources)}
+                      </span>
+                      {contextOpen ? (
+                        <ChevronDown className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <ChevronRight className="h-3 w-3 shrink-0" />
+                      )}
+                    </button>
+                  )}
 
-                {contextOpen && (
-                  <div className="max-h-52 space-y-1.5 overflow-y-auto border-t border-[var(--rh-border)] px-3 py-2.5 text-[11px]">
+                  {contextSources.length > 0 && formattedTrace.length > 0 && (
+                    <span aria-hidden="true" className="text-[var(--rh-border-strong)]">
+                      ·
+                    </span>
+                  )}
+
+                  {formattedTrace.length > 0 && (
+                    <button
+                      type="button"
+                      aria-expanded={traceOpen}
+                      onClick={() => {
+                        setTraceOpen((o) => !o);
+                        setContextOpen(false);
+                      }}
+                      className={`inline-flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] ${
+                        traceOpen ? 'text-[var(--rh-text)]' : ''
+                      }`}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                      <span className="truncate">{traceSummary.summaryText}</span>
+                      {traceOpen ? (
+                        <ChevronDown className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <ChevronRight className="h-3 w-3 shrink-0" />
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                {contextOpen && contextSources.length > 0 && (
+                  <div className="mx-5 mb-3 max-h-52 space-y-1.5 overflow-y-auto rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface-2)]/50 px-3 py-2.5 text-[11px]">
                     {contextSources.map((src, idx) => (
                       <div
                         key={`${src.source}-${src.path}-${idx}`}
@@ -861,37 +893,9 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                     ))}
                   </div>
                 )}
-              </div>
-            )}
 
-            {/* Lightweight collapsible 1-line Read-Only Tool Trace */}
-            {formattedTrace.length > 0 && (
-              <div
-                className={`mx-5 mb-4 overflow-hidden rounded-lg bg-[var(--rh-surface-2)]/65 text-xs ${
-                  !(verdict || summary || contextSources.length > 0) ? 'mt-4' : ''
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => setTraceOpen((o) => !o)}
-                  className="flex w-full items-center justify-between px-3 py-2 text-left text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                    <span>{traceSummary.summaryText}</span>
-                    {traceOpen ? (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    )}
-                  </span>
-                  <span className="font-mono text-[11px] tabular-nums">
-                    {traceSummary.actionCount} steps
-                  </span>
-                </button>
-
-                {traceOpen && (
-                  <div className="max-h-52 space-y-1 overflow-y-auto border-t border-[var(--rh-border)] px-3 py-2.5 font-mono text-[11px]">
+                {traceOpen && formattedTrace.length > 0 && (
+                  <div className="mx-5 mb-3 max-h-52 space-y-1 overflow-y-auto rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface-2)]/50 px-3 py-2.5 font-mono text-[11px]">
                     {formattedTrace.map((entry) => {
                       const isToolSelfOnly =
                         entry.kind === 'tool' &&

@@ -1,4 +1,22 @@
+import type { CommentSeverity, DraftComment } from '@review-hub/shared';
+
 export { stripRedundantReportHeader } from '@review-hub/shared';
+
+const CHECKLIST_SEVERITY_ORDER: Record<CommentSeverity, number> = {
+  blocking: 0,
+  nit: 1,
+  style: 2,
+};
+
+export function sortDraftsForChecklist(
+  drafts: readonly DraftComment[],
+): DraftComment[] {
+  return [...drafts].sort((a, b) => {
+    const orderA = CHECKLIST_SEVERITY_ORDER[a.severity] ?? 3;
+    const orderB = CHECKLIST_SEVERITY_ORDER[b.severity] ?? 3;
+    return orderA - orderB;
+  });
+}
 
 export interface ReportContentCheckInput {
   verdict?: string | null;

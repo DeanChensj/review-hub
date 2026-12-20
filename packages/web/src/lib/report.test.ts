@@ -1,8 +1,10 @@
+import type { DraftComment } from '@review-hub/shared';
 import { describe, expect, it } from 'vitest';
 import {
   hasReviewReportContent,
   shouldHideToolbarRunButton,
   shouldShowReportLaunchCard,
+  sortDraftsForChecklist,
   stripRedundantReportHeader,
 } from './report.js';
 
@@ -245,5 +247,57 @@ describe('shouldHideToolbarRunButton', () => {
         localChangedFiles: 0,
       }),
     ).toBe(false);
+  });
+});
+
+describe('sortDraftsForChecklist', () => {
+  const makeDraft = (
+    id: string,
+    severity: DraftComment['severity'],
+    file: string,
+    line: number,
+  ): DraftComment => ({
+    id,
+    prId: 'github:acme/app#1',
+    sessionId: null,
+    file,
+    line,
+    side: 'RIGHT',
+    severity,
+    body: id,
+    originalBody: id,
+    isNit: severity === 'nit',
+    enabled: true,
+    source: 'ai',
+    harnessIds: ['codex'],
+    status: 'active',
+    createdAt: '2026-12-20T00:00:00Z',
+    updatedAt: '2026-12-20T00:00:00Z',
+  });
+
+  it('orders blocking above nit and style stably without mutating input', () => {
+    const input = [
+      makeDraft('nit-ledger', 'nit', 'src/payments/ledger.ts', 47),
+      makeDraft('style-a', 'style', 'src/a.ts', 5),
+      makeDraft('blocking-stripe-39', 'blocking', 'src/webhooks/stripe.ts', 39),
+      makeDraft('nit-z', 'nit', 'src/z.ts', 10),
+      makeDraft('blocking-stripe-44', 'blocking', 'src/webhooks/stripe.ts', 44),
+    ];
+
+    const sorted = sortDraftsForChecklist(input);
+    expect(sorted.map((d) => d.id)).toEqual([
+      'blocking-stripe-39',
+      'blocking-stripe-44',
+      'nit-ledger',
+      'nit-z',
+      'style-a',
+    ]);
+    expect(input.map((d) => d.id)).toEqual([
+      'nit-ledger',
+      'style-a',
+      'blocking-stripe-39',
+      'nit-z',
+      'blocking-stripe-44',
+    ]);
   });
 });
