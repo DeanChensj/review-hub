@@ -1,5 +1,6 @@
 import {
   ActionPlanDraftCommentSchema,
+  DEFAULT_MIN_CONFIDENCE,
   DraftComment,
   LinkedIssue,
   LocalDiffMode,
@@ -11,6 +12,13 @@ import {
   ReviewPerspective,
   ReviewThread,
 } from '@review-hub/shared';
+import {
+  buildWalkthroughStructureInstructions,
+  classifyReviewProfile,
+  DEFAULT_REVIEW_RUBRIC_PROMPT,
+  hasUserDefaultSkillOverride,
+  type ReviewProfile,
+} from './default-review-skill.js';
 import {
   sanitizeUntrustedText,
   UNTRUSTED_INPUT_POLICY,
@@ -115,6 +123,11 @@ export interface ParsedActionPlanResult {
   walkthroughMarkdown: string;
   rawJson: string | null;
   warnings: string[];
+  filteredLowConfidenceCount?: number;
+}
+
+export interface ParseReviewActionPlanOptions {
+  minConfidence?: number;
 }
 
 const DEFAULT_MAX_DIFF_CHARS = 60_000;
@@ -201,14 +214,11 @@ export function formatLinkedIssuesSection(
   return `${header}\n\n${wrapUntrustedInput('linked_issues', blocks.join('\n\n'))}`;
 }
 
-const OUTPUT_CONTRACT_INSTRUCTIONS = `
+function buildOutputContractInstructions(profile: ReviewProfile): string {
+  return `
 ## Required Response Structure
 Please provide:
-1. A concise architecture walkthrough referencing the key files/symbols you inspected in the checked-out repository (do NOT repeat the Verdict, Risk, or 1-sentence Summary header in prose — those belong strictly in the trailing JSON block below).
-   - Lead with a brief mental-model summary and key failure modes / edge cases checked.
-   - For non-trivial logic, control-flow, or architecture changes, include a fenced \`\`\`mermaid flowchart diagram comparing \`Before\` vs \`After\` subgraphs (always quote node labels, e.g. \`A["Label (info)"]\`, to avoid syntax errors).
-   - When behavior or semantics change across multiple paths, include a compact Markdown **Before vs. After** comparison table covering Scenario, Before, After, and Backward Compatibility.
-   - For trivial or small diffs (docs, renames, tiny config tweaks), keep the walkthrough brief and skip diagrams/tables that add no signal.
+${buildWalkthroughStructureInstructions(profile)}
 2. At the VERY END of your response, emit a fenced \`\`\`json:review_action_plan block matching this exact schema:
 
 \`\`\`json:review_action_plan
@@ -222,7 +232,8 @@ Please provide:
       "line": 42,
       "side": "RIGHT",
       "severity": "blocking | nit | style",
-      "message": "Clear, actionable English comment."
+      "confidence": 90,
+      "message": "Clear, actionable English comment: what fails & when, why it matters, and minimal concrete fix."
     }
   ],
   "resolve_thread_ids": []
@@ -230,10 +241,12 @@ Please provide:
 \`\`\`
 
 Rules for \`draft_comments\`:
-- Only report real, high-confidence issues you verified by reading the code in this read-only worktree.
+- Only report real, verified issues with integer \`confidence\` (\`0–100\`) >= \`80\`. Omit speculative \`< 80\` concerns (put genuine questions under \`## Open Questions & Assumptions\` instead).
+- Each comment should state **(1) what fails & when**, **(2) why it matters**, and **(3) a minimal concrete fix** (short snippet when helpful). Prefix optional minor suggestions with \`nit:\`.
 - \`file\` must be the repository-relative path from the PR diff, and \`line\` must be an actual changed/context line number inside the diff hunk (\`RIGHT\` for new/context lines, \`LEFT\` for removed lines).
 - If the PR looks clean, return \`"draft_comments": []\` and \`"verdict": "LGTM"\`.
 `.trim();
+}
 
 function resolvePromptTarget(input: {
   pr?: PullRequestDetail;
@@ -335,6 +348,13 @@ export function buildInitialReviewPrompt(
       : `## PR Description\n${target.body.trim()}`
     : '';
 
+  const profile = classifyReviewProfile({
+    additions: target.additions,
+    deletions: target.deletions,
+    changedFiles: target.changedFiles,
+    filePaths: input.diff.files.map((f) => f.path),
+  });
+  const includeDefaultRubric = !hasUserDefaultSkillOverride(input.rules);
   const parts = [
     openingLine,
     'Do NOT modify any files and do NOT run shell/terminal commands or tests (execution permissions are disabled; only read-only file/search tools are allowed, even if repo docs mention test commands). Use read-only tools to verify callers, types, and edge cases.',
@@ -342,12 +362,13 @@ export function buildInitialReviewPrompt(
     formatTargetMetadataSection(target),
     selfReviewFocus,
     reviewerFocusSection,
+    includeDefaultRubric ? DEFAULT_REVIEW_RUBRIC_PROMPT : '',
     prBodySection,
     formatLinkedIssuesSection(target.linkedIssues),
     input.rules.combinedPromptSection,
     threadsSection,
     safeDiffBlock,
-    OUTPUT_CONTRACT_INSTRUCTIONS,
+    buildOutputContractInstructions(profile),
   ].filter(Boolean);
 
   return parts.join('\n\n');
@@ -369,11 +390,11 @@ export function buildFollowUpPrompt(input: BuildFollowUpPromptInput): string {
     `Reviewer follow-up question:\n${input.question.trim()}`,
     `## Current Active Draft Comments\n${draftsList}`,
     [
-      'Please investigate in the checked-out read-only worktree (using read-only file/search tools only — do NOT modify files or run shell commands/tests) and answer the reviewer question clearly and concisely.',
+      'Please investigate in the checked-out read-only worktree (using read-only file/search tools only — do NOT modify files or run shell commands/tests). Verify callers and edge cases directly rather than guessing, and answer clearly and concisely.',
       'Your Markdown answer will appear in the Conversation tab AND be appended to the Review Report (under `## Follow-up Updates`), so write it clearly enough to stand as a report update.',
-      'ONLY if your investigation changes the verdict/risk or adds, updates, or removes draft comments, append an updated trailing fenced block reflecting the complete updated review state (keeping valid prior comments) — this also refreshes the Report verdict, risk, executive summary, and Action Plan drafts:',
+      'ONLY if your investigation changes the verdict/risk or adds, updates, or removes draft comments (keep only verified issues with integer `confidence` 0–100 >= 80), append an updated trailing fenced block reflecting the complete updated review state (keeping valid prior comments) — this also refreshes the Report verdict, risk, executive summary, and Action Plan drafts:',
       '```json:review_action_plan',
-      '{ "verdict": "...", "risk": "...", "summary": "...", "draft_comments": [...], "resolve_thread_ids": [...] }',
+      '{ "verdict": "...", "risk": "...", "summary": "...", "draft_comments": [{ "file": "...", "line": 1, "side": "RIGHT", "severity": "blocking | nit | style", "confidence": 90, "message": "..." }], "resolve_thread_ids": [...] }',
       '```',
       'If the existing review state and draft comments do not need changes, omit the JSON block and answer in plain prose.',
     ].join('\n'),
@@ -451,10 +472,10 @@ export function buildAdHocChatPrompt(
     safeDiffBlock,
     `## Reviewer Question\n${input.question.trim()}`,
     [
-      'Answer clearly and concisely in plain prose after inspecting the relevant code in this read-only workspace.',
-      'ONLY if the reviewer asked for a review/verdict or asked to add, update, or remove draft comments, append a trailing fenced block reflecting the complete updated review state (keeping valid prior comments):',
+      'Verify callers and edge cases directly in this read-only workspace rather than guessing, then answer clearly and concisely in plain prose.',
+      'ONLY if the reviewer asked for a review/verdict or asked to add, update, or remove draft comments (keep only verified issues with integer `confidence` 0–100 >= 80), append a trailing fenced block reflecting the complete updated review state (keeping valid prior comments):',
       '```json:review_action_plan',
-      '{ "verdict": "LGTM | LGTM with Nits | Needs Work", "risk": "Low | Medium | High", "summary": "...", "draft_comments": [...], "resolve_thread_ids": [...] }',
+      '{ "verdict": "LGTM | LGTM with Nits | Needs Work", "risk": "Low | Medium | High", "summary": "...", "draft_comments": [{ "file": "...", "line": 1, "side": "RIGHT", "severity": "blocking | nit | style", "confidence": 90, "message": "..." }], "resolve_thread_ids": [...] }',
       '```',
       'Otherwise, omit the JSON block and answer in plain prose.',
     ].join('\n'),
@@ -550,6 +571,31 @@ function normalizeActionPlanInput(raw: unknown): unknown {
       if (typeof c.line === 'string' && /^\d+$/.test(c.line.trim())) {
         c.line = Number(c.line.trim());
       }
+      if (c.confidence === null || c.confidence === undefined) {
+        delete c.confidence;
+      } else {
+        const trimmedConf =
+          typeof c.confidence === 'string' ? c.confidence.trim() : '';
+        const hadPercent =
+          typeof c.confidence === 'string' && /%\s*$/.test(trimmedConf);
+        const rawConf =
+          typeof c.confidence === 'string' && trimmedConf !== ''
+            ? Number(trimmedConf.replace(/%\s*$/, ''))
+            : typeof c.confidence === 'number'
+              ? c.confidence
+              : Number.NaN;
+        if (Number.isFinite(rawConf)) {
+          if (!hadPercent && rawConf > 0 && rawConf < 1) {
+            c.confidence = Math.round(rawConf * 100);
+          } else if (rawConf >= 0 && rawConf <= 100) {
+            c.confidence = Math.round(rawConf);
+          } else {
+            delete c.confidence;
+          }
+        } else {
+          delete c.confidence;
+        }
+      }
       return c;
     });
   }
@@ -580,7 +626,9 @@ function findLastFenceMatch(
  */
 export function parseReviewActionPlan(
   markdown: string,
+  opts: ParseReviewActionPlanOptions = {},
 ): ParsedActionPlanResult {
+  const minConfidence = opts.minConfidence ?? DEFAULT_MIN_CONFIDENCE;
   const warnings: string[] = [];
   const trimmed = markdown.trim();
   if (!trimmed) {
@@ -658,6 +706,7 @@ export function parseReviewActionPlan(
   }
 
   const normalized = normalizeActionPlanInput(parsedJson);
+  let filteredLowConfidenceCount = 0;
   if (
     normalized &&
     typeof normalized === 'object' &&
@@ -670,6 +719,13 @@ export function parseReviewActionPlan(
     rawComments.forEach((entry, idx) => {
       const checked = ActionPlanDraftCommentSchema.safeParse(entry);
       if (checked.success) {
+        if (
+          typeof checked.data.confidence === 'number' &&
+          checked.data.confidence < minConfidence
+        ) {
+          filteredLowConfidenceCount += 1;
+          return;
+        }
         validComments.push(checked.data);
       } else {
         warnings.push(
@@ -677,6 +733,11 @@ export function parseReviewActionPlan(
         );
       }
     });
+    if (filteredLowConfidenceCount > 0) {
+      warnings.push(
+        `Filtered ${filteredLowConfidenceCount} low-confidence draft comment(s) (<${minConfidence})`,
+      );
+    }
     obj.draft_comments = validComments;
   }
 
@@ -710,5 +771,6 @@ export function parseReviewActionPlan(
     walkthroughMarkdown,
     rawJson: extracted.json,
     warnings,
+    ...(filteredLowConfidenceCount > 0 ? { filteredLowConfidenceCount } : {}),
   };
 }

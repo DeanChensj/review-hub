@@ -1,4 +1,5 @@
 import {
+  DEFAULT_MIN_CONFIDENCE,
   DraftComment,
   LocalWorkspaceTarget,
   PrLocalState,
@@ -23,6 +24,7 @@ import {
   prToPromptTarget,
   ReviewPromptTarget,
 } from './action-plan.js';
+import { DEFAULT_DELTA_RUBRIC_PROMPT } from './default-review-skill.js';
 import {
   sanitizeUntrustedText,
   UNTRUSTED_INPUT_POLICY,
@@ -192,6 +194,7 @@ export function buildDeltaVerifyPrompt(
     'Do NOT modify any files and do NOT run shell/terminal commands or tests (execution permissions are disabled; only read-only file/search tools are allowed).',
     isLocal ? '' : UNTRUSTED_INPUT_POLICY,
     metadataSection,
+    DEFAULT_DELTA_RUBRIC_PROMPT,
     formatLinkedIssuesSection(target.linkedIssues, {
       maxTotalChars: 6_000,
       maxBodyChars: 1_500,
@@ -204,7 +207,7 @@ export function buildDeltaVerifyPrompt(
       '## Verification Instructions & Output Contract',
       verifyStep1,
       '2. Inspect the updated changes for any regressions or newly introduced defects.',
-      '3. Provide a 1-sentence summary, Verdict (`LGTM` | `LGTM with Nits` | `Needs Work`), Risk (`Low` | `Medium` | `High`), and concise verification notes per finding/file.',
+      '3. Provide a 1-sentence summary, Verdict (`LGTM` | `LGTM with Nits` | `Needs Work`), Risk (`Low` | `Medium` | `High`), and concise verification notes per finding/file (`Verified Fixed`, `Partially Fixed`, or `Still Unresolved`).',
       '4. At the VERY END, emit a fenced ```json:review_action_plan block:',
       '```json:review_action_plan',
       '{',
@@ -217,7 +220,8 @@ export function buildDeltaVerifyPrompt(
       '      "line": 42,',
       '      "side": "RIGHT",',
       '      "severity": "blocking | nit | style",',
-      '      "message": "Only remaining unfixed or newly introduced issues."',
+      '      "confidence": 90,',
+      '      "message": "Only remaining unfixed or newly introduced verified issues (confidence >= 80)."',
       '    }',
       '  ],',
       '  "resolve_thread_ids": ["THREAD_ID_THAT_IS_VERIFIED_FIXED"]',
@@ -514,7 +518,9 @@ export class DeltaVerifier {
       throw new Error(`Delta verification failed: ${errorMessage}`);
     }
 
-    const parsed = parseReviewActionPlan(fullText);
+    const parsed = parseReviewActionPlan(fullText, {
+      minConfidence: this.config.minConfidence ?? DEFAULT_MIN_CONFIDENCE,
+    });
     this.store.appendSessionMessage(
       session.id,
       'assistant',
@@ -760,7 +766,9 @@ export class DeltaVerifier {
       throw new Error(`Delta verification failed: ${errorMessage}`);
     }
 
-    const parsed = parseReviewActionPlan(fullText);
+    const parsed = parseReviewActionPlan(fullText, {
+      minConfidence: this.config.minConfidence ?? DEFAULT_MIN_CONFIDENCE,
+    });
     this.store.appendSessionMessage(
       session.id,
       'assistant',

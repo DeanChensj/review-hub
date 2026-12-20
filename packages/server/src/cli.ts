@@ -1,7 +1,18 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
-import { InboxScopeSchema, type LinkedIssue, type LocalDiffMode, type PullRequestDetail } from '@review-hub/shared';
-import { loadConfig } from './config.js';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {
+  buildHtmlReportFilename,
+  InboxScopeSchema,
+  type LinkedIssue,
+  type LocalDiffMode,
+  type PullRequestDetail,
+  renderHtmlReviewReport,
+  type ReviewContextSource,
+} from '@review-hub/shared';
+import { ensureSecureDir, getReviewHubHome, loadConfig } from './config.js';
+import { DEFAULT_REVIEW_SKILL_MARKDOWN } from './core/default-review-skill.js';
 import { DeltaVerifier } from './core/delta.js';
 import { ReviewRunner } from './core/review-runner.js';
 import { discoverLocalReviewContext } from './core/rules.js';
@@ -22,11 +33,12 @@ function printUsage(): void {
       '',
       'Usage:',
       '  review-hub [serve] [--port <n>] [--no-open] [--demo]',
-      '  review-hub local [path] [--base <ref>] [--branch|--uncommitted|--staged] [--cli] [--harness <id>] [--model <id>] [--port <n>] [--no-open]',
+      '  review-hub local [path] [--base <ref>] [--branch|--uncommitted|--staged] [--cli] [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open] [--port <n>] [--no-open]',
       '  review-hub doctor',
       '  review-hub inbox [--limit <n>] [--scope <all|requested|my_repos|authored>]',
-      '  review-hub pr <url|owner/repo#num> [--harness <id>] [--model <id>]',
-      '  review-hub verify <url|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>]',
+      '  review-hub pr <url|owner/repo#num> [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open]',
+      '  review-hub verify <url|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open]',
+      '  review-hub skill [--init] [--force]',
       '  review-hub stats',
       '  review-hub --version | -v',
     ].join('\n'),
@@ -44,11 +56,19 @@ function getFlagValue(args: string[], flag: string): string | undefined {
 function extractPositionalArgs(
   args: string[],
   valueFlags: ReadonlySet<string>,
+  optionalHtmlFlag = false,
 ): string[] {
   const positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (!arg) continue;
+    if (arg === '--html' && optionalHtmlFlag) {
+      const next = args[i + 1];
+      if (next && !next.startsWith('-') && /\.html?$/i.test(next)) {
+        i += 1;
+      }
+      continue;
+    }
     if (arg.startsWith('-')) {
       if (valueFlags.has(arg) && i + 1 < args.length) {
         i += 1;
@@ -58,6 +78,96 @@ function extractPositionalArgs(
     positional.push(arg);
   }
   return positional;
+}
+
+function parseHtmlOutputFlag(args: string[]): {
+  enabled: boolean;
+  path?: string;
+  error?: string;
+} {
+  const outIdx = args.indexOf('--html-out');
+  if (outIdx !== -1) {
+    const explicitOut = args[outIdx + 1];
+    if (!explicitOut || explicitOut.startsWith('-')) {
+      return { enabled: false, error: 'Missing file path after --html-out' };
+    }
+    return { enabled: true, path: explicitOut };
+  }
+  const idx = args.indexOf('--html');
+  if (idx === -1) {
+    return { enabled: false };
+  }
+  const next = args[idx + 1];
+  if (next && !next.startsWith('-') && /\.html?$/i.test(next)) {
+    return { enabled: true, path: next };
+  }
+  return { enabled: true };
+}
+
+function formatDraftConfidence(confidence?: number): string {
+  return typeof confidence === 'number' ? ` · ${confidence}%` : '';
+}
+
+async function writeHtmlReportFile(
+  html: string,
+  defaultFilename: string,
+  explicitPath?: string,
+): Promise<string> {
+  let outPath: string;
+  if (explicitPath) {
+    outPath = path.resolve(explicitPath);
+    await fs.mkdir(path.dirname(outPath), { recursive: true });
+  } else {
+    const reportsDir = path.join(getReviewHubHome(), 'reports');
+    await ensureSecureDir(reportsDir);
+    outPath = path.join(reportsDir, defaultFilename);
+  }
+  await fs.writeFile(outPath, html, { encoding: 'utf8', mode: 0o600 });
+  return outPath;
+}
+
+function maybeOpenHtmlReport(filePath: string, shouldOpen: boolean): void {
+  if (!shouldOpen) return;
+  const openCmd = getBrowserOpenCommand(process.platform);
+  if (openCmd) {
+    execFile(openCmd, [filePath], () => undefined);
+  }
+}
+
+async function runSkill(args: string[]): Promise<number> {
+  const init = args.includes('--init');
+  const force = args.includes('--force');
+
+  if (!init) {
+    process.stdout.write(DEFAULT_REVIEW_SKILL_MARKDOWN);
+    return 0;
+  }
+
+  const rhHome = getReviewHubHome();
+  await ensureSecureDir(rhHome);
+  const targetPath = path.join(rhHome, 'REVIEW.md');
+
+  if (!force) {
+    try {
+      await fs.access(targetPath);
+      console.error(
+        `Already exists: ${targetPath}\nPass --force to overwrite with the default Review Hub skill.`,
+      );
+      return 1;
+    } catch {
+      // Does not exist; safe to write.
+    }
+  }
+
+  await fs.writeFile(targetPath, DEFAULT_REVIEW_SKILL_MARKDOWN, {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  console.log(`Initialized default review skill at ${targetPath}`);
+  console.log(
+    'Edit this file to customize your global review principles, report/skip criteria, or confidence thresholds.',
+  );
+  return 0;
 }
 
 function formatLinkedIssueBrief(issue: LinkedIssue, pr: PullRequestDetail): string {
@@ -168,7 +278,8 @@ async function runInbox(args: string[]): Promise<number> {
 async function runPrReview(args: string[]): Promise<number> {
   const target = extractPositionalArgs(
     args,
-    new Set(['--harness', '--model']),
+    new Set(['--harness', '--model', '--html-out']),
+    true,
   )[0];
   if (!target) {
     console.error('Error: missing PR URL or owner/repo#number');
@@ -178,6 +289,12 @@ async function runPrReview(args: string[]): Promise<number> {
 
   const harnessId = getFlagValue(args, '--harness');
   const model = getFlagValue(args, '--model');
+  const htmlFlag = parseHtmlOutputFlag(args);
+  if (htmlFlag.error) {
+    console.error(`Error: ${htmlFlag.error}`);
+    return 1;
+  }
+  const shouldOpen = args.includes('--open');
 
   const config = await loadConfig();
   const forge = new GitHubForgeProvider();
@@ -247,7 +364,9 @@ async function runPrReview(args: string[]): Promise<number> {
       console.log(`Summary: ${res.actionPlan.summary}`);
       console.log(`\nLocal Draft Comments (${res.drafts.length}):`);
       for (const d of res.drafts) {
-        console.log(`  - [${d.severity}] ${d.file}:${d.line} (${d.side}): ${d.body}`);
+        console.log(
+          `  - [${d.severity}${formatDraftConfidence(d.confidence)}] ${d.file}:${d.line} (${d.side}): ${d.body}`,
+        );
       }
     } else {
       console.log('Verdict: (no structured action plan parsed)');
@@ -255,6 +374,49 @@ async function runPrReview(args: string[]): Promise<number> {
 
     if (res.warnings.length > 0) {
       console.log(`\nWarnings: ${res.warnings.join('; ')}`);
+    }
+
+    if (htmlFlag.enabled) {
+      const diff = await forge
+        .getPullRequestDiff(
+          res.pr.owner,
+          res.pr.repo,
+          res.pr.number,
+          res.pr.baseSha,
+          res.pr.headSha,
+        )
+        .catch(() => null);
+      const html = renderHtmlReviewReport({
+        targetKind: 'pr',
+        title: `${res.pr.owner}/${res.pr.repo}#${res.pr.number} — ${res.pr.title}`,
+        url: res.pr.url,
+        author: res.pr.author.login,
+        baseRef: res.pr.baseRef,
+        headRef: res.pr.headRef,
+        headSha: res.pr.headSha,
+        additions: res.pr.additions,
+        deletions: res.pr.deletions,
+        changedFiles: res.pr.changedFiles,
+        verdict: res.actionPlan?.verdict ?? null,
+        risk: res.actionPlan?.risk ?? null,
+        summary: res.actionPlan?.summary ?? null,
+        walkthroughMarkdown: res.session.walkthroughMarkdown,
+        drafts: res.drafts,
+        diffFiles: diff?.files,
+        linkedIssues: res.pr.linkedIssues,
+        contextSources: res.session.contextSources as ReviewContextSource[] | undefined,
+        harnessId: res.session.harnessId,
+      });
+      const filename = buildHtmlReportFilename({
+        targetKind: 'pr',
+        owner: res.pr.owner,
+        repo: res.pr.repo,
+        number: res.pr.number,
+        headSha: res.pr.headSha,
+      });
+      const savedPath = await writeHtmlReportFile(html, filename, htmlFlag.path);
+      console.log(`\nHTML Report: ${savedPath}`);
+      maybeOpenHtmlReport(savedPath, shouldOpen);
     }
 
     console.log('\n--- Walkthrough ---\n');
@@ -268,7 +430,8 @@ async function runPrReview(args: string[]): Promise<number> {
 async function runVerifyFixes(args: string[]): Promise<number> {
   const target = extractPositionalArgs(
     args,
-    new Set(['--base', '--harness', '--model']),
+    new Set(['--base', '--harness', '--model', '--html-out']),
+    true,
   )[0];
   if (!target) {
     console.error('Error: missing PR URL or owner/repo#number');
@@ -283,6 +446,12 @@ async function runVerifyFixes(args: string[]): Promise<number> {
   }
   const harnessId = getFlagValue(args, '--harness');
   const model = getFlagValue(args, '--model');
+  const htmlFlag = parseHtmlOutputFlag(args);
+  if (htmlFlag.error) {
+    console.error(`Error: ${htmlFlag.error}`);
+    return 1;
+  }
+  const shouldOpen = args.includes('--open');
 
   const config = await loadConfig();
   const forge = new GitHubForgeProvider();
@@ -361,10 +530,55 @@ async function runVerifyFixes(args: string[]): Promise<number> {
       );
       console.log(`Remaining Draft Comments (${res.drafts.length}):`);
       for (const d of res.drafts) {
-        console.log(`  - [${d.severity}] ${d.file}:${d.line} (${d.side}): ${d.body}`);
+        console.log(
+          `  - [${d.severity}${formatDraftConfidence(d.confidence)}] ${d.file}:${d.line} (${d.side}): ${d.body}`,
+        );
       }
     } else {
       console.log('Verdict: (no structured action plan parsed)');
+    }
+    if (htmlFlag.enabled) {
+      const diff = await forge
+        .getPullRequestDiff(
+          res.pr.owner,
+          res.pr.repo,
+          res.pr.number,
+          res.pr.baseSha,
+          res.pr.headSha,
+        )
+        .catch(() => null);
+      const html = renderHtmlReviewReport({
+        targetKind: 'pr',
+        title: `${res.pr.owner}/${res.pr.repo}#${res.pr.number} — ${res.pr.title}`,
+        subtitle: `Delta ${res.fromSha.slice(0, 7)}..${res.headSha.slice(0, 7)}`,
+        url: res.pr.url,
+        author: res.pr.author.login,
+        baseRef: res.pr.baseRef,
+        headRef: res.pr.headRef,
+        headSha: res.pr.headSha,
+        additions: res.pr.additions,
+        deletions: res.pr.deletions,
+        changedFiles: res.pr.changedFiles,
+        verdict: res.actionPlan?.verdict ?? null,
+        risk: res.actionPlan?.risk ?? null,
+        summary: res.actionPlan?.summary ?? null,
+        walkthroughMarkdown: res.session.walkthroughMarkdown,
+        drafts: res.drafts,
+        diffFiles: diff?.files,
+        linkedIssues: res.pr.linkedIssues,
+        contextSources: res.session.contextSources as ReviewContextSource[] | undefined,
+        harnessId: res.session.harnessId,
+      });
+      const filename = buildHtmlReportFilename({
+        targetKind: 'pr',
+        owner: res.pr.owner,
+        repo: res.pr.repo,
+        number: res.pr.number,
+        headSha: res.pr.headSha,
+      });
+      const savedPath = await writeHtmlReportFile(html, filename, htmlFlag.path);
+      console.log(`\nHTML Report: ${savedPath}`);
+      maybeOpenHtmlReport(savedPath, shouldOpen);
     }
     console.log('\n--- Verification Notes ---\n');
     console.log(res.session.walkthroughMarkdown);
@@ -400,12 +614,19 @@ async function runStats(): Promise<number> {
 async function runLocal(args: string[]): Promise<number> {
   const targetPathArg = extractPositionalArgs(
     args,
-    new Set(['--base', '--harness', '--model', '--port']),
+    new Set(['--base', '--harness', '--model', '--port', '--html-out']),
+    true,
   )[0];
   const baseRef = getFlagValue(args, '--base');
   const harnessId = getFlagValue(args, '--harness');
   const model = getFlagValue(args, '--model');
-  const cliMode = args.includes('--cli');
+  const htmlFlag = parseHtmlOutputFlag(args);
+  if (htmlFlag.error) {
+    console.error(`Error: ${htmlFlag.error}`);
+    return 1;
+  }
+  const cliMode = args.includes('--cli') || htmlFlag.enabled;
+  const shouldOpen = args.includes('--open');
 
   let mode: LocalDiffMode | undefined;
   if (args.includes('--staged')) mode = 'staged';
@@ -509,7 +730,9 @@ async function runLocal(args: string[]): Promise<number> {
       console.log(`Summary: ${res.actionPlan.summary}`);
       console.log(`\nLocal Draft Comments (${res.drafts.length}):`);
       for (const d of res.drafts) {
-        console.log(`  - [${d.severity}] ${d.file}:${d.line} (${d.side}): ${d.body}`);
+        console.log(
+          `  - [${d.severity}${formatDraftConfidence(d.confidence)}] ${d.file}:${d.line} (${d.side}): ${d.body}`,
+        );
       }
     } else {
       console.log('Verdict: (no structured action plan parsed)');
@@ -517,6 +740,37 @@ async function runLocal(args: string[]): Promise<number> {
 
     if (res.warnings.length > 0) {
       console.log(`\nWarnings: ${res.warnings.join('; ')}`);
+    }
+
+    if (htmlFlag.enabled) {
+      const html = renderHtmlReviewReport({
+        targetKind: 'local',
+        title: `${res.target.repoName} (${res.target.branch})`,
+        subtitle: res.target.diffMode,
+        baseRef: res.target.baseRef,
+        headRef: res.target.branch,
+        headSha: res.target.snapshotId,
+        additions: res.target.additions,
+        deletions: res.target.deletions,
+        changedFiles: res.target.changedFiles,
+        verdict: res.actionPlan?.verdict ?? null,
+        risk: res.actionPlan?.risk ?? null,
+        summary: res.actionPlan?.summary ?? null,
+        walkthroughMarkdown: res.session.walkthroughMarkdown,
+        drafts: res.drafts,
+        diffFiles: inspected.diff.files,
+        contextSources: res.session.contextSources as ReviewContextSource[] | undefined,
+        harnessId: res.session.harnessId,
+      });
+      const filename = buildHtmlReportFilename({
+        targetKind: 'local',
+        repoName: res.target.repoName,
+        branch: res.target.branch,
+        headSha: res.target.snapshotId,
+      });
+      const savedPath = await writeHtmlReportFile(html, filename, htmlFlag.path);
+      console.log(`\nHTML Report: ${savedPath}`);
+      maybeOpenHtmlReport(savedPath, shouldOpen);
     }
 
     console.log('\n--- Walkthrough ---\n');
@@ -654,6 +908,9 @@ async function main(): Promise<void> {
       return;
     case 'verify':
       process.exitCode = await runVerifyFixes(rest);
+      return;
+    case 'skill':
+      process.exitCode = await runSkill(rest);
       return;
     case 'stats':
       process.exitCode = await runStats();

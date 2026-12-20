@@ -552,6 +552,8 @@ export function App() {
                   hub.bundle.localState?.latestSummary,
               )}
               onCopyReport={hub.handleCopyReport}
+              onOpenHtmlReport={hub.handleOpenHtmlReport}
+              onDownloadHtmlReport={hub.handleDownloadHtmlReport}
             />
 
             <div className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -667,7 +669,7 @@ export function App() {
                         <button
                           type="button"
                           onClick={() => hub.setPublishMode('publish')}
-                          className="inline-flex h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--rh-btn-publish-bg)] px-3 text-xs font-medium text-[var(--rh-btn-publish-text)] transition hover:bg-[var(--rh-btn-publish-hover)] active:translate-y-[0.5px]"
+                          className="inline-flex h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--rh-btn-publish-bg)] px-3 text-[13px] font-medium text-[var(--rh-btn-publish-text)] transition hover:bg-[var(--rh-btn-publish-hover)] active:translate-y-[0.5px]"
                         >
                           {isLgtmApprove ? (
                             <>
@@ -687,7 +689,7 @@ export function App() {
                           <button
                             type="button"
                             onClick={() => hub.setPublishMode('publish')}
-                            className="inline-flex h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] px-3 text-xs font-medium text-[var(--rh-text-secondary)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                            className="inline-flex h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] px-3 text-[13px] font-medium text-[var(--rh-text-secondary)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
                           >
                             <Send className="h-3 w-3" />
                             Publish Review

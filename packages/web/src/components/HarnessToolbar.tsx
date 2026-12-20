@@ -9,7 +9,10 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
+  ExternalLink,
   FileCode2,
+  FileDown,
   FileText,
   GitCompareArrows,
   Loader2,
@@ -60,6 +63,8 @@ interface HarnessToolbarProps {
   onRunCrossCheck: (harnessIds: string[]) => Promise<void>;
   canCopyReport?: boolean;
   onCopyReport?: () => Promise<void> | void;
+  onOpenHtmlReport?: () => Promise<void> | void;
+  onDownloadHtmlReport?: () => Promise<void> | void;
 }
 
 function verdictDotClass(verdict: ReviewVerdict | null): string {
@@ -110,13 +115,17 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   onRunCrossCheck,
   canCopyReport = false,
   onCopyReport,
+  onOpenHtmlReport,
+  onDownloadHtmlReport,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [htmlMenuOpen, setHtmlMenuOpen] = useState(false);
   const [reportCopied, setReportCopied] = useState(false);
   const [unavailableOpen, setUnavailableOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [pickedHarnesses, setPickedHarnesses] = useState<string[]>([]);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const htmlPopoverRef = useRef<HTMLDivElement | null>(null);
 
   const availableHarnesses = useMemo(
     () => harnesses.filter((h) => h.available),
@@ -177,6 +186,35 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [menuOpen]);
+
+  useEffect(() => {
+    if (!htmlMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        htmlPopoverRef.current &&
+        !htmlPopoverRef.current.contains(e.target as Node)
+      ) {
+        setHtmlMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        setHtmlMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [htmlMenuOpen]);
+
+  useEffect(() => {
+    if (activeTab !== 'report') {
+      setHtmlMenuOpen(false);
+    }
+  }, [activeTab]);
 
   const togglePicked = (id: string) => {
     setPickedHarnesses((prev) =>
@@ -312,6 +350,66 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
             ))}
           </div>
         )}
+
+        {activeTab === 'report' &&
+          (canCopyReport || draftCount > 0) &&
+          (onOpenHtmlReport || onDownloadHtmlReport) && (
+            <div className="relative shrink-0" ref={htmlPopoverRef}>
+              <button
+                type="button"
+                onClick={() => setHtmlMenuOpen((o) => !o)}
+                aria-haspopup="menu"
+                aria-expanded={htmlMenuOpen}
+                title="Open or download self-contained HTML report"
+                aria-label="Export HTML report"
+                className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition ${
+                  htmlMenuOpen
+                    ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
+                    : 'text-[var(--rh-muted)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
+                }`}
+              >
+                <FileDown className="h-3 w-3 shrink-0" />
+                <span className="hidden sm:inline">HTML</span>
+                <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
+              </button>
+              {htmlMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="HTML report export"
+                  className="rh-popover-in absolute right-0 top-full z-40 mt-1.5 w-48 rounded-lg border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-1 text-xs shadow-[var(--rh-shadow-popover)]"
+                >
+                  {onOpenHtmlReport && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHtmlMenuOpen(false);
+                        void onOpenHtmlReport();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[11.5px] text-[var(--rh-text-secondary)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5 text-[var(--rh-muted)]" />
+                      <span>Open HTML Report</span>
+                    </button>
+                  )}
+                  {onDownloadHtmlReport && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHtmlMenuOpen(false);
+                        void onDownloadHtmlReport();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[11.5px] text-[var(--rh-text-secondary)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                    >
+                      <Download className="h-3.5 w-3.5 text-[var(--rh-muted)]" />
+                      <span>Download .html</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
         {activeTab === 'report' && canCopyReport && onCopyReport && (
           <button

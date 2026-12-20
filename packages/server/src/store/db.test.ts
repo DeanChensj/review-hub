@@ -400,4 +400,48 @@ describe('ReviewHubStore', () => {
       codex: 'Codex original finding',
     });
   });
+
+  it('persists and updates draft confidence scores in SQLite', () => {
+    const prId = 'github:acme/api#27';
+    const session = store.createSession({
+      prId,
+      headSha: '8888888',
+      harnessId: 'codex',
+      mode: 'full',
+    });
+
+    const synced = store.syncActionPlanDrafts(prId, session.id, ['codex'], [
+      {
+        file: 'src/lock.ts',
+        line: 22,
+        side: 'RIGHT',
+        severity: 'blocking',
+        confidence: 91,
+        message: 'Missing NX flag on Redis lock.',
+      },
+      {
+        file: 'src/util.ts',
+        line: 5,
+        side: 'RIGHT',
+        severity: 'nit',
+        message: 'Legacy draft without confidence.',
+      },
+    ]);
+
+    expect(synced.find((d) => d.file === 'src/lock.ts')?.confidence).toBe(91);
+    expect(synced.find((d) => d.file === 'src/util.ts')?.confidence).toBeUndefined();
+
+    const updated = store.syncActionPlanDrafts(prId, session.id, ['codex'], [
+      {
+        file: 'src/lock.ts',
+        line: 22,
+        side: 'RIGHT',
+        severity: 'blocking',
+        confidence: 97,
+        message: 'Missing NX flag on Redis lock (verified caller path).',
+      },
+    ]);
+    expect(updated).toHaveLength(1);
+    expect(updated[0]?.confidence).toBe(97);
+  });
 });

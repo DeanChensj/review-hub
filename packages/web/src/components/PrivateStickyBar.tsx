@@ -49,7 +49,9 @@ export const PrivateStickyBar: React.FC<PrivateStickyBarProps> = ({
   const isLgtmApprove =
     enabledCount === 0 && verdict === 'LGTM' && capabilities.canApprove;
   const isInline = variant === 'inline';
-  const btnHeightClass = isInline ? 'h-[34px] px-3' : 'py-1 px-2.5';
+  const btnSizeClass = isInline
+    ? 'h-[34px] px-3 text-[13px]'
+    : 'px-2.5 py-1 text-xs';
 
   const statusLabel = isLocal
     ? `${enabledCount}/${totalCount} findings · read-only local review`
@@ -72,7 +74,7 @@ export const PrivateStickyBar: React.FC<PrivateStickyBarProps> = ({
           type="button"
           disabled={enabledCount === 0}
           onClick={onCopyFixPrompt}
-          className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--rh-btn-primary-bg)] text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px] disabled:opacity-40 ${btnHeightClass}`}
+          className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--rh-btn-primary-bg)] font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px] disabled:opacity-40 ${btnSizeClass}`}
         >
           <Copy className="h-3 w-3" />
           Copy Fix Prompt
@@ -110,7 +112,7 @@ export const PrivateStickyBar: React.FC<PrivateStickyBarProps> = ({
                 type="button"
                 disabled={!canCopyFixPrompt}
                 onClick={onCopyFixPrompt}
-                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] text-xs font-medium text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-hover)] active:translate-y-[0.5px] disabled:opacity-40 ${btnHeightClass}`}
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] font-medium text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-hover)] active:translate-y-[0.5px] disabled:opacity-40 ${btnSizeClass}`}
               >
                 <Copy className="h-3 w-3" />
                 Copy Fix Prompt
@@ -121,7 +123,7 @@ export const PrivateStickyBar: React.FC<PrivateStickyBarProps> = ({
             <button
               type="button"
               onClick={onSavePending}
-              className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] text-xs font-medium text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-hover)] active:translate-y-[0.5px] ${btnHeightClass}`}
+              className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] font-medium text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-hover)] active:translate-y-[0.5px] ${btnSizeClass}`}
             >
               Save Pending Review
             </button>
@@ -129,7 +131,7 @@ export const PrivateStickyBar: React.FC<PrivateStickyBarProps> = ({
           <button
             type="button"
             onClick={onPublish}
-            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--rh-btn-publish-bg)] text-xs font-medium text-[var(--rh-btn-publish-text)] transition hover:bg-[var(--rh-btn-publish-hover)] active:translate-y-[0.5px] ${btnHeightClass}`}
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--rh-btn-publish-bg)] font-medium text-[var(--rh-btn-publish-text)] transition hover:bg-[var(--rh-btn-publish-hover)] active:translate-y-[0.5px] ${btnSizeClass}`}
           >
             {isLgtmApprove ? (
               <>

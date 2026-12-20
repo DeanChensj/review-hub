@@ -215,4 +215,38 @@ describe('crosscheck similarity clustering', () => {
     expect(unrelated.consensusFindings).toHaveLength(0);
     expect(unrelated.singleHarnessFindings).toHaveLength(2);
   });
+
+  it('propagates the highest confidence across clustered findings', () => {
+    const result = clusterCrossCheckFindings([
+      {
+        harnessId: 'agy',
+        comments: [
+          {
+            file: 'src/auth.ts',
+            line: 10,
+            side: 'RIGHT',
+            severity: 'blocking',
+            confidence: 84,
+            message: 'Missing null guard on token before parsing.',
+          },
+        ],
+      },
+      {
+        harnessId: 'codex',
+        comments: [
+          {
+            file: 'src/auth.ts',
+            line: 11,
+            side: 'RIGHT',
+            severity: 'blocking',
+            confidence: 96,
+            message: 'Null token throws TypeError before parsing.',
+          },
+        ],
+      },
+    ]);
+
+    expect(result.consensusFindings).toHaveLength(1);
+    expect(result.consensusFindings[0]?.confidence).toBe(96);
+  });
 });

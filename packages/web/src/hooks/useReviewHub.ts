@@ -1,13 +1,19 @@
-import type {
-  CommentSeverity,
-  CommentSide,
-  DraftComment,
-  HarnessInfo,
-  HarnessModelOption,
-  InboxScope,
-  LocalDiffMode,
-  ReviewCapabilities,
+import {
+  buildHtmlReportFilename,
+  type CommentSeverity,
+  type CommentSide,
+  type DraftComment,
+  type HarnessInfo,
+  type HarnessModelOption,
+  type InboxScope,
+  type LocalDiffMode,
+  type ReviewCapabilities,
 } from '@review-hub/shared';
+import {
+  buildInteractiveHtmlReport,
+  downloadHtmlReport,
+  openHtmlReportInNewTab,
+} from '../lib/export-html.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DiffJumpTarget } from '../components/DiffViewer.js';
 import type { StageTab } from '../components/HarnessToolbar.js';
@@ -2042,6 +2048,91 @@ export function useReviewHub() {
     }
   }, [bundle, reportSession, activeSession, crossCheckResult, showToast]);
 
+  const buildCurrentHtmlReport = useCallback(async () => {
+    if (!bundle) return null;
+    const session = reportSession ?? activeSession;
+    const v =
+      crossCheckResult?.combinedVerdict ??
+      session?.verdict ??
+      bundle.localState?.latestVerdict ??
+      null;
+    const r =
+      crossCheckResult?.combinedRisk ??
+      session?.risk ??
+      bundle.localState?.latestRisk ??
+      null;
+    const summary = session?.summary ?? bundle.localState?.latestSummary ?? null;
+    const isLocal = isLocalBundle(bundle);
+    const html = await buildInteractiveHtmlReport({
+      targetKind: isLocal ? 'local' : 'pr',
+      title: isLocal
+        ? `${bundle.target.repoName} (${bundle.target.branch})`
+        : `${bundle.pr.owner}/${bundle.pr.repo}#${bundle.pr.number} — ${bundle.pr.title}`,
+      subtitle: isLocal ? bundle.target.diffMode : undefined,
+      url: isLocal ? undefined : bundle.pr.url,
+      author: isLocal ? undefined : bundle.pr.author.login,
+      baseRef: isLocal ? bundle.target.baseRef : bundle.pr.baseRef,
+      headRef: isLocal ? bundle.target.branch : bundle.pr.headRef,
+      headSha: isLocal ? bundle.target.snapshotId : bundle.pr.headSha,
+      additions: isLocal ? bundle.target.additions : bundle.pr.additions,
+      deletions: isLocal ? bundle.target.deletions : bundle.pr.deletions,
+      changedFiles: isLocal ? bundle.target.changedFiles : bundle.pr.changedFiles,
+      verdict: v,
+      risk: r,
+      summary,
+      walkthroughMarkdown: session?.walkthroughMarkdown ?? '',
+      drafts: bundle.drafts,
+      diffFiles: bundle.diff.files,
+      linkedIssues: isLocal ? undefined : bundle.pr.linkedIssues,
+      contextSources: session?.contextSources,
+      crossCheckResult,
+      harnessId: session?.harnessId,
+      theme: resolvedTheme,
+    });
+    const filename = isLocal
+      ? buildHtmlReportFilename({
+          targetKind: 'local',
+          repoName: bundle.target.repoName,
+          branch: bundle.target.branch,
+          headSha: bundle.target.snapshotId,
+        })
+      : buildHtmlReportFilename({
+          targetKind: 'pr',
+          owner: bundle.pr.owner,
+          repo: bundle.pr.repo,
+          number: bundle.pr.number,
+          headSha: bundle.pr.headSha,
+        });
+    return { html, filename };
+  }, [bundle, reportSession, activeSession, crossCheckResult, resolvedTheme]);
+
+  const handleOpenHtmlReport = useCallback(async () => {
+    try {
+      const built = await buildCurrentHtmlReport();
+      if (!built) return;
+      const opened = openHtmlReportInNewTab(built.html);
+      if (!opened) {
+        downloadHtmlReport(built.html, built.filename);
+        showToast('Popup blocked — downloaded HTML report instead');
+      } else {
+        showToast('Opened interactive HTML report');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to build HTML report');
+    }
+  }, [buildCurrentHtmlReport, showToast]);
+
+  const handleDownloadHtmlReport = useCallback(async () => {
+    try {
+      const built = await buildCurrentHtmlReport();
+      if (!built) return;
+      downloadHtmlReport(built.html, built.filename);
+      showToast(`Downloaded ${built.filename}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to export HTML report');
+    }
+  }, [buildCurrentHtmlReport, showToast]);
+
   const handleJumpToDraftFromReport = useCallback((draft: DraftComment) => {
     setDiffJumpTarget({
       draftId: draft.id,
@@ -2182,6 +2273,8 @@ export function useReviewHub() {
     handleRefreshLocalTarget,
     handleCopyFixPrompt,
     handleCopyReport,
+    handleOpenHtmlReport,
+    handleDownloadHtmlReport,
     handleAddWatchedRepo,
     handleRemoveWatchedRepo,
     handleBatchReviewTopN,

@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  buildHtmlReportFilename,
   makePrId,
   PendingReviewRequestSchema,
   type PullRequestDetail,
   PublishReviewRequestSchema,
+  renderHtmlReviewReport,
   type ReviewCapabilities,
 } from '@review-hub/shared';
 import { z } from 'zod';
@@ -173,6 +175,82 @@ export async function handlePrRoutes(
       capabilities,
       worktreePath,
     });
+    return true;
+  }
+
+  const prReportMatch = /^\/api\/prs\/([^/]+)\/([^/]+)\/(\d+)\/report\.html$/.exec(
+    pathname,
+  );
+  if (
+    method === 'GET' &&
+    prReportMatch?.[1] &&
+    prReportMatch[2] &&
+    prReportMatch[3]
+  ) {
+    const { owner, repo, number } = parsePrRouteParams(
+      prReportMatch[1],
+      prReportMatch[2],
+      prReportMatch[3],
+    );
+    const pr = await ctx.forge.getPullRequest(owner, repo, number);
+    const diff = await ctx.forge.getPullRequestDiff(
+      owner,
+      repo,
+      number,
+      pr.baseSha,
+      pr.headSha,
+    );
+    const localState = ctx.store.getPrState(pr.id);
+    const sessions = ctx.store.listSessionsByPr(pr.id);
+    const reportSession =
+      sessions.find((s) => s.mode !== 'chat' && s.status === 'completed') ??
+      sessions.find((s) => s.mode !== 'chat') ??
+      sessions[0] ??
+      null;
+    const drafts = ctx.store.listDraftsByPr(pr.id);
+    const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const download = reqUrl.searchParams.get('download') === '1';
+    const theme = reqUrl.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
+    const html = renderHtmlReviewReport({
+      targetKind: 'pr',
+      title: `${pr.owner}/${pr.repo}#${pr.number} — ${pr.title}`,
+      url: pr.url,
+      author: pr.author.login,
+      baseRef: pr.baseRef,
+      headRef: pr.headRef,
+      headSha: pr.headSha,
+      additions: pr.additions,
+      deletions: pr.deletions,
+      changedFiles: pr.changedFiles,
+      verdict: reportSession?.verdict ?? localState?.latestVerdict ?? null,
+      risk: reportSession?.risk ?? localState?.latestRisk ?? null,
+      summary: reportSession?.summary ?? localState?.latestSummary ?? null,
+      walkthroughMarkdown: reportSession?.walkthroughMarkdown ?? '',
+      drafts,
+      diffFiles: diff.files,
+      linkedIssues: pr.linkedIssues,
+      contextSources: reportSession?.contextSources,
+      harnessId: reportSession?.harnessId,
+      theme,
+    });
+    const filename = buildHtmlReportFilename({
+      targetKind: 'pr',
+      owner: pr.owner,
+      repo: pr.repo,
+      number: pr.number,
+      headSha: pr.headSha,
+    });
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy':
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'",
+      ...(download
+        ? { 'Content-Disposition': `attachment; filename="${filename}"` }
+        : {}),
+    });
+    res.end(html);
     return true;
   }
 

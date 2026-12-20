@@ -6,6 +6,7 @@ import {
   formatLinkedIssuesSection,
   parseReviewActionPlan,
 } from './action-plan.js';
+import { classifyReviewProfile } from './default-review-skill.js';
 
 describe('action-plan parser & prompt builder', () => {
   it('parses json:review_action_plan even when message strings contain triple backticks', () => {
@@ -506,5 +507,389 @@ describe('action-plan parser & prompt builder', () => {
       focus: '   \n  ',
     });
     expect(blankFocus).not.toContain('## Reviewer Focus Instructions');
+  });
+
+  it('injects Karpathy default rubric and defers when ~/.review-hub/REVIEW.md is loaded', () => {
+    const baseInput = {
+      pr: {
+        id: 'github:acme/app#11',
+        forge: 'github' as const,
+        owner: 'acme',
+        repo: 'app',
+        number: 11,
+        title: 'Refactor auth',
+        url: 'https://github.com/acme/app/pull/11',
+        state: 'OPEN' as const,
+        isDraft: false,
+        author: { login: 'alice' },
+        baseRef: 'main',
+        headRef: 'feat/auth',
+        baseSha: '1111111',
+        headSha: '2222222',
+        additions: 10,
+        deletions: 2,
+        changedFiles: 1,
+        ciStatus: 'SUCCESS' as const,
+        reviewState: 'NONE' as const,
+        createdAt: '2026-12-17T00:00:00Z',
+        updatedAt: '2026-12-17T00:00:00Z',
+        labels: [],
+        body: 'Auth refactor',
+        nodeId: 'PR_11',
+        commitsCount: 1,
+      },
+      diff: {
+        prId: 'github:acme/app#11',
+        baseSha: '1111111',
+        headSha: '2222222',
+        rawDiff: 'diff --git a/auth.ts b/auth.ts\n+export const check = () => true;',
+        files: [],
+      },
+      threads: [],
+    };
+
+    const withDefault = buildInitialReviewPrompt({
+      ...baseInput,
+      rules: { files: [], combinedPromptSection: '' },
+    });
+    expect(withDefault).toContain('## Default Review Rubric (Karpathy Principles & Evidence Gate)');
+    expect(withDefault).toContain('"confidence": 90');
+
+    const withUserOverride = buildInitialReviewPrompt({
+      ...baseInput,
+      rules: {
+        files: [
+          {
+            relativePath: '~/.review-hub/REVIEW.md',
+            content: 'Custom user review rubric',
+            truncated: false,
+            source: 'user',
+            kind: 'agent-md',
+          },
+        ],
+        combinedPromptSection: 'Custom user review rubric',
+      },
+    });
+    expect(withUserOverride).not.toContain(
+      '## Default Review Rubric (Karpathy Principles & Evidence Gate)',
+    );
+    expect(withUserOverride).toContain('Custom user review rubric');
+    expect(withUserOverride).toContain('"confidence": 90');
+  });
+
+  it('normalizes confidence values, filters below minConfidence, and preserves omitted confidence', () => {
+    const output = [
+      'Walkthrough text.',
+      '',
+      '```json:review_action_plan',
+      '{',
+      '  "verdict": "Needs Work",',
+      '  "risk": "Medium",',
+      '  "summary": "Mixed confidence findings.",',
+      '  "draft_comments": [',
+      '    { "file": "src/a.ts", "line": 10, "side": "RIGHT", "severity": "blocking", "confidence": 0.92, "message": "High decimal confidence" },',
+      '    { "file": "src/b.ts", "line": 20, "side": "RIGHT", "severity": "nit", "confidence": "85", "message": "String confidence" },',
+      '    { "file": "src/c.ts", "line": 30, "side": "RIGHT", "severity": "nit", "confidence": 65, "message": "Speculative concern" },',
+      '    { "file": "src/d.ts", "line": 40, "side": "RIGHT", "severity": "style", "message": "Legacy comment without confidence" }',
+      '  ]',
+      '}',
+      '```',
+    ].join('\n');
+
+    const parsed = parseReviewActionPlan(output);
+    expect(parsed.filteredLowConfidenceCount).toBe(1);
+    expect(parsed.warnings).toContain(
+      'Filtered 1 low-confidence draft comment(s) (<80)',
+    );
+    expect(parsed.actionPlan?.draft_comments).toEqual([
+      {
+        file: 'src/a.ts',
+        line: 10,
+        side: 'RIGHT',
+        severity: 'blocking',
+        confidence: 92,
+        message: 'High decimal confidence',
+      },
+      {
+        file: 'src/b.ts',
+        line: 20,
+        side: 'RIGHT',
+        severity: 'nit',
+        confidence: 85,
+        message: 'String confidence',
+      },
+      {
+        file: 'src/d.ts',
+        line: 40,
+        side: 'RIGHT',
+        severity: 'style',
+        message: 'Legacy comment without confidence',
+      },
+    ]);
+
+    const lowerThreshold = parseReviewActionPlan(output, { minConfidence: 60 });
+    expect(lowerThreshold.filteredLowConfidenceCount).toBeUndefined();
+    expect(lowerThreshold.actionPlan?.draft_comments).toHaveLength(4);
+  });
+
+  it('keeps "1%" as 1 instead of scaling to 100 and honors custom REVIEW_HUB_HOME override', () => {
+    const output = [
+      'Walkthrough.',
+      '```json:review_action_plan',
+      '{',
+      '  "verdict": "LGTM",',
+      '  "risk": "Low",',
+      '  "summary": "Check 1% edge case.",',
+      '  "draft_comments": [',
+      '    { "file": "src/a.ts", "line": 3, "side": "RIGHT", "severity": "nit", "confidence": "1%", "message": "Very low confidence" }',
+      '  ]',
+      '}',
+      '```',
+    ].join('\n');
+
+    const defaultParsed = parseReviewActionPlan(output);
+    expect(defaultParsed.filteredLowConfidenceCount).toBe(1);
+    expect(defaultParsed.actionPlan?.draft_comments).toEqual([]);
+
+    const zeroThreshold = parseReviewActionPlan(output, { minConfidence: 0 });
+    expect(zeroThreshold.actionPlan?.draft_comments[0]?.confidence).toBe(1);
+
+    const customHomeOverride = buildInitialReviewPrompt({
+      pr: {
+        id: 'github:acme/app#12',
+        forge: 'github',
+        owner: 'acme',
+        repo: 'app',
+        number: 12,
+        title: 'Custom home override',
+        url: 'https://github.com/acme/app/pull/12',
+        state: 'OPEN',
+        isDraft: false,
+        author: { login: 'alice' },
+        baseRef: 'main',
+        headRef: 'feat/custom',
+        baseSha: '1111111',
+        headSha: '2222222',
+        additions: 1,
+        deletions: 0,
+        changedFiles: 1,
+        ciStatus: 'SUCCESS',
+        reviewState: 'NONE',
+        createdAt: '2026-12-17T00:00:00Z',
+        updatedAt: '2026-12-17T00:00:00Z',
+        labels: [],
+        body: '',
+        nodeId: 'PR_12',
+        commitsCount: 1,
+      },
+      diff: {
+        prId: 'github:acme/app#12',
+        baseSha: '1111111',
+        headSha: '2222222',
+        rawDiff: '+const x = 1;',
+        files: [],
+      },
+      threads: [],
+      rules: {
+        files: [
+          {
+            relativePath: '/tmp/custom-rh/REVIEW.md',
+            content: 'My custom rubric',
+            truncated: false,
+            source: 'user',
+            kind: 'agent-md',
+            reason: 'review-hub local instructions',
+          },
+        ],
+        combinedPromptSection: 'My custom rubric',
+      },
+    });
+    expect(customHomeOverride).not.toContain(
+      '## Default Review Rubric (Karpathy Principles & Evidence Gate)',
+    );
+    expect(customHomeOverride).toContain('My custom rubric');
+  });
+
+  it('classifies PRs into compact, standard, and deep profiles and tailors prompt structure', () => {
+    expect(
+      classifyReviewProfile({
+        additions: 12,
+        deletions: 4,
+        changedFiles: 1,
+        filePaths: ['src/ui/button.tsx'],
+      }).tier,
+    ).toBe('compact');
+
+    expect(
+      classifyReviewProfile({
+        additions: 120,
+        deletions: 10,
+        changedFiles: 2,
+        filePaths: ['README.md', 'docs/guide.md'],
+      }).tier,
+    ).toBe('compact');
+
+    expect(
+      classifyReviewProfile({
+        additions: 150,
+        deletions: 40,
+        changedFiles: 5,
+        filePaths: ['src/features/search.ts', 'src/features/filter.ts'],
+      }).tier,
+    ).toBe('standard');
+
+    const deepLarge = classifyReviewProfile({
+      additions: 360,
+      deletions: 90,
+      changedFiles: 6,
+      filePaths: ['src/core/engine.ts'],
+    });
+    expect(deepLarge.tier).toBe('deep');
+
+    const deepSensitive = classifyReviewProfile({
+      additions: 25,
+      deletions: 10,
+      changedFiles: 1,
+      filePaths: ['src/auth/oauth.ts'],
+    });
+    expect(deepSensitive.tier).toBe('deep');
+    expect(deepSensitive.reasons.join(' ')).toContain('sensitive path');
+
+    expect(
+      classifyReviewProfile({
+        additions: 600,
+        deletions: 200,
+        changedFiles: 1,
+        filePaths: ['package-lock.json'],
+      }).tier,
+    ).toBe('compact');
+
+    expect(
+      classifyReviewProfile({
+        additions: 500,
+        deletions: 0,
+        changedFiles: 1,
+        filePaths: ['docs/auth-guide.md'],
+      }).tier,
+    ).toBe('compact');
+
+    expect(
+      classifyReviewProfile({
+        additions: 30,
+        deletions: 5,
+        changedFiles: 1,
+        filePaths: ['src/author.ts'],
+      }).tier,
+    ).toBe('compact');
+
+    expect(
+      classifyReviewProfile({
+        additions: 30,
+        deletions: 5,
+        changedFiles: 1,
+        filePaths: ['src/userAuth.ts'],
+      }).tier,
+    ).toBe('deep');
+
+    const compactPrompt = buildInitialReviewPrompt({
+      pr: {
+        id: 'github:acme/app#21',
+        forge: 'github',
+        owner: 'acme',
+        repo: 'app',
+        number: 21,
+        title: 'Tiny button label tweak',
+        url: 'https://github.com/acme/app/pull/21',
+        state: 'OPEN',
+        isDraft: false,
+        author: { login: 'alice' },
+        baseRef: 'main',
+        headRef: 'fix/label',
+        baseSha: '1111111',
+        headSha: '2222222',
+        additions: 2,
+        deletions: 2,
+        changedFiles: 1,
+        ciStatus: 'SUCCESS',
+        reviewState: 'NONE',
+        createdAt: '2026-12-17T00:00:00Z',
+        updatedAt: '2026-12-17T00:00:00Z',
+        labels: [],
+        body: '',
+        nodeId: 'PR_21',
+        commitsCount: 1,
+      },
+      diff: {
+        prId: 'github:acme/app#21',
+        baseSha: '1111111',
+        headSha: '2222222',
+        rawDiff: '-Save\n+Save changes',
+        files: [
+          {
+            path: 'src/ui/button.tsx',
+            status: 'modified',
+            additions: 2,
+            deletions: 2,
+            patch: '',
+            isBinary: false,
+          },
+        ],
+      },
+      threads: [],
+      rules: { files: [], combinedPromptSection: '' },
+    });
+    expect(compactPrompt).toContain('Review Profile: **Compact**');
+    expect(compactPrompt).toContain('Do NOT include ```mermaid Before/After diagrams');
+    expect(compactPrompt).not.toContain('## Suggested Reading Order');
+
+    const deepPrompt = buildInitialReviewPrompt({
+      pr: {
+        id: 'github:acme/app#22',
+        forge: 'github',
+        owner: 'acme',
+        repo: 'app',
+        number: 22,
+        title: 'Update OAuth callback verification',
+        url: 'https://github.com/acme/app/pull/22',
+        state: 'OPEN',
+        isDraft: false,
+        author: { login: 'alice' },
+        baseRef: 'main',
+        headRef: 'feat/oauth',
+        baseSha: '1111111',
+        headSha: '2222222',
+        additions: 30,
+        deletions: 8,
+        changedFiles: 1,
+        ciStatus: 'SUCCESS',
+        reviewState: 'NONE',
+        createdAt: '2026-12-17T00:00:00Z',
+        updatedAt: '2026-12-17T00:00:00Z',
+        labels: [],
+        body: '',
+        nodeId: 'PR_22',
+        commitsCount: 1,
+      },
+      diff: {
+        prId: 'github:acme/app#22',
+        baseSha: '1111111',
+        headSha: '2222222',
+        rawDiff: '+verifyState(state);',
+        files: [
+          {
+            path: 'src/auth/oauth.ts',
+            status: 'modified',
+            additions: 30,
+            deletions: 8,
+            patch: '',
+            isBinary: false,
+          },
+        ],
+      },
+      threads: [],
+      rules: { files: [], combinedPromptSection: '' },
+    });
+    expect(deepPrompt).toContain('Review Profile: **Deep**');
+    expect(deepPrompt).toContain('## Suggested Reading Order');
   });
 });
