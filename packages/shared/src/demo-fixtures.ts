@@ -587,6 +587,13 @@ export function createDemoDataset(): DemoDataset {
         available: false,
         reason: 'Not installed in demo sandbox',
       },
+      {
+        id: 'dsh',
+        label: 'DeepSeek Harness (ACP)',
+        kind: 'acp',
+        available: false,
+        reason: 'Not installed in demo sandbox',
+      },
     ],
     precisionStats: [
       {
