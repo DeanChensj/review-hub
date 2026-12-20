@@ -44,53 +44,35 @@
   <tbody>
     <tr valign="top">
       <td align="center" width="50%">
-        <strong>PR 收件箱 &amp; AI 报告</strong><br />
-        <sub>区分待审 / 等待回复 / 已批准，一眼看到新提交和 AI 总结</sub>
+        <strong>PR 收件箱、多引擎互查与流程图</strong><br />
+        <sub>筛选待审队列、对照 Codex + Agy 共识结论，直接查看改动前后流程图</sub>
       </td>
       <td align="center" width="50%">
-        <strong>语法高亮 Diff &amp; 引用代码问 AI</strong><br />
-        <sub>直接在代码行上引用片段或写草稿，挂到底部对话框追问</sub>
+        <strong>语法高亮 Diff、模型对照与 <code>#1/#2</code> 引用追问</strong><br />
+        <sub>行内展开多模型原话切换草稿，直接引用代码片段挂到底部追问 AI</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub 界面：顶部待审筛选栏、搜索与筛选、关联 Issue、新提交提醒以及 AI 报告" />
+        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub 界面：待审筛选栏、搜索、新提交 Delta 提醒、Codex + Agy 多引擎共识栏、加载的评审规范、总结报告及改动前后 Mermaid 流程图" />
       </td>
       <td align="center" width="50%">
-        <img src="./docs/assets/diff-drafts.png" width="420" alt="语法高亮 Diff 视图：行内 Consensus 私人草稿条与底部 AI 输入框上方的 #1/#2 编号引用卡片" />
+        <img src="./docs/assets/diff-drafts.png" width="420" alt="语法高亮 Diff 视图：行内 Consensus 私人草稿展开对比 codex 与 agy 原话、第二条阻塞草稿，以及底部 AI 输入框上方的 #1/#2 编号引用卡片与追问问题" />
       </td>
     </tr>
     <tr valign="top">
       <td align="center" width="50%">
-        <strong>多引擎交叉验证</strong><br />
-        <sub>Codex、Claude、Agy 一起审，两边都指出的 Bug 排在最前面</sub>
+        <strong>独立 PR 对话页与终端续聊</strong><br />
+        <sub>按轮次归档多轮问答，展开即可一键复制终端续聊命令与只读工作区路径</sub>
       </td>
       <td align="center" width="50%">
-        <strong>多轮追问 &amp; 终端续聊</strong><br />
-        <sub>针对当前 PR 的对话单独归档，也能一键复制命令回终端继续</sub>
-      </td>
-    </tr>
-    <tr valign="middle">
-      <td align="center" width="50%">
-        <img src="./docs/assets/crosscheck.png" width="420" alt="多引擎 Cross-Check 视图，展示 OpenAI Codex 与 Antigravity 的共识问题、各自发现与 Action Plan 清单" />
-      </td>
-      <td align="center" width="50%">
-        <img src="./docs/assets/conversation.png" width="420" alt="独立的 Conversation 对话页，按轮次整理多轮问答，支持一键复制终端续聊命令" />
-      </td>
-    </tr>
-    <tr valign="top">
-      <td align="center" width="50%">
-        <strong>改动前后流程图</strong><br />
-        <sub>AI 自动画出核心流程变化，点开可全屏缩放查看</sub>
-      </td>
-      <td align="center" width="50%">
-        <strong>复核修复 &amp; 确认后发布</strong><br />
-        <sub>自动标出已修好的讨论，检查完草稿再一次性发往 GitHub</sub>
+        <strong>复核修复与确认后安全发布</strong><br />
+        <sub>自动标出 AI 验证已修复的讨论线程，核对草稿后再一次性发往 GitHub</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="./docs/assets/mermaid-lightbox.png" width="420" alt="全屏放大查看 AI 自动生成的改动前后 Mermaid 流程图，支持缩放和拖拽" />
+        <img src="./docs/assets/conversation.png" width="420" alt="独立的 Conversation 对话页：展开终端续聊命令、Session ID 与只读 worktree 路径，展示三轮追问对话与右侧轮次导航" />
       </td>
       <td align="center" width="50%">
         <img src="./docs/assets/delta-publish.png" width="420" alt="发布 GitHub Review 确认弹窗，核对启用的草稿与 AI 已验证修复的讨论线程" />
