@@ -28,6 +28,7 @@ import {
   Plus,
   RotateCcw,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   X,
@@ -36,7 +37,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { confidenceBadgeClass } from '../lib/confidence.js';
 import { sanitizeUrl } from '../lib/markdown.js';
 import { getStaleReportInfo } from '../lib/publish-guardrails.js';
-import { stripRedundantReportHeader } from '../lib/report.js';
+import {
+  hasReviewReportContent,
+  shouldShowReportLaunchCard,
+  stripRedundantReportHeader,
+} from '../lib/report.js';
 import {
   formatToolTraceEntry,
   RawTraceInput,
@@ -203,6 +208,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   const [traceOpen, setTraceOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [expandedIssueKey, setExpandedIssueKey] = useState<string | null>(null);
+  const [focusExpanded, setFocusExpanded] = useState(false);
   const [addDraftOpen, setAddDraftOpen] = useState(false);
   const [newDraftFile, setNewDraftFile] = useState('');
   const [newDraftLine, setNewDraftLine] = useState('1');
@@ -224,6 +230,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     setExpandedIssueKey(null);
     setContextOpen(false);
     setTraceOpen(false);
+    setFocusExpanded(false);
     setAddDraftOpen(false);
     setNewDraftFile('');
     setNewDraftLine('1');
@@ -365,13 +372,14 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     );
   };
 
-  const hasReportBody = Boolean(
-    verdict ||
-      summary ||
-      cleanedWalkthrough ||
-      (session?.mode !== 'chat' &&
-        (formattedTrace.length > 0 || contextSources.length > 0)),
-  );
+  const hasReportBody = hasReviewReportContent({
+    verdict,
+    summary,
+    cleanedWalkthrough,
+    sessionMode: session?.mode,
+    traceCount: formattedTrace.length,
+    contextSourceCount: contextSources.length,
+  });
   const verdictStyle = verdict ? verdictBadgeClass(verdict) : null;
   const currentHeadSha = localTarget
     ? localTarget.snapshotId
@@ -393,6 +401,24 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     : lastJobError || null;
   const errorKind = sessionFailed ? (session?.errorKind ?? null) : null;
   const showErrorBanner = !anyRunning && Boolean(errorMessage);
+  const showLaunchCard = shouldShowReportLaunchCard({
+    hasReportBody,
+    isRunning,
+    crossCheckRunning,
+    hasError: showErrorBanner,
+    localChangedFiles: localTarget ? localTarget.changedFiles : null,
+  });
+  const showChecklistCard = hasReportBody || drafts.length > 0 || addDraftOpen;
+  const canAddManualItem =
+    Boolean(onCreateDraft) && !(localTarget && localTarget.changedFiles === 0);
+  const showFocusInput = focusExpanded || reviewFocus.length > 0;
+  const checklistTitle = localTarget
+    ? 'Findings Checklist'
+    : 'Action Plan Checklist';
+  const checklistCountLabel = localTarget
+    ? `${enabledCount}/${drafts.length} selected`
+    : `${enabledCount}/${drafts.length} enabled`;
+  const addItemLabel = localTarget ? 'Add Note' : 'Add Draft';
   const failedHarnessId =
     (sessionFailed && session?.harnessId) || selectedHarnessId || null;
   const retryMode: 'review' | 'verify' =
@@ -410,7 +436,13 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--rh-bg)]">
-      <div className="mx-auto max-w-[820px] space-y-5 px-6 py-6">
+      <div
+        className={`mx-auto max-w-[820px] space-y-5 px-6 ${
+          !showChecklistCard && !anyRunning && !showErrorBanner
+            ? 'pt-12 pb-6'
+            : 'py-6'
+        }`}
+      >
         {linkedIssues.length > 0 && (
           <section className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-3 text-xs">
             <div className="flex flex-wrap items-center gap-2">
@@ -924,89 +956,116 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                     ? 'Runs your selected agent read-only on this local workspace to catch bugs, regressions, missing tests, and debug leftovers.'
                     : 'Runs your selected agent in an isolated read-only git worktree. Findings stay private in local SQLite until you publish.'}
               </p>
-              {onRunReview && !(localTarget && localTarget.changedFiles === 0) && (
-                <div className="mx-auto mt-4 flex max-w-md flex-col items-center gap-2.5">
-                  {onChangeReviewFocus && (
-                    <div className="relative w-full">
-                      <input
-                        type="text"
-                        value={reviewFocus}
-                        maxLength={2000}
-                        onChange={(e) => onChangeReviewFocus(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                            e.preventDefault();
-                            void onRunReview();
-                          }
-                        }}
-                        placeholder="Optional focus (e.g. concurrency, migrations, skip test nits)..."
-                        aria-label="Optional pre-review focus instructions"
-                        className="w-full rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-3 py-1.5 pr-7 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)] focus:outline-none"
-                      />
-                      {reviewFocus && (
-                        <button
-                          type="button"
-                          onClick={() => onChangeReviewFocus('')}
-                          aria-label="Clear review focus"
-                          className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      )}
-                    </div>
-                  )}
+              {onRunReview && showLaunchCard && (
+                <div className="mx-auto mt-5 flex max-w-md flex-col items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => void onRunReview()}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--rh-btn-primary-bg)] px-3.5 py-1.5 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--rh-btn-primary-bg)] px-4 py-1.5 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
                   >
                     <Play className="h-3 w-3" />
                     <span>Run Review</span>
                   </button>
+
+                  {onChangeReviewFocus &&
+                    (showFocusInput ? (
+                      <div className="mt-1 w-full text-left">
+                        <label
+                          htmlFor="rh-empty-review-focus"
+                          className="mb-1 block text-[10.5px] font-medium text-[var(--rh-muted)]"
+                        >
+                          Focus instructions for this review
+                        </label>
+                        <div className="relative w-full">
+                          <input
+                            id="rh-empty-review-focus"
+                            type="text"
+                            value={reviewFocus}
+                            maxLength={2000}
+                            autoFocus
+                            onChange={(e) => onChangeReviewFocus(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                                e.preventDefault();
+                                void onRunReview();
+                              } else if (e.key === 'Escape' && !reviewFocus) {
+                                e.preventDefault();
+                                setFocusExpanded(false);
+                              }
+                            }}
+                            placeholder="e.g. concurrency, migrations, skip test nits..."
+                            aria-label="Focus instructions for this review"
+                            className="w-full rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-3 py-1.5 pr-7 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onChangeReviewFocus('');
+                              setFocusExpanded(false);
+                            }}
+                            aria-label="Clear review focus"
+                            title="Clear and hide focus instructions"
+                            className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setFocusExpanded(true)}
+                        className="mt-0.5 inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text-secondary)]"
+                      >
+                        <SlidersHorizontal className="h-3 w-3" />
+                        <span>Add focus instructions (optional)</span>
+                      </button>
+                    ))}
                 </div>
               )}
             </section>
           )
         )}
 
-        {/* Action Plan Checklist */}
-        <section className="overflow-hidden rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)]">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rh-border)] px-5 py-3">
-            <div className="flex items-center gap-2 text-xs font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
-              <ListChecks className="h-4 w-4 text-[var(--rh-accent)]" />
-              <span>Action Plan Checklist</span>
-              <span className="rounded-md bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[11px] font-normal tabular-nums text-[var(--rh-muted)]">
-                {enabledCount}/{drafts.length} enabled
-              </span>
-            </div>
+        {/* Action Plan / Findings Checklist (hidden when empty before first review) */}
+        {showChecklistCard ? (
+          <section className="overflow-hidden rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rh-border)] px-5 py-3">
+              <div className="flex items-center gap-2 text-xs font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
+                <ListChecks className="h-4 w-4 text-[var(--rh-accent)]" />
+                <span>{checklistTitle}</span>
+                <span className="rounded-md bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[11px] font-normal tabular-nums text-[var(--rh-muted)]">
+                  {checklistCountLabel}
+                </span>
+              </div>
 
-            <div className="flex items-center gap-1.5">
-              {drafts.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => void handleToggleAll(!allEnabled)}
-                  className="rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--rh-accent)] transition hover:bg-[var(--rh-accent-soft)]"
-                >
-                  {allEnabled ? 'Unselect all' : 'Select all'}
-                </button>
-              )}
-              {onCreateDraft && (
-                <button
-                  type="button"
-                  onClick={() => setAddDraftOpen((o) => !o)}
-                  aria-expanded={addDraftOpen}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
-                    addDraftOpen
-                      ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
-                      : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
-                  }`}
-                >
-                  <Plus className="h-3 w-3" />
-                  <span>Add Draft</span>
-                </button>
-              )}
+              <div className="flex items-center gap-1.5">
+                {drafts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleAll(!allEnabled)}
+                    className="rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--rh-accent)] transition hover:bg-[var(--rh-accent-soft)]"
+                  >
+                    {allEnabled ? 'Unselect all' : 'Select all'}
+                  </button>
+                )}
+                {onCreateDraft && (
+                  <button
+                    type="button"
+                    onClick={() => setAddDraftOpen((o) => !o)}
+                    aria-expanded={addDraftOpen}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                      addDraftOpen
+                        ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
+                        : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
+                    }`}
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>{addItemLabel}</span>
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
 
           {addDraftOpen && onCreateDraft && (
             <div className="border-b border-[var(--rh-border)] bg-[var(--rh-surface-2)]/45 px-5 py-3 text-xs">
@@ -1094,7 +1153,11 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                 onChange={(e) => setNewDraftBody(e.target.value)}
                 rows={2}
                 autoFocus
-                placeholder="Write a private draft comment… (Cmd/Ctrl+Enter to save)"
+                placeholder={
+                  localTarget
+                    ? 'Write a local review note… (Cmd/Ctrl+Enter to save)'
+                    : 'Write a private draft comment… (Cmd/Ctrl+Enter to save)'
+                }
                 onKeyDown={(e) => {
                   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                     e.preventDefault();
@@ -1129,7 +1192,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                   onClick={() => void handleSubmitNewDraft()}
                   className="rounded-md bg-[var(--rh-btn-primary-bg)] px-2.5 py-1 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] disabled:opacity-40"
                 >
-                  Add Draft
+                  {addItemLabel}
                 </button>
               </div>
             </div>
@@ -1137,7 +1200,17 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
 
           {drafts.length === 0 ? (
             <div className="px-5 py-4 text-xs text-[var(--rh-muted)]">
-              No local draft comments yet. Run AI review, click line numbers in Files to quote to AI, or click <strong>+ Add Draft</strong> above.
+              {localTarget ? (
+                <>
+                  No findings yet. Click line numbers in Files to quote to AI, or click{' '}
+                  <strong>+ Add Note</strong> above.
+                </>
+              ) : (
+                <>
+                  No local draft comments yet. Click line numbers in Files to quote to AI, or click{' '}
+                  <strong>+ Add Draft</strong> above.
+                </>
+              )}
             </div>
           ) : (
             <>
@@ -1310,6 +1383,35 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
             </>
           )}
         </section>
+        ) : (
+          !anyRunning && (files.length > 0 || canAddManualItem) && (
+            <div className="flex flex-wrap items-center justify-center gap-2 text-[11.5px] text-[var(--rh-muted)]">
+              {files.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onJumpToFiles}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                >
+                  <span>Browse {files.length} changed {files.length === 1 ? 'file' : 'files'}</span>
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+              )}
+              {files.length > 0 && canAddManualItem && (
+                <span className="opacity-40">·</span>
+              )}
+              {canAddManualItem && (
+                <button
+                  type="button"
+                  onClick={() => setAddDraftOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Add manual {localTarget ? 'note' : 'draft'}</span>
+                </button>
+              )}
+            </div>
+          )
+        )}
       </div>
     </div>
   );

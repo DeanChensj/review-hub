@@ -1,4 +1,5 @@
 import type { InboxScope } from '@review-hub/shared';
+import { useMemo } from 'react';
 import {
   CheckCircle2,
   ExternalLink,
@@ -28,6 +29,11 @@ import { TargetDetailHeader } from './components/TargetDetailHeader.js';
 import { useInboxTriage } from './hooks/useInboxTriage.js';
 import { useReviewHub } from './hooks/useReviewHub.js';
 import { isLocalBundle, isStaticDemoMode } from './lib/api.js';
+import {
+  hasReviewReportContent,
+  shouldHideToolbarRunButton,
+  stripRedundantReportHeader,
+} from './lib/report.js';
 
 const HEADER_SCOPES: Array<{ value: InboxScope; label: string }> = [
   { value: 'all', label: 'All' },
@@ -70,6 +76,54 @@ export function App() {
     : hub.verdict === 'Needs Work'
       ? 'REQUEST_CHANGES'
       : 'COMMENT';
+  const reportVerdict =
+    hub.crossCheckResult?.combinedVerdict ??
+    hub.reportSession?.verdict ??
+    hub.bundle?.localState?.latestVerdict ??
+    null;
+  const reportRisk =
+    hub.crossCheckResult?.combinedRisk ??
+    hub.reportSession?.risk ??
+    hub.bundle?.localState?.latestRisk ??
+    null;
+  const reportSummary =
+    hub.reportSession?.summary ?? hub.bundle?.localState?.latestSummary ?? null;
+  const cleanedWalkthrough = useMemo(
+    () =>
+      hub.reportSession?.walkthroughMarkdown
+        ? stripRedundantReportHeader(hub.reportSession.walkthroughMarkdown, {
+            summary: reportSummary,
+            verdict: reportVerdict,
+            risk: reportRisk,
+          })
+        : '',
+    [
+      hub.reportSession?.walkthroughMarkdown,
+      reportSummary,
+      reportVerdict,
+      reportRisk,
+    ],
+  );
+  const reportHasBody = hasReviewReportContent({
+    verdict: reportVerdict,
+    summary: reportSummary,
+    cleanedWalkthrough,
+    sessionMode: hub.reportSession?.mode,
+    traceCount: hub.combinedTraceItems.length,
+    contextSourceCount: hub.reportSession?.contextSources?.length ?? 0,
+  });
+  const hideToolbarRunButton =
+    Boolean(hub.bundle) &&
+    shouldHideToolbarRunButton({
+      activeTab: hub.activeTab,
+      hasReportBody: reportHasBody,
+      isRunning: hub.isReviewRunning,
+      crossCheckRunning: hub.crossCheckRunning,
+      hasError: Boolean(
+        hub.reportSession?.status === 'failed' || hub.currentJobError,
+      ),
+      localChangedFiles: localBundle ? localBundle.target.changedFiles : null,
+    });
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[var(--rh-bg)] text-[var(--rh-text)]">
@@ -123,9 +177,14 @@ export function App() {
               <span className="inline-flex min-w-0 items-center gap-1 rounded-md bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--rh-text-secondary)]">
                 <GitBranch className="h-3 w-3 shrink-0 text-[var(--rh-muted)]" />
                 <span className="max-w-[200px] truncate">{localBundle.target.branch}</span>
-                {!localBundle.target.isDefaultBranch && (
+                {!localBundle.target.isDefaultBranch &&
+                localBundle.target.diffMode === 'branch' ? (
                   <span className="shrink-0 text-[var(--rh-muted)]">
                     ← {localBundle.target.baseRef}
+                  </span>
+                ) : (
+                  <span className="shrink-0 text-[var(--rh-muted)]">
+                    · {localBundle.target.diffMode === 'staged' ? 'Staged' : 'Uncommitted'}
                   </span>
                 )}
               </span>
@@ -411,6 +470,17 @@ export function App() {
                   hub.isChatRunning ||
                   hub.crossCheckRunning
                 }
+                localRefs={
+                  localBundle
+                    ? (hub.localRefsByWorkspace[localBundle.target.workspaceId] ?? [])
+                    : []
+                }
+                localRefsLoading={hub.localRefsLoading}
+                bundleLoading={hub.bundleLoading}
+                onEnsureLocalRefs={hub.ensureLocalRefsLoaded}
+                onChangeLocalDiffMode={hub.handleChangeLocalDiffMode}
+                onChangeLocalBaseRef={hub.handleChangeLocalBaseRef}
+                onRefreshLocalTarget={hub.handleRefreshLocalTarget}
                 onToggleStar={(starred) => {
                   if (prBundle) {
                     void hub.handleToggleStar(
@@ -463,22 +533,12 @@ export function App() {
               lastReviewedSha={hub.bundle.deltaInfo?.lastReviewedSha ?? null}
               onVerifyFixes={hub.handleVerifyFixes}
               onRunReview={hub.handleRunReview}
+              hasReport={reportHasBody}
+              hidePrimaryRunButton={hideToolbarRunButton}
               reviewFocus={hub.reviewFocus}
               onChangeReviewFocus={hub.handleChangeReviewFocus}
               onCancelReview={hub.handleCancelActive}
               onRunCrossCheck={hub.handleRunCrossCheck}
-              localTarget={localBundle?.target ?? null}
-              localRefs={
-                localBundle
-                  ? (hub.localRefsByWorkspace[localBundle.target.workspaceId] ?? [])
-                  : []
-              }
-              localRefsLoading={hub.localRefsLoading}
-              bundleLoading={hub.bundleLoading}
-              onEnsureLocalRefs={hub.ensureLocalRefsLoaded}
-              onChangeLocalDiffMode={hub.handleChangeLocalDiffMode}
-              onChangeLocalBaseRef={hub.handleChangeLocalBaseRef}
-              onRefreshLocalTarget={hub.handleRefreshLocalTarget}
               canCopyReport={Boolean(
                 hub.reportSession?.walkthroughMarkdown ||
                   hub.reportSession?.summary ||
@@ -574,25 +634,40 @@ export function App() {
               onRemoveQuote={hub.handleRemoveQuote}
               onClearQuotes={hub.handleClearQuotes}
               inlineAction={
-                !localBundle && !showStickyBar ? (
-                  <button
-                    type="button"
-                    onClick={() => hub.setPublishMode('publish')}
-                    className="inline-flex h-[32px] shrink-0 items-center gap-1.5 rounded-md bg-[var(--rh-btn-publish-bg)] px-3 text-xs font-medium text-[var(--rh-btn-publish-text)] transition hover:bg-[var(--rh-btn-publish-hover)] active:translate-y-[0.5px]"
-                  >
-                    {isLgtmApprove ? (
-                      <>
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Approve PR
-                      </>
-                    ) : (
-                      <>
-                        <Send className="h-3 w-3" />
-                        Publish Review
-                      </>
-                    )}
-                  </button>
-                ) : undefined
+                !localBundle && !showStickyBar
+                  ? reportHasBody
+                    ? (
+                        <button
+                          type="button"
+                          onClick={() => hub.setPublishMode('publish')}
+                          className="inline-flex h-[32px] shrink-0 items-center gap-1.5 rounded-md bg-[var(--rh-btn-publish-bg)] px-3 text-xs font-medium text-[var(--rh-btn-publish-text)] transition hover:bg-[var(--rh-btn-publish-hover)] active:translate-y-[0.5px]"
+                        >
+                          {isLgtmApprove ? (
+                            <>
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Approve PR
+                            </>
+                          ) : (
+                            <>
+                              <Send className="h-3 w-3" />
+                              Publish Review
+                            </>
+                          )}
+                        </button>
+                      )
+                    : hub.activeTab === 'files'
+                      ? (
+                          <button
+                            type="button"
+                            onClick={() => hub.setPublishMode('publish')}
+                            className="inline-flex h-[32px] shrink-0 items-center gap-1.5 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] px-3 text-xs font-medium text-[var(--rh-text-secondary)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                          >
+                            <Send className="h-3 w-3" />
+                            Publish Review
+                          </button>
+                        )
+                      : undefined
+                  : undefined
               }
               onSendMessage={hub.handleSendChat}
               onCancel={hub.handleCancelActive}
