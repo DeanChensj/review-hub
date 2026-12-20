@@ -37,45 +37,45 @@
 </p>
 
 <p align="center">
-  <img src="./docs/assets/demo.gif" width="840" alt="Review Hub 演示动图：筛选待审 PR 收件箱、查看带改动前后流程图的 AI 报告、在语法高亮 Diff 中用 #1/#2 引用代码行追问 AI、在独立对话页查看多轮问答，以及确认后安全发布到 GitHub" />
+  <img src="./docs/assets/demo.gif" width="840" alt="Review Hub 演示动图：宽屏双栏报告（改动前后流程图与带置信度分数的 Action Plan Checklist）、在语法高亮 Diff 中用 #1/#2 引用代码行追问 AI、在 Conversation 对话页展开终端续聊命令、导出离线单文件 HTML 报告，以及确认后安全发布到 GitHub" />
 </p>
 
 <table>
   <tbody>
     <tr valign="top">
       <td align="center" width="50%">
-        <strong>PR 收件箱、多引擎互查与流程图</strong><br />
-        <sub>筛选待审队列、对照 Codex + Agy 共识结论，直接查看改动前后流程图</sub>
+        <strong>宽屏双栏报告、流程图与清单</strong><br />
+        <sub>左侧阅读报告与改动前后流程图，右侧对照按严重度排序、带置信度的草稿清单</sub>
       </td>
       <td align="center" width="50%">
         <strong>语法高亮 Diff、模型对照与 <code>#1/#2</code> 引用追问</strong><br />
-        <sub>行内展开多模型原话切换草稿，直接引用代码片段挂到底部追问 AI</sub>
+        <sub>行内展开多模型原话切换草稿，带置信度徽章，引用代码直接挂到底部追问 AI</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub 界面：待审筛选栏、搜索、新提交 Delta 提醒、Codex + Agy 多引擎共识栏、加载的评审规范、总结报告及改动前后 Mermaid 流程图" />
+        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub 宽屏双栏报告界面：品牌 Logo、待审筛选栏、Delta 提醒、关联 Issue、总结报告与改动前后 Mermaid 流程图、按严重度排序并带 96%/92%/86% 置信度徽章的 Action Plan Checklist、HTML 导出按钮与底部统一操作栏" />
       </td>
       <td align="center" width="50%">
-        <img src="./docs/assets/diff-drafts.png" width="420" alt="语法高亮 Diff 视图：行内 Consensus 私人草稿展开对比 codex 与 agy 原话、第二条阻塞草稿，以及底部 AI 输入框上方的 #1/#2 编号引用卡片与追问问题" />
+        <img src="./docs/assets/diff-drafts.png" width="420" alt="语法高亮 Diff 视图：行内 Consensus 私人草稿（96%）展开对比 codex 与 agy 原话、第二条阻塞草稿（92%），以及底部统一 AI 对话栏上方的 #1/#2 编号引用卡片与追问问题" />
       </td>
     </tr>
     <tr valign="top">
       <td align="center" width="50%">
-        <strong>独立 PR 对话页与终端续聊</strong><br />
-        <sub>按轮次归档多轮问答，展开即可一键复制终端续聊命令与只读工作区路径</sub>
+        <strong>离线单文件 HTML 报告</strong><br />
+        <sub>零依赖导出可分享的交互式 <code>.html</code>（UI 或 <code>--html</code>），内置深色模式与 Diff 上下文</sub>
       </td>
       <td align="center" width="50%">
         <strong>复核修复与确认后安全发布</strong><br />
-        <sub>自动标出 AI 验证已修复的讨论线程，核对草稿后再一次性发往 GitHub</sub>
+        <sub>发布前核对启用草稿、head SHA 与 AI 已验证修复线程，防误发与覆盖</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="./docs/assets/conversation.png" width="420" alt="独立的 Conversation 对话页：展开终端续聊命令、Session ID 与只读 worktree 路径，展示三轮追问对话与右侧轮次导航" />
+        <img src="./docs/assets/html-report.png" width="420" alt="Review Hub 导出的离线单文件 HTML 报告：品牌 Logo 顶栏、深色模式与打印/PDF 按钮、统计概览（2 阻塞、1 建议、平均置信度 91%）、执行摘要以及带行内 Diff 片段与置信度分数的 Findings 列表" />
       </td>
       <td align="center" width="50%">
-        <img src="./docs/assets/delta-publish.png" width="420" alt="发布 GitHub Review 确认弹窗，核对启用的草稿与 AI 已验证修复的讨论线程" />
+        <img src="./docs/assets/delta-publish.png" width="420" alt="发布 GitHub Review 确认弹窗：展示目标 head SHA、启用的行内草稿与 AI 已验证修复的讨论线程" />
       </td>
     </tr>
   </tbody>
@@ -86,10 +86,12 @@
 ## 为什么做 Review Hub
 
 - **草稿留在本地** — AI 生成的总结、行内评论与追问记录全部保存在本机。你可以先筛选删改、调整语气，只有确认后的内容才会发往 GitHub，避免机器评论在团队 PR 中制造噪音。
-- **推送前本地自审（Local Self-Review）** — 无需 GitHub 登录，直接用 `review-hub local` 审阅本地分支、关联 worktree、未提交或暂存（staged）改动。同样支持 Cross-Check、`#1/#2` 引用追问、Delta 复核，并可一键 **Copy Fix Prompt** 把筛选后的修复清单交回你的 Coding Agent。
+- **推送前本地自审（Local Self-Review）** — 无需 GitHub 登录，直接用 `review-hub local` 审阅本地分支、关联 worktree、未提交或暂存（staged）改动。同样支持 Cross-Check、`#1/#2` 引用追问、Delta 复核，并可一键 **Copy Fix Prompt**（在 **My PRs** 中也可把未解决的 GitHub 审阅线程一并打包）把筛选后的修复清单交回你的 Coding Agent。
+- **高信噪比默认规范与自适应深度** — 内置[默认评审规范](./docs/DEFAULT_REVIEW_SKILL.md)（可通过 `~/.review-hub/REVIEW.md` 全局覆盖），配合 `80%` 置信度门控过滤低价值吹毛求疵，并按 PR 规模与风险自动切换 `Compact` / `Standard` / `Deep` 报告深度。
+- **可分享的离线单文件 HTML 报告** — 可从界面工具栏 **HTML** 菜单或 CLI `--html` 把任意 PR 或本地自审导出为零依赖的独立 `.html` 文件，内嵌 Mermaid 流程图、行内 Diff 上下文、深色模式与打印/PDF 支持，无需启动服务即可打开。
 - **复用本机工具** — 直接调用已安装的 Claude Code、Codex、Antigravity 等本地 CLI 与现有 GitHub 登录态，无需注册第三方账号，也没有额外的 API 或订阅费用。
 - **独立只读环境** — 后台会自动为 PR 检出独立的只读副本，并载入仓库自带的评审规范。你当前正在开发的分支和未提交改动不受影响，AI 也无法修改文件或执行危险命令。
-- **看清待审队列与代码脉络** — 按 `Needs Review`、`Waiting`、`Approved` 理清手头的 PR，支持同时跑多个审阅；报告会自动画出改动前后流程图，Diff 里也能带语法高亮直接看改动、引用代码向 AI 追问。
+- **看清待审队列与代码脉络** — 按 `Needs Review`、`Waiting`、`Approved` 理清手头的 PR，支持同时跑多个审阅；宽屏下左看报告与改动前后流程图、右看按严重度排序的 Action Plan Checklist，Diff 里也能带语法高亮直接引用代码向 AI 追问，并可在 **`Conversation`** 标签页多轮续聊及一键复制终端恢复命令。
 - **多引擎交叉验证** — 让两个以上模型一起审同一个 PR：共同指出的问题自动合并排在前面，并保留各自的原话方便对照，一眼分辨真实 Bug 和模型幻觉。
 - **增量复核新提交** — 作者推送新提交后自动提示变更，只聚焦新增改动与未关闭的讨论，快速确认之前提出的问题是否已修复。
 
@@ -111,6 +113,7 @@ Review Hub 在你本机 `127.0.0.1` 上启动一个轻量的 Node.js 守护进�
 | **Gemini CLI** (`gemini --acp`) | 内置 ACP 预设 | 自动探测只读 ACP 审阅、Cross-Check、追问对话 | **已就绪** |
 | **OpenCode** (`opencode acp`) | 内置 ACP 预设 | 自动探测只读 ACP 审阅、Cross-Check、追问对话 | **已就绪** |
 | **GitHub Copilot CLI** (`copilot --acp`) | 内置 ACP 预设 | 自动探测只读 ACP 审阅、Cross-Check、追问对话 | **已就绪** |
+| **DeepSeek Harness** (`dsh --profile acp`) | 内置 ACP 预设 | 自动探测只读 ACP 审阅、Cross-Check、追问对话 | **已就绪** |
 | **自定义 ACP CLI** | 配置里的 `customAcpHarnesses` | 接入任意兼容 ACP 协议的编码 Agent CLI | **已就绪** |
 | **GitHub** | 本机 `gh` 登录态 + REST / GraphQL | 多仓库收件箱、Diff 行号校验、`PENDING` 与正式发布、线程 Resolve | **已就绪** |
 | **本地 Git 与 Worktree**（`review-hub local`） | 本地 git diff（`branch` / `uncommitted` / `staged`） | 无需 `gh` 登录的自审、自动发现有改动的 worktree、Cross-Check、Delta Verify、**Copy Fix Prompt** | **已就绪** |
@@ -120,7 +123,7 @@ Review Hub 在你本机 `127.0.0.1` 上启动一个轻量的 Node.js 守护进�
 
 ## 快速开始
 
-**环境要求：** Node.js `>= 22.0.0`（使用内置 `node:sqlite`，零 C++ 原生编译）、`git`、至少一个本地 Agent CLI（`claude`、`codex`、`agy`、`gemini`、`opencode`、`copilot` 或自定义 ACP），以及已完成 `gh auth login` 的 GitHub CLI（仅使用本地自审时可选）。
+**环境要求：** Node.js `>= 22.0.0`（使用内置 `node:sqlite`，零 C++ 原生编译）、`git`、至少一个本地 Agent CLI（`claude`、`codex`、`agy`、`gemini`、`opencode`、`copilot`、`dsh` 或自定义 ACP），以及已完成 `gh auth login` 的 GitHub CLI（仅使用本地自审时可选）。
 
 ```bash
 # 无需登录 gh 或安装 Agent，先用内置模拟数据秒起体验
@@ -160,11 +163,12 @@ npm start
 | 命令 | 说明 |
 | :--- | :--- |
 | `review-hub [serve] [--port <n>] [--no-open] [--demo]` | 启动本地服务与 Web UI（默认端口 `4317`；在仓库内启动时自动发现当前 git 仓库与 worktree；macOS 与 Linux 默认自动打开浏览器，传入 `--no-open` 可关闭；`--demo` 使用内置模拟数据体验） |
-| `review-hub local [path] [--base <ref>] [--branch\|--uncommitted\|--staged] [--cli] [--harness <id>] [--model <id>] [--port <n>] [--no-open]` | 对本地仓库 / worktree 打开本地自审界面（传入 `--cli` 可在终端无头运行）——在有领先提交的特性分支默认 `Branch` 模式，在默认分支默认 `Uncommitted` 模式 |
+| `review-hub local [path] [--base <ref>] [--branch\|--uncommitted\|--staged] [--cli] [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open] [--port <n>] [--no-open]` | 对本地仓库 / worktree 打开本地自审界面（传入 `--cli` 可在终端无头运行）——在有领先提交的特性分支默认 `Branch` 模式，在默认分支默认 `Uncommitted` 模式 |
 | `review-hub doctor` | 检查 `gh` 登录态与本机可用的编码 Agent 引擎 |
 | `review-hub inbox [--limit <n>] [--scope <all\|requested\|my_repos\|authored>]` | 在终端列出 GitHub PR 收件箱 |
-| `review-hub pr <url\|owner/repo#num> [--harness <id>] [--model <id>]` | 对指定 PR 运行一次单引擎 AI Review |
-| `review-hub verify <url\|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>]` | 运行增量 Delta Verify Fixes 修复核验 |
+| `review-hub pr <url\|owner/repo#num> [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open]` | 对指定 PR 运行一次单引擎 AI Review（可选导出离线 HTML 报告） |
+| `review-hub verify <url\|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open]` | 运行增量 Delta Verify Fixes 修复核验（可选导出离线 HTML 报告） |
+| `review-hub skill [--init] [--force]` | 打印内置默认评审规范，或初始化/覆盖 `~/.review-hub/REVIEW.md` |
 | `review-hub stats` | 打印本地各引擎采纳精度统计 |
 | `review-hub --version` / `-v` | 打印 CLI 版本号 |
 
@@ -184,7 +188,7 @@ npm start
 
 ### 配置说明（`~/.review-hub/config.json`）
 
-本地状态、裸仓库缓存、游离 worktree、SQLite 数据库与配置默认都在 `~/.review-hub/`（可用 `REVIEW_HUB_HOME` 改目录）。需要自定义引擎路径或超时时间时，也可配 `harnessCommands`（`REVIEW_HUB_<ID>_BIN`）和 `REVIEW_HUB_IDLE_TIMEOUT_MS`。
+本地状态、裸仓库缓存、游离 worktree、SQLite 数据库与配置默认都在 `~/.review-hub/`（可用 `REVIEW_HUB_HOME` 改目录）。如需全局覆盖内置[默认评审规范](./docs/DEFAULT_REVIEW_SKILL.md)，可运行 `review-hub skill --init` 生成 `~/.review-hub/REVIEW.md`。需要自定义引擎路径或超时时间时，也可配 `harnessCommands`（`REVIEW_HUB_<ID>_BIN`）和 `REVIEW_HUB_IDLE_TIMEOUT_MS`。
 
 ```json
 {
@@ -230,9 +234,9 @@ npm run test:watch  # 以监听模式运行 Vitest
 ## 日常审阅流程
 
 1. **先理清要审的 PR** — 在收件箱里按 `Needs Review`、`Waiting`、`Approved` 筛选，也能直接看本机改动的 git 工作区，PR 多时还可以批量跑一轮初审。
-2. **看 AI 报告与流程图** — 按 `r` 启动审阅（或开 **Compare** 让多引擎互查），快速过一遍总结、改动前后流程图和 **Action Plan Checklist**。
-3. **在代码里改草稿、随时追问** — 切到 `Files` 看语法高亮 Diff，悬停代码行就能引用给 AI 或写条私人草稿；共识草稿可展开对比不同模型的原话，想深挖就在 **`Conversation`** 标签页继续聊。
-4. **确认后发布，或复制修复指令** — 审自己本地代码时点 **Copy Fix Prompt** 交给 Coding Agent 改；审团队 PR 时在弹窗里核对一遍草稿和已修复讨论，没问题再正式发往 GitHub。
+2. **看 AI 报告、流程图与清单** — 可按需填写 **Pre-Review Focus** 审前关注点，按 `r` 启动审阅（或开 **Compare** 让多引擎互查），在双栏视图里对照总结、改动前后流程图和带置信度的 **Action Plan Checklist**。
+3. **在代码里改草稿、随时追问** — 切到 `Files` 看语法高亮 Diff，悬停代码行就能引用给 AI 或写条私人草稿；共识草稿可展开对比不同模型的原话，想深挖就在 **`Conversation`** 标签页继续聊（支持一键复制终端续聊命令）。
+4. **导出报告、复制修复指令或安全发布** — 可导出离线单文件 `.html` 报告分享归档；审自己本地代码时点 **Copy Fix Prompt** 交给 Coding Agent 改（**My PRs** 中也可合并未解决 GitHub 线程）；审团队 PR 时在弹窗里核对草稿、head SHA 与已修复讨论后再正式发往 GitHub。
 
 ---
 
@@ -243,6 +247,7 @@ Review Hub 从架构层确保你的代码与审阅草稿只留在自己的机器
 - **只在本机运行** — 服务严格监听 `127.0.0.1`，所有接口都要求每次启动随机生成的 Bearer Token，并校验请求来源。
 - **Agent 全程只读** — 所有模型都以只读模式运行（GitHub PR 在隔离的游离 worktree 里跑），默认拦截写文件和危险命令。
 - **隔离外部输入，不拼 Shell 命令** — PR 里的外部文本和 Diff 会和提示词指令隔离开，防 Prompt 注入；所有 `git`、`gh` 和 Agent 调用都用参数数组执行。
+- **发布防呆保护** — 发布前校验 PR head SHA 是否漂移，若 GitHub 上已存在 `PENDING` Review 会弹窗要求明确确认覆盖，并标出过期报告以防误发。
 - **防卡死，零外部遥测** — 如果 Agent 长时间没响应会自动超时，可一键重试或换个引擎；采纳率统计只存在本机 SQLite（`review-hub stats`），绝不外发。
 
 ---

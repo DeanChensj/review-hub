@@ -74,7 +74,7 @@ export function createDefaultHarnessRegistry(
   );
 
   registry.register(createAgyHarnessDriver({ command: agyCommand }));
-  registry.register(new ClaudeHarnessDriver({ command: claudeCommand }));
+  registry.register(new ClaudeHarnessDriver({ command: claudeCommand, env }));
   registry.register(new CodexHarnessDriver({ command: codexCommand }));
   registry.register(createGeminiHarnessDriver({ command: geminiCommand }));
   registry.register(createOpenCodeHarnessDriver({ command: opencodeCommand }));
