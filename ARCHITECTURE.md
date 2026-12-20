@@ -100,7 +100,7 @@ packages/
         ├── TargetDetailHeader.tsx # Calm 2-row PR/Local triage header (size, `Conflict` & clickable failed CI checks, metadata strip, session copy, Star)
         ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, HTML export menu, Copy report, Local context pill, single Engine/Model/Pre-Review Focus/Compare popover, Run Review / Verify Fixes
         ├── ModelSelector.tsx   # Lazy-loaded native model select with L2 Custom model fallback
-        ├── ReviewReportView.tsx# Persistent failure recovery banner (`Retry` / `Switch Engine`), verdict/risk/Delta cards, Cross-Check consensus, single tool trace, Action Plan w/ severity & confidence filters
+        ├── ReviewReportView.tsx# Persistent failure recovery banner (`Retry` / `Switch Engine`), verdict/risk/Delta cards, Cross-Check consensus, merged context/tool-trace inline strip, Action Plan w/ severity-first sorting & filters
         ├── ConversationTurnRail.tsx # Floating right-edge conversation turn progress tick rail (`N/M`) with hover mini-TOC popover
         ├── RichMarkdown.tsx    # Safe Markdown + themed Mermaid diagram cards (Before/After side-by-side palette) with Expand zoom/pan lightbox, Source & Copy toolbar
         ├── SplitView.tsx       # Diff viewport container
