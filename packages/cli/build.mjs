@@ -41,11 +41,11 @@ async function main() {
       'https://raw.githubusercontent.com/DeanChensj/review-hub/main/docs/assets/',
     )
     .replace(
-      /href="\.\/(LICENSE|AGENTS\.md|ARCHITECTURE\.md|README\.zh-CN\.md)"/g,
+      /href="\.\/(LICENSE|AGENTS\.md|ARCHITECTURE\.md|README\.zh-CN\.md|docs\/DEFAULT_REVIEW_SKILL\.md)"/g,
       'href="https://github.com/DeanChensj/review-hub/blob/main/$1"',
     )
     .replace(
-      /\]\(\.\/(LICENSE|AGENTS\.md|ARCHITECTURE\.md|README\.zh-CN\.md)\)/g,
+      /\]\(\.\/(LICENSE|AGENTS\.md|ARCHITECTURE\.md|README\.zh-CN\.md|docs\/DEFAULT_REVIEW_SKILL\.md)\)/g,
       '](https://github.com/DeanChensj/review-hub/blob/main/$1)',
     );
   await fs.writeFile(path.join(cliDir, 'README.md'), npmReadme, 'utf8');

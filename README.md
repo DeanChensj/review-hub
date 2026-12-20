@@ -37,45 +37,45 @@
 </p>
 
 <p align="center">
-  <img src="./docs/assets/demo.gif" width="840" alt="Animated walkthrough of Review Hub: filtering the PR inbox, reading an AI walkthrough with a before/after flow diagram, quoting lines from a syntax-highlighted diff into AI chat, following up in a dedicated Conversation tab, and confirming drafts before publishing to GitHub" />
+  <img src="./docs/assets/demo.gif" width="840" alt="Animated walkthrough of Review Hub: widescreen two-column report with a before/after flow diagram and confidence-scored Action Plan Checklist, quoting lines from a syntax-highlighted diff into AI chat, following up in the Conversation tab with terminal CLI resume, exporting a standalone offline HTML report, and confirming drafts before publishing to GitHub" />
 </p>
 
 <table>
   <tbody>
     <tr valign="top">
       <td align="center" width="50%">
-        <strong>PR Inbox, Cross-Check &amp; Flow Diagram</strong><br />
-        <sub>Filter your queue, compare Codex + Agy consensus &amp; inspect before/after flows</sub>
+        <strong>Two-Column Report, Flowchart &amp; Checklist</strong><br />
+        <sub>Widescreen walkthrough + before/after flow next to severity-sorted, confidence-scored drafts</sub>
       </td>
       <td align="center" width="50%">
         <strong>Rich Diff, Consensus &amp; <code>#1/#2</code> Quote to AI</strong><br />
-        <sub>Syntax-highlighted diffs, agent wording comparison &amp; numbered quotes for chat</sub>
+        <sub>Syntax-highlighted diffs, agent wording comparison, confidence scores &amp; numbered quotes</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub showing the PR inbox filter bar, search, Delta badge, Compare (codex + agy) consensus breakdown, loaded review context, walkthrough, and before/after Mermaid flow diagram" />
+        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub widescreen two-column report with brand logo, PR inbox filter bar, Delta badge, linked issue, walkthrough, before/after Mermaid flow diagram, severity-sorted Action Plan Checklist with confidence badges (96%, 92%, 86%), HTML export menu, and unified bottom dock" />
       </td>
       <td align="center" width="50%">
-        <img src="./docs/assets/diff-drafts.png" width="420" alt="Syntax-highlighted diff with an inline Consensus private draft comparing codex and agy original wordings, a second blocking draft, and #1/#2 numbered quote cards with a question typed into the bottom AI chat bar" />
+        <img src="./docs/assets/diff-drafts.png" width="420" alt="Syntax-highlighted diff with an inline Consensus private draft (96%) comparing codex and agy original wordings, a second blocking draft (92%), #1/#2 numbered quote cards with a question typed into the unified bottom AI chat dock" />
       </td>
     </tr>
     <tr valign="top">
       <td align="center" width="50%">
-        <strong>Dedicated PR Chat &amp; CLI Resume</strong><br />
-        <sub>Multi-turn Q&amp;A per PR with expandable terminal resume command &amp; worktree info</sub>
+        <strong>Standalone Offline HTML Report</strong><br />
+        <sub>Zero-dependency shareable <code>.html</code> export (UI or <code>--html</code>) with dark mode &amp; diff context</sub>
       </td>
       <td align="center" width="50%">
         <strong>Verify Fixes &amp; Safe Publish</strong><br />
-        <sub>Check enabled drafts &amp; AI-verified resolved threads before posting to GitHub</sub>
+        <sub>Check enabled drafts, head SHA, AI-verified resolved threads &amp; guardrails before posting</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="./docs/assets/conversation.png" width="420" alt="Dedicated Conversation tab with expanded session resume command, session ID, read-only worktree path, three Q&A turns, and turn navigation rail" />
+        <img src="./docs/assets/html-report.png" width="420" alt="Standalone offline HTML review report exported from Review Hub with brand logo, dark mode and PDF buttons, snapshot metrics (2 blocking, 1 nit, 91% avg confidence), executive summary, and confidence-scored findings with inline diff snippets" />
       </td>
       <td align="center" width="50%">
-        <img src="./docs/assets/delta-publish.png" width="420" alt="Publish GitHub Review confirmation modal listing enabled inline drafts and an AI-verified fixed thread" />
+        <img src="./docs/assets/delta-publish.png" width="420" alt="Publish GitHub Review confirmation modal displaying target head SHA, enabled inline drafts, and an AI-verified fixed thread" />
       </td>
     </tr>
   </tbody>
@@ -86,10 +86,12 @@
 ## Why Review Hub?
 
 - **Private drafts by default** — AI summaries, inline comments, and follow-up chats stay strictly on your machine. Edit, trim, or rewrite them in your own voice—nothing reaches GitHub until you explicitly publish, keeping bot noise out of team PRs.
-- **Local self-review before you push** — Review your own local git branches, linked worktrees, and uncommitted or staged changes (`review-hub local`) with zero GitHub auth required. Run Cross-Check, quote lines, verify fixes as you iterate, and click **Copy Fix Prompt** to hand curated fixes straight back to your coding agent.
+- **Local self-review before you push** — Review your own local git branches, linked worktrees, and uncommitted or staged changes (`review-hub local`) with zero GitHub auth required. Run Cross-Check, quote lines, verify fixes as you iterate, and click **Copy Fix Prompt** (which can also bundle unresolved GitHub reviewer threads on **My PRs**) to hand curated fixes straight back to your coding agent.
+- **High-signal defaults &amp; adaptive depth** — Ships with a built-in [default review skill](./docs/DEFAULT_REVIEW_SKILL.md) (override globally via `~/.review-hub/REVIEW.md`), an `80%` confidence gate that filters low-signal nitpicks, and automatic `Compact` / `Standard` / `Deep` walkthrough depth based on PR size and risk.
+- **Shareable offline HTML reports** — Export any PR or local self-review as a single zero-dependency interactive `.html` file (from the toolbar **HTML** menu or CLI `--html`) with embedded Mermaid diagrams, inline diff context, dark mode, and print/PDF support — no running server required.
 - **Bring your own tools** — Runs directly on the local CLIs you already use (`claude`, `codex`, `agy`, and other ACP agents) alongside your existing `gh` login. No third-party cloud accounts or extra API markups.
 - **Isolated read-only workspace** — Checks out each PR into a separate read-only copy in the background and loads your repo's review guidelines automatically. Your active branch and uncommitted work stay untouched, with file writes and destructive commands blocked.
-- **Stay on top of your queue and diffs** — Filter PRs by `Needs Review`, `Waiting`, or `Approved` and run reviews in parallel; read walkthroughs with before/after flow diagrams, then inspect syntax-highlighted diffs and quote lines straight into chat.
+- **Stay on top of your queue and diffs** — Filter PRs by `Needs Review`, `Waiting`, or `Approved` and run reviews in parallel; read walkthroughs with before/after flow diagrams next to a severity-sorted Action Plan Checklist, inspect syntax-highlighted diffs, quote lines straight into chat, and follow up in a dedicated **`Conversation`** tab with one-click CLI resume.
 - **Multi-agent cross-check** — Run two or more engines on the same PR at once. Issues they agree on merge to the top while keeping each engine's original wording, making real bugs easy to separate from noise.
 - **Incremental fix verification** — When an author pushes follow-up commits, Review Hub highlights the update, scopes the check to new changes and open discussions, and verifies whether earlier feedback was actually resolved.
 
@@ -160,11 +162,12 @@ Optional: link `review-hub` globally so you can run it from any repository: `npm
 | Command | Description |
 | :--- | :--- |
 | `review-hub [serve] [--port <n>] [--no-open] [--demo]` | Start localhost daemon & UI (default port: `4317`; auto-discovers the current git repo/worktrees when run inside a repository; auto-opens browser on macOS and Linux unless `--no-open`; `--demo` launches with simulated PRs & streams) |
-| `review-hub local [path] [--base <ref>] [--branch\|--uncommitted\|--staged] [--cli] [--harness <id>] [--model <id>] [--port <n>] [--no-open]` | Open Local Self-Review in the cockpit (or run headless in terminal with `--cli`) for a local repo/worktree — defaults to `Branch` on feature branches with commits ahead, or `Uncommitted` on the default branch |
+| `review-hub local [path] [--base <ref>] [--branch\|--uncommitted\|--staged] [--cli] [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open] [--port <n>] [--no-open]` | Open Local Self-Review in the cockpit (or run headless in terminal with `--cli`) for a local repo/worktree — defaults to `Branch` on feature branches with commits ahead, or `Uncommitted` on the default branch |
 | `review-hub doctor` | Check `gh` auth and detected coding agent harnesses |
 | `review-hub inbox [--limit <n>] [--scope <all\|requested\|my_repos\|authored>]` | List GitHub PRs in the terminal |
-| `review-hub pr <url\|owner/repo#num> [--harness <id>] [--model <id>]` | Run a single-PR AI review |
-| `review-hub verify <url\|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>]` | Run incremental Delta Verify Fixes |
+| `review-hub pr <url\|owner/repo#num> [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open]` | Run a single-PR AI review (optionally export a standalone offline HTML report) |
+| `review-hub verify <url\|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open]` | Run incremental Delta Verify Fixes (optionally export a standalone offline HTML report) |
+| `review-hub skill [--init] [--force]` | Print the built-in default review skill, or write/overwrite `~/.review-hub/REVIEW.md` |
 | `review-hub stats` | Print local per-harness precision stats |
 | `review-hub --version` / `-v` | Print CLI version |
 
@@ -184,7 +187,7 @@ Optional: link `review-hub` globally so you can run it from any repository: `npm
 
 ### Configuration (`~/.review-hub/config.json`)
 
-State, bare repo caches, detached worktrees, SQLite storage, and config live under `~/.review-hub/` by default (override with `REVIEW_HUB_HOME`). You can also override agent paths with `harnessCommands` (`REVIEW_HUB_<ID>_BIN`) or adjust idle timeouts via `REVIEW_HUB_IDLE_TIMEOUT_MS`.
+State, bare repo caches, detached worktrees, SQLite storage, and config live under `~/.review-hub/` by default (override with `REVIEW_HUB_HOME`). To customize the built-in [default review skill](./docs/DEFAULT_REVIEW_SKILL.md) globally, run `review-hub skill --init` to create `~/.review-hub/REVIEW.md`. You can also override agent paths with `harnessCommands` (`REVIEW_HUB_<ID>_BIN`) or adjust idle timeouts via `REVIEW_HUB_IDLE_TIMEOUT_MS`.
 
 ```json
 {
@@ -230,9 +233,9 @@ npm run test:watch  # Run Vitest in watch mode
 ## Workflow
 
 1. **Pick what needs your attention** — Filter your queue by `Needs Review`, `Waiting`, or `Approved`, inspect local git workspaces, or kick off a batch review when PRs pile up.
-2. **Scan the walkthrough & diagram** — Press `r` to review (or enable **Compare** for a second opinion) and read the summary, before/after flow diagram, and **Action Plan Checklist**.
-3. **Tweak drafts & ask follow-ups in context** — Jump to `Files` for syntax-highlighted diffs, hover any line to quote it or jot down a private draft, compare wording on consensus findings, and keep multi-turn questions in the **`Conversation`** tab.
-4. **Copy a Fix Prompt or publish cleanly** — Use **Copy Fix Prompt** for local self-reviews (and your own PRs), or double-check your enabled drafts and resolved threads in one modal before posting to GitHub.
+2. **Scan the walkthrough, diagram & checklist** — Optionally add a **Pre-Review Focus**, press `r` to review (or enable **Compare** for a second opinion), and read the summary, before/after flow diagram, and confidence-scored **Action Plan Checklist** side by side.
+3. **Tweak drafts & ask follow-ups in context** — Jump to `Files` for syntax-highlighted diffs, hover any line to quote it or jot down a private draft, compare wording on consensus findings, and keep multi-turn questions in the **`Conversation`** tab (with one-click CLI resume).
+4. **Export, copy a Fix Prompt, or publish safely** — Export a standalone offline `.html` report to share or archive, use **Copy Fix Prompt** for local self-reviews (or bundle unresolved GitHub threads on **My PRs**), or review enabled drafts, head SHA, and resolved threads before posting to GitHub.
 
 ---
 
@@ -243,6 +246,7 @@ Review Hub is designed to keep your code and review drafts on your own machine:
 - **Localhost only + per-session auth** — Binds strictly to `127.0.0.1` and guards every `/api/*` route with a random per-session Bearer token plus origin checks.
 - **Read-only agent execution** — Harnesses run read-only (in detached worktrees for GitHub PRs, or directly on your repo for local self-reviews), blocking file writes and destructive shell calls by default.
 - **Prompt & shell isolation** — External PR text and diffs are isolated from instructions to guard against prompt injection, and external CLIs run with argument arrays (`shell: false`) instead of shell interpolation.
+- **Publish safety guardrails** — Checks for PR head SHA drift before posting, warns before replacing an existing GitHub `PENDING` review, and flags outdated reports so you never publish stale feedback by accident.
 - **Safe timeouts & zero telemetry** — Hung runs time out cleanly so you can retry or switch engines with one click, and local precision stats (`review-hub stats`) never leave your SQLite database.
 
 ---
