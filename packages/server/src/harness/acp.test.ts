@@ -657,7 +657,6 @@ rl.on('line', (line) => {
     ]);
   });
 
-<<<<<<< HEAD
   it('parses Copilot auth probe output and handles signed-out, env-token, and offline cases', async () => {
     expect(parseCopilotAuthProbe('{"sessions":[]}\n', '')).toBe(true);
     expect(
