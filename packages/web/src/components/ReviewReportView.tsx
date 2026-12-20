@@ -731,7 +731,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                 </div>
 
                 {summary && (
-                  <p className="mt-3.5 text-[14.5px] leading-[1.6] tracking-[-0.01em] text-[var(--rh-text)]">
+                  <p className="mt-3.5 text-[15.5px] leading-[1.65] tracking-[-0.01em] text-[var(--rh-text)]">
                     {summary}
                   </p>
                 )}
@@ -899,17 +899,14 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
         ) : (
           !anyRunning && !showErrorBanner && (
             <section className="rounded-xl border border-dashed border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-6 py-8 text-center">
-              <div className="mx-auto mb-2.5 inline-flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--rh-surface-2)] text-[var(--rh-muted)] ring-1 ring-inset ring-[var(--rh-border)]">
-                <Sparkles className="h-4 w-4" />
-              </div>
-              <h3 className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
+              <h3 className="text-base font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
                 {localTarget && localTarget.changedFiles === 0
                   ? 'Working tree is clean'
                   : localTarget
                     ? 'Ready for local self-review'
                     : 'Ready for local AI review'}
               </h3>
-              <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-[var(--rh-muted)]">
+              <p className="mx-auto mt-1.5 max-w-md text-[13.5px] leading-relaxed text-[var(--rh-muted)]">
                 {localTarget && localTarget.changedFiles === 0
                   ? 'Make local edits or switch to a branch with commits, then click Refresh.'
                   : localTarget
@@ -921,7 +918,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                   <button
                     type="button"
                     onClick={() => void onRunReview()}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--rh-btn-primary-bg)] px-4 py-1.5 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--rh-btn-primary-bg)] px-4 py-2 text-[13px] font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
                   >
                     <Play className="h-3 w-3" />
                     <span>Run Review</span>
@@ -992,7 +989,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
         {showChecklistCard ? (
           <section className="overflow-hidden rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] @[1100px]:sticky @[1100px]:top-6">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--rh-border)] px-5 py-3">
-              <div className="flex items-center gap-2 text-xs font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
+              <div className="flex items-center gap-2 text-[13px] font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
                 <ListChecks className="h-4 w-4 text-[var(--rh-accent)]" />
                 <span>{checklistTitle}</span>
                 <span className="rounded-md bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[11px] font-normal tabular-nums text-[var(--rh-muted)]">
@@ -1262,11 +1259,11 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                         type="button"
                         onClick={() => onJumpToDraft(d)}
                         title={`${d.file}:${d.line}`}
-                        className="block max-w-full truncate text-left font-mono text-[11px] font-medium tabular-nums text-[var(--rh-accent)] hover:underline"
+                        className="block max-w-full truncate text-left font-mono text-[12px] font-medium tabular-nums text-[var(--rh-accent)] hover:underline"
                       >
                         {d.file}:{d.line}
                       </button>
-                      <p className="break-words text-[12px] leading-relaxed text-[var(--rh-text-secondary)]">
+                      <p className="break-words text-[13px] leading-relaxed text-[var(--rh-text-secondary)]">
                         {d.body}
                       </p>
                     </div>
@@ -1278,7 +1275,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
         </section>
         ) : (
           !anyRunning && (files.length > 0 || canAddManualItem) && (
-            <div className="flex flex-wrap items-center justify-center gap-2 text-[11.5px] text-[var(--rh-muted)]">
+            <div className="flex flex-wrap items-center justify-center gap-2 text-[12.5px] text-[var(--rh-muted)]">
               {files.length > 0 && (
                 <button
                   type="button"

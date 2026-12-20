@@ -137,7 +137,7 @@ export const TargetDetailHeader: React.FC<TargetDetailHeaderProps> = ({
       <div className="flex items-center gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <h1
-            className="truncate text-[14px] font-semibold tracking-[-0.015em] text-[var(--rh-text)]"
+            className="truncate text-[15.5px] font-semibold tracking-[-0.015em] text-[var(--rh-text)]"
             title={title}
           >
             {title}
@@ -185,7 +185,7 @@ export const TargetDetailHeader: React.FC<TargetDetailHeaderProps> = ({
       </div>
 
       {/* Row 2: Clean Typographic Metadata Strip (only Size is a pill) */}
-      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--rh-muted)]">
+      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-[var(--rh-muted)]">
         <span
           title={`+${additions} / -${deletions} across ${changedFiles} file${changedFiles === 1 ? '' : 's'}`}
           className={`inline-flex shrink-0 items-center rounded px-1.5 py-0.25 font-mono text-[10px] font-semibold tabular-nums ${sizeMeta.badgeClass}`}

@@ -276,7 +276,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                   void handleSubmit();
                 }
               }}
-              className={`block max-h-28 min-h-[34px] w-full resize-none rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] py-[6px] pl-8 pr-3 text-xs leading-5 text-[var(--rh-text)] placeholder:truncate placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)] disabled:opacity-50 ${
+              className={`block max-h-28 min-h-[34px] w-full resize-none rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] py-[6px] pl-8 pr-3 text-[13px] leading-5 text-[var(--rh-text)] placeholder:truncate placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)] disabled:opacity-50 ${
                 question ? 'overflow-y-auto' : 'overflow-hidden whitespace-nowrap'
               }`}
             />
@@ -286,7 +286,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
             <button
               type="button"
               onClick={() => void onCancel()}
-              className="inline-flex h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-rose-600 px-3 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition hover:bg-rose-700 active:translate-y-[0.5px]"
+              className="inline-flex h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-rose-600 px-3 text-[13px] font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition hover:bg-rose-700 active:translate-y-[0.5px]"
             >
               <Square className="h-3 w-3" />
               Stop
@@ -296,7 +296,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
               type="button"
               disabled={inputDisabled || !canSend}
               onClick={() => void handleSubmit()}
-              className="inline-flex h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-[var(--rh-btn-primary-bg)] px-3 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px] disabled:bg-[var(--rh-surface-2)] disabled:text-[var(--rh-muted)]"
+              className="inline-flex h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-md bg-[var(--rh-btn-primary-bg)] px-3 text-[13px] font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px] disabled:bg-[var(--rh-surface-2)] disabled:text-[var(--rh-muted)]"
             >
               <Send className="h-3 w-3" />
               Send

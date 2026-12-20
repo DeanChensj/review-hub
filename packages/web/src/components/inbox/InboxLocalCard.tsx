@@ -74,7 +74,7 @@ export const InboxLocalCard: React.FC<InboxLocalCardProps> = ({
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-[12.5px] font-medium leading-[1.35] tracking-[-0.01em] text-[var(--rh-text)]">
+            <span className="truncate text-[13px] font-medium leading-[1.35] tracking-[-0.01em] text-[var(--rh-text)]">
               {target.repoName}
             </span>
             {target.isWorktree && (
