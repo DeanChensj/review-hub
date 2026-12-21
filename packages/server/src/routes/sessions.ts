@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
+import { resolveEffectiveModel } from '../core/review-runner.js';
 import {
   decodeRouteParam,
   HttpError,
@@ -48,12 +49,19 @@ export async function handleSessionRoutes(
     }
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
+    const effectiveModel = resolveEffectiveModel(
+      body.model,
+      session.harnessId,
+      ctx.config,
+    );
     ctx.activeJobs.set(jobId, {
       controller,
       sessionId,
       sessionIds: new Set([sessionId]),
       prId: session.prId,
       kind: 'chat',
+      harnessId: session.harnessId,
+      ...(effectiveModel ? { model: effectiveModel } : {}),
       startedAt: new Date().toISOString(),
     });
 

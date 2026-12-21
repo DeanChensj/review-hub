@@ -22,6 +22,8 @@ export interface ActiveJob {
   sessionIds?: Set<string>;
   prId: string;
   kind: ActiveJobKind;
+  harnessId?: string;
+  model?: string;
   startedAt: string;
 }
 
@@ -33,6 +35,8 @@ export function serializeActiveJobs(
     prId: job.prId,
     kind: job.kind,
     ...(job.sessionId ? { sessionId: job.sessionId } : {}),
+    ...(job.harnessId ? { harnessId: job.harnessId } : {}),
+    ...(job.model ? { model: job.model } : {}),
     startedAt: job.startedAt,
   }));
 }
@@ -202,6 +206,10 @@ export async function runTrackedJob(
         const job = ctx.activeJobs.get(jobId);
         if (job) {
           job.sessionId = ev.sessionId;
+          if (job.kind !== 'crosscheck') {
+            job.harnessId = ev.harnessId;
+            job.model = ev.model;
+          }
           if (!job.sessionIds) {
             job.sessionIds = new Set<string>();
           }

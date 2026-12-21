@@ -49,6 +49,8 @@ interface HarnessToolbarProps {
   onRefreshModels: () => void;
   isRunning: boolean;
   isChatRunning?: boolean;
+  runningHarnessId?: string | null;
+  runningModelLabel?: string | null;
   crossCheckRunning: boolean;
   crossCheckProgress: Record<string, 'started' | 'completed' | 'failed'>;
   deltaAvailable?: boolean;
@@ -102,6 +104,8 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   onRefreshModels,
   isRunning,
   isChatRunning = false,
+  runningHarnessId = null,
+  runningModelLabel = null,
   crossCheckRunning,
   crossCheckProgress,
   deltaAvailable = false,
@@ -242,16 +246,17 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   }, [models, selectedModel]);
   const runModelLabel =
     effectivePopoverHarnessId === selectedHarnessId ? selectedModelLabel : '';
+  const displayRunModel = runModelLabel || 'CLI default';
   const trimmedFocus = reviewFocus.trim();
   const focusHint = trimmedFocus
     ? ` · Focus: ${trimmedFocus.slice(0, 60)}${trimmedFocus.length > 60 ? '...' : ''}`
     : '';
-  const runReviewTitle = runModelLabel
-    ? `Run review with ${selectedHarnessId} · ${runModelLabel}${focusHint}`
-    : `Run review with ${selectedHarnessId}${focusHint}`;
-  const rerunReviewTitle = runModelLabel
-    ? `Start a fresh review session with ${selectedHarnessId} · ${runModelLabel}${focusHint}`
-    : `Start a fresh review session with ${selectedHarnessId}${focusHint}`;
+  const runReviewTitle = `Run review with ${selectedHarnessId} · ${displayRunModel}${focusHint}`;
+  const rerunReviewTitle = `Start a fresh review session with ${selectedHarnessId} · ${displayRunModel}${focusHint}`;
+  const activeRunHarness = runningHarnessId || effectivePopoverHarnessId;
+  const activeRunModel = runningHarnessId
+    ? runningModelLabel || 'CLI default'
+    : selectedModelLabel || 'CLI default';
 
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-2.5 sm:px-3 @[1100px]:px-6">
@@ -473,14 +478,27 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
         )}
 
         {busy ? (
-          <button
-            type="button"
-            onClick={() => void onCancelReview()}
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-rose-600 px-2 py-1 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition hover:bg-rose-700 active:translate-y-[0.5px] sm:px-2.5"
-          >
-            <Square className="h-3 w-3 shrink-0" />
-            {isChatRunning ? 'Stop' : 'Stop Review'}
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {!crossCheckRunning && (
+              <span
+                title={`Running with ${activeRunHarness} · ${activeRunModel}`}
+                className="inline-flex h-7 max-w-[200px] items-center gap-1.5 rounded-md border border-[var(--rh-border)] bg-[var(--rh-surface-2)]/70 px-2 font-mono text-[11px] text-[var(--rh-text-secondary)]"
+              >
+                <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--rh-accent)]" />
+                <span className="truncate">
+                  {activeRunHarness} · {activeRunModel}
+                </span>
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => void onCancelReview()}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-rose-600 px-2 py-1 text-xs font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition hover:bg-rose-700 active:translate-y-[0.5px] sm:px-2.5"
+            >
+              <Square className="h-3 w-3 shrink-0" />
+              {isChatRunning ? 'Stop' : 'Stop Review'}
+            </button>
+          </div>
         ) : (
           <div className="relative flex shrink-0 items-center gap-1.5" ref={popoverRef}>
             <button

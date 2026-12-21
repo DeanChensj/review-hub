@@ -4,6 +4,7 @@ import { InboxScopeSchema, makePrId } from '@review-hub/shared';
 import { z } from 'zod';
 import { saveConfig } from '../config.js';
 import { computeDeltaStatus, hasExternalReviewDelta } from '../core/delta.js';
+import { resolveEffectiveModel } from '../core/review-runner.js';
 import {
   assertValidPrNumber,
   assertValidSlug,
@@ -85,11 +86,17 @@ async function runBatchReviews(
         break;
       }
 
+      const seedHarnessId = harnessId || ctx.config.defaultHarness;
+      const seedModel = seedHarnessId
+        ? resolveEffectiveModel(model, seedHarnessId, ctx.config)
+        : model?.trim() || undefined;
       ctx.activeJobs.set(jobId, {
         controller,
         sessionIds: new Set<string>(),
         prId,
         kind: 'batch',
+        ...(seedHarnessId ? { harnessId: seedHarnessId } : {}),
+        ...(seedModel ? { model: seedModel } : {}),
         startedAt: new Date().toISOString(),
       });
 

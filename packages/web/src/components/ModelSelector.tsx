@@ -28,10 +28,12 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const [customMode, setCustomMode] = useState(false);
   const [draft, setDraft] = useState(value);
   const beforeCustomRef = useRef(value);
+  const skipBlurCommitRef = useRef(false);
 
   useEffect(() => {
     setCustomMode(false);
     setDraft(value);
+    skipBlurCommitRef.current = false;
   }, [harnessId]);
 
   useEffect(() => {
@@ -42,8 +44,26 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
 
   const inModels = value !== '' && models.some((m) => m.id === value);
 
+  const commitCustom = () => {
+    if (skipBlurCommitRef.current) {
+      skipBlurCommitRef.current = false;
+      return;
+    }
+    skipBlurCommitRef.current = true;
+    const trimmed = draft.trim();
+    setCustomMode(false);
+    if (trimmed === CUSTOM_SENTINEL) {
+      setDraft(beforeCustomRef.current);
+      return;
+    }
+    if (trimmed !== value) {
+      onChange(trimmed);
+    }
+    setDraft(trimmed);
+  };
+
   const cancelCustom = () => {
-    onChange(beforeCustomRef.current);
+    skipBlurCommitRef.current = true;
     setDraft(beforeCustomRef.current);
     setCustomMode(false);
   };
@@ -82,18 +102,13 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
             autoFocus
             disabled={disabled}
             onChange={(e) => {
-              const raw = e.target.value;
-              setDraft(raw);
-              const trimmed = raw.trim();
-              if (trimmed !== CUSTOM_SENTINEL) {
-                onChange(trimmed);
-              }
+              setDraft(e.target.value);
             }}
-            onBlur={() => setCustomMode(false)}
+            onBlur={commitCustom}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
-                setCustomMode(false);
+                commitCustom();
               } else if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopPropagation();
@@ -124,6 +139,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
             const next = e.target.value;
             if (next === CUSTOM_SENTINEL) {
               beforeCustomRef.current = value;
+              skipBlurCommitRef.current = false;
               setDraft(value);
               setCustomMode(true);
               return;
@@ -132,7 +148,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           }}
           className="w-full rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-xs text-[var(--rh-text)] transition hover:border-[var(--rh-border-strong)] focus:border-[var(--rh-accent)] disabled:cursor-not-allowed disabled:opacity-50"
         >
-          <option value="">Default model</option>
+          <option value="">CLI default</option>
           {value !== '' && !inModels && <option value={value}>{value}</option>}
           {models.map((m) => (
             <option key={m.id} value={m.id}>
