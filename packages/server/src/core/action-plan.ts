@@ -423,7 +423,8 @@ ${buildWalkthroughStructureInstructions(profile, threshold)}
 Rules for \`draft_comments\`:
 - Only report real, verified issues with integer \`confidence\` (\`0–100\`) >= \`${threshold}\`. Omit speculative \`< ${threshold}\` concerns (put genuine questions under \`## Open Questions & Assumptions\` instead).
 - Each comment should state **(1) what fails & when**, **(2) why it matters**, and **(3) a minimal concrete fix** (short snippet when helpful). Prefix optional minor suggestions with \`nit:\`.
-- \`file\` must be the repository-relative path from the PR diff, and \`line\` must be an actual changed/context line number inside the diff hunk (\`RIGHT\` for new/context lines, \`LEFT\` for removed lines).
+- \`file\` must be the repository-relative path from the PR diff, and \`line\` must be an actual changed/context line number inside the diff hunk (\`RIGHT\` for new/context lines, \`LEFT\` for removed lines). For a multi-line comment/suggestion within the same hunk and side, optionally set \`"startLine"\` to a positive integer strictly less than \`line\`.
+- For small (1–5 lines), self-contained, mechanically exact fixes on \`RIGHT\`-side lines inside the diff hunk, you may include a GitHub-native \`\`\`suggestion\`\`\` fenced block inside \`"message"\` containing ONLY the exact replacement code (preserve exact leading indentation; no diff \`+\`/\`-\` prefixes, no prose inside the fence). Do NOT emit \`\`\`suggestion\`\`\` blocks for \`LEFT\` lines, out-of-hunk lines, or architectural/multi-file changes.
 - If the PR looks clean, return \`"draft_comments": []\` and \`"verdict": "LGTM"\`.
 `.trim();
 }
@@ -769,6 +770,26 @@ function normalizeActionPlanInput(raw: unknown): unknown {
       }
       if (typeof c.line === 'string' && /^\d+$/.test(c.line.trim())) {
         c.line = Number(c.line.trim());
+      }
+      if (c.startLine === undefined && c.start_line !== undefined) {
+        c.startLine = c.start_line;
+      }
+      delete c.start_line;
+      if (typeof c.startLine === 'string' && /^\d+$/.test(c.startLine.trim())) {
+        c.startLine = Number(c.startLine.trim());
+      }
+      const lineNum = typeof c.line === 'number' && Number.isInteger(c.line) ? c.line : NaN;
+      const startLineNum =
+        typeof c.startLine === 'number' && Number.isInteger(c.startLine)
+          ? c.startLine
+          : NaN;
+      if (
+        !Number.isInteger(startLineNum) ||
+        startLineNum < 1 ||
+        !Number.isInteger(lineNum) ||
+        startLineNum >= lineNum
+      ) {
+        delete c.startLine;
       }
       let rawConf = Number.NaN;
       let hadPercent = false;

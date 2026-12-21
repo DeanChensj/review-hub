@@ -1,9 +1,10 @@
-import type {
-  DiffFile,
-  DraftComment,
-  PublishReviewAction,
-  ReviewThread,
-  ViewerPendingReviewInfo,
+import {
+  hasSuggestionBlock,
+  type DiffFile,
+  type DraftComment,
+  type PublishReviewAction,
+  type ReviewThread,
+  type ViewerPendingReviewInfo,
 } from '@review-hub/shared';
 import {
   AlertTriangle,
@@ -613,6 +614,14 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                 modalDrafts.map((d) => {
                   const placement = d.enabled ? placements.get(d.id) : undefined;
                   const isOut = placement?.inHunk === false;
+                  const isSuggestion = hasSuggestionBlock(d.body);
+                  const willDegradeSuggestion =
+                    isSuggestion &&
+                    (isOut || d.side === 'LEFT' || Boolean(placement?.rangeInvalid));
+                  const lineSuffix =
+                    typeof d.startLine === 'number' && d.startLine < d.line
+                      ? `${d.startLine}-${d.line}`
+                      : `${d.line}`;
                   const canSnap =
                     isOut && placement?.nearestLine !== undefined && Boolean(onUpdateDraft);
                   const isExpanded = expandedDraftIds.has(d.id);
@@ -650,7 +659,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
                             <span
-                              title={`${d.file}:${d.line}`}
+                              title={`${d.file}:${lineSuffix}`}
                               className={`font-mono text-[11px] tabular-nums ${
                                 isExpanded
                                   ? 'min-w-0 break-all'
@@ -661,8 +670,26 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                                   : 'text-[var(--rh-accent)]'
                               }`}
                             >
-                              {d.file}:{d.line}
+                              {d.file}:{lineSuffix}
                             </span>
+                            {isSuggestion && (
+                              <span
+                                title={
+                                  willDegradeSuggestion
+                                    ? 'Will publish as a plain code block instead of a commit suggestion'
+                                    : 'Contains a GitHub commit suggestion block'
+                                }
+                                className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                                  willDegradeSuggestion
+                                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                    : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                }`}
+                              >
+                                {willDegradeSuggestion
+                                  ? 'Suggestion → code block'
+                                  : 'Suggestion'}
+                              </span>
+                            )}
                             {isOut && (
                               <span className="shrink-0 rounded bg-rose-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-rose-700 dark:text-rose-300">
                                 {placement?.reason === 'file_not_in_diff'

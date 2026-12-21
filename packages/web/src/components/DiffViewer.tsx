@@ -12,6 +12,7 @@ import {
   analyzeDraftPlacements,
   buildSplitRows,
   computeDefaultCollapsedFiles,
+  getOriginalDiffLines,
   type ParsedDiffLine,
   type ParsedHunk,
   parsePatchHunks,
@@ -627,19 +628,33 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
       (threadsByKey.get(`${filePath}:${line}:${side}`) ?? []).forEach((t) =>
         items.push(<DiffThreadBox key={`t-${t.id}`} thread={t} />),
       );
-      (draftsByKey.get(`${filePath}:${line}:${side}`) ?? []).forEach((d) =>
+      (draftsByKey.get(`${filePath}:${line}:${side}`) ?? []).forEach((d) => {
+        const placement = draftPlacements.get(d.id);
+        const origLines = getOriginalDiffLines(
+          files,
+          d.file,
+          d.side,
+          d.line,
+          d.startLine,
+        );
+        const willDegrade =
+          d.side === 'LEFT' ||
+          placement?.inHunk === false ||
+          Boolean(placement?.rangeInvalid);
         items.push(
           <InlineDraftStrip
             key={`d-${d.id}`}
             draft={d}
             highlighted={d.id === activeDraftId}
             showEngineBadge={showEngineBadges}
+            originalLines={origLines}
+            willDegradeSuggestion={willDegrade}
             onUpdate={onUpdateDraft}
             onDelete={onDeleteDraft}
             onQuote={onAddQuote ? handleQuoteDraft : undefined}
           />,
-        ),
-      );
+        );
+      });
       if (
         onCreateDraft &&
         composerTarget &&
@@ -647,12 +662,14 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
         composerTarget.side === side &&
         composerTarget.line === line
       ) {
+        const origLine = getOriginalDiffLines(files, filePath, side, line)?.[0];
         items.push(
           <InlineDraftComposer
             key={`composer-${filePath}:${side}:${line}`}
             file={filePath}
             line={line}
             side={side}
+            originalLineContent={origLine}
             onSubmit={handleSubmitComposer}
             onCancel={() => setComposerTarget(null)}
           />,
@@ -805,6 +822,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                           draft={d}
                           highlighted={d.id === activeDraftId}
                           showEngineBadge={showEngineBadges}
+                          willDegradeSuggestion={true}
                           onUpdate={onUpdateDraft}
                           onDelete={onDeleteDraft}
                           onQuote={onAddQuote ? handleQuoteDraft : undefined}

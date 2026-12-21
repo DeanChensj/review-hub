@@ -1,4 +1,5 @@
 import {
+  CiCheckLogResponse,
   CommentSide,
   DiffFile,
   InboxScope,
@@ -51,6 +52,8 @@ export interface VerifyRepositoryResult {
 export interface DraftThreadInput {
   path: string;
   line: number;
+  startLine?: number;
+  startSide?: CommentSide;
   side: CommentSide;
   body: string;
 }
@@ -144,6 +147,12 @@ export interface ForgeProvider {
     repo: string,
     ref: string,
   ): Promise<string[]>;
+
+  getCiCheckLog?(
+    owner: string,
+    repo: string,
+    checkId: string,
+  ): Promise<CiCheckLogResponse>;
 
   parsePrUrl(urlOrRef: string): ParsedPrReference | null;
 }

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { hasExternalReviewDelta } from '../core/delta.js';
 import {
+  extractFailedLogTail,
   extractReferencedIssuesFromText,
   GitHubForgeProvider,
   parseRepoRef,
@@ -1203,12 +1204,14 @@ describe('GitHubForgeProvider', () => {
     expect(pr.headCommitPushedAt).toBe('2026-12-16T10:05:00Z');
     expect(pr.failedChecks).toEqual([
       {
+        kind: 'check_run',
         name: 'unit-tests',
         status: 'COMPLETED',
         conclusion: 'FAILURE',
         detailsUrl: 'https://github.com/acme/core/actions/runs/1',
       },
       {
+        kind: 'status_context',
         name: 'deploy/preview',
         status: 'COMPLETED',
         conclusion: 'ERROR',
@@ -2012,6 +2015,7 @@ describe('GitHubForgeProvider', () => {
     const pr = await provider.getPullRequest('acme', 'core', 300);
     expect(pr.failedChecks).toEqual([
       {
+        kind: 'check_run',
         name: 'e2e-shard-9',
         status: 'COMPLETED',
         conclusion: 'FAILURE',
@@ -2621,12 +2625,14 @@ describe('GitHubForgeProvider', () => {
     const pr = await provider.getPullRequest('acme', 'core', 400);
     expect(pr.failedChecks).toEqual([
       {
+        kind: 'check_run',
         name: 'unit-tests',
         status: 'COMPLETED',
         conclusion: 'FAILURE',
         detailsUrl: 'https://github.com/acme/core/actions/runs/1',
       },
       {
+        kind: 'status_context',
         name: 'ci/lint',
         status: 'COMPLETED',
         conclusion: 'FAILURE',
@@ -2750,5 +2756,249 @@ describe('GitHubForgeProvider', () => {
         : [`C_${spec.id}_1`];
       expect(threads[idx]?.comments.map((c) => c.id)).toEqual(expectedComments);
     }
+  });
+
+  it('extracts L1 failed check summaries/annotations and fetches L2 Actions log tail without leaking Bearer token', async () => {
+    const authHeadersSeen: Array<{ url: string; auth: string | null; redirect?: RequestRedirect }> = [];
+    const provider = new GitHubForgeProvider({
+      token: 'ghs_secret_token',
+      fetchFn: vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const headers = new Headers(init?.headers);
+        authHeadersSeen.push({
+          url,
+          auth: headers.get('Authorization'),
+          redirect: init?.redirect,
+        });
+
+        if (url.endsWith('/graphql')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'reviewer1' },
+                repository: {
+                  pullRequest: {
+                    id: 'PR_CI',
+                    number: 42,
+                    title: 'Fix CI',
+                    body: 'Body',
+                    url: 'https://github.com/acme/core/pull/42',
+                    state: 'OPEN',
+                    isDraft: false,
+                    mergeable: 'MERGEABLE',
+                    createdAt: '2026-12-14T00:00:00Z',
+                    updatedAt: '2026-12-14T00:00:00Z',
+                    baseRefName: 'main',
+                    headRefName: 'fix/ci',
+                    baseRefOid: '1111111',
+                    headRefOid: '2222222',
+                    additions: 1,
+                    deletions: 1,
+                    changedFiles: 1,
+                    commits: {
+                      totalCount: 1,
+                      nodes: [
+                        {
+                          commit: {
+                            statusCheckRollup: {
+                              state: 'FAILURE',
+                              contexts: {
+                                pageInfo: { hasNextPage: false, endCursor: null },
+                                nodes: [
+                                  {
+                                    __typename: 'CheckRun',
+                                    databaseId: 998877,
+                                    name: 'unit-tests',
+                                    status: 'COMPLETED',
+                                    conclusion: 'FAILURE',
+                                    title: '1 failed test',
+                                    summary: '<b>Failed</b> in auth suite',
+                                    annotations: {
+                                      nodes: [
+                                        {
+                                          path: 'src/auth.ts',
+                                          annotationLevel: 'failure',
+                                          message: 'Expected 200, received 401',
+                                          location: { start: { line: 17 } },
+                                        },
+                                      ],
+                                    },
+                                    detailsUrl: 'https://github.com/acme/core/actions/runs/555/job/998877',
+                                  },
+                                  {
+                                    __typename: 'StatusContext',
+                                    context: 'ci/external',
+                                    state: 'FAILURE',
+                                    description: 'Build failed on external runner',
+                                    targetUrl: 'https://ci.example.com/builds/1',
+                                  },
+                                ],
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
+                    author: { login: 'alice' },
+                    repository: { name: 'core', owner: { login: 'acme' } },
+                    labels: { nodes: [] },
+                    latestReviews: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+                    pendingReviews: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+                    closingIssuesReferences: { nodes: [] },
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        if (url.includes('/actions/jobs/998877/logs')) {
+          return new Response('', {
+            status: 302,
+            headers: { Location: 'https://logs.blob.example.com/job-998877.txt?sig=abc' },
+          });
+        }
+        if (url.startsWith('https://logs.blob.example.com/')) {
+          return new Response(
+            [
+              '2026-12-14T00:00:01.0000000Z ##[group]Run npm test',
+              '2026-12-14T00:00:02.0000000Z \x1b[31mFAIL\x1b[0m src/auth.test.ts',
+              '2026-12-14T00:00:03.0000000Z ##[error]Process completed with exit code 1.',
+            ].join('\n'),
+          );
+        }
+        if (url.includes('/actions/jobs/40404/logs')) {
+          return new Response('Gone', { status: 410 });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      }),
+    });
+
+    const pr = await provider.getPullRequest('acme', 'core', 42);
+    expect(pr.failedChecks).toEqual([
+      {
+        id: '998877',
+        kind: 'check_run',
+        name: 'unit-tests',
+        status: 'COMPLETED',
+        conclusion: 'FAILURE',
+        title: '1 failed test',
+        summary: 'Failed in auth suite',
+        annotations: [
+          {
+            path: 'src/auth.ts',
+            startLine: 17,
+            annotationLevel: 'failure',
+            message: 'Expected 200, received 401',
+          },
+        ],
+        hasJobLog: true,
+        detailsUrl: 'https://github.com/acme/core/actions/runs/555/job/998877',
+      },
+      {
+        kind: 'status_context',
+        name: 'ci/external',
+        status: 'COMPLETED',
+        conclusion: 'FAILURE',
+        summary: 'Build failed on external runner',
+        detailsUrl: 'https://ci.example.com/builds/1',
+      },
+    ]);
+
+    const log = await provider.getCiCheckLog('acme', 'core', '998877');
+    expect(log).toEqual({
+      checkId: '998877',
+      lines: ['FAIL src/auth.test.ts', 'ERROR: Process completed with exit code 1.'],
+      truncated: false,
+      source: 'actions_job_log',
+    });
+
+    const redirectCall = authHeadersSeen.find((c) => c.url.includes('/actions/jobs/998877/logs'));
+    expect(redirectCall?.redirect).toBe('manual');
+    const blobCall = authHeadersSeen.find((c) => c.url.startsWith('https://logs.blob.example.com/'));
+    expect(blobCall?.auth).toBeNull();
+
+    const expired = await provider.getCiCheckLog('acme', 'core', '40404');
+    expect(expired.source).toBe('unavailable');
+    expect(expired.lines).toEqual([]);
+
+    const tailed = extractFailedLogTail(
+      Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n'),
+      10,
+    );
+    expect(tailed.truncated).toBe(true);
+    expect(tailed.lines).toHaveLength(10);
+    expect(tailed.lines[9]).toBe('line 79');
+  });
+
+  it('serializes startLine and startSide when publishing multi-line review threads', async () => {
+    const mutationInputs: Array<Record<string, unknown>> = [];
+    const provider = new GitHubForgeProvider({
+      token: 'ghs_tok',
+      fetchFn: vi.fn(async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          query: string;
+          variables: Record<string, unknown>;
+        };
+        if (body.query.includes('ViewerPendingReviews')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'reviewer1' },
+                repository: {
+                  pullRequest: {
+                    id: 'PR_ML',
+                    reviews: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+                  },
+                },
+              },
+            }),
+          );
+        }
+        if (body.query.includes('AddPullRequestReview')) {
+          mutationInputs.push(body.variables.input as Record<string, unknown>);
+          return new Response(
+            JSON.stringify({
+              data: {
+                addPullRequestReview: {
+                  pullRequestReview: {
+                    id: 'REV_ML',
+                    state: 'PENDING',
+                    comments: { totalCount: 1 },
+                  },
+                },
+              },
+            }),
+          );
+        }
+        throw new Error(`Unexpected query: ${body.query}`);
+      }),
+    });
+
+    await provider.savePendingReview({
+      owner: 'acme',
+      repo: 'core',
+      number: 1,
+      threads: [
+        {
+          path: 'src/a.ts',
+          startLine: 10,
+          startSide: 'RIGHT',
+          line: 12,
+          side: 'RIGHT',
+          body: '```suggestion\nconst x = 1;\n```',
+        },
+      ],
+    });
+    expect(mutationInputs[0]?.threads).toEqual([
+      {
+        path: 'src/a.ts',
+        line: 12,
+        side: 'RIGHT',
+        startLine: 10,
+        startSide: 'RIGHT',
+        body: '```suggestion\nconst x = 1;\n```',
+      },
+    ]);
   });
 });

@@ -386,4 +386,60 @@ describe('parseUnifiedDiff', () => {
       { path: 'src/legacy-new.ts', line: 1, side: 'LEFT', body: 'On renamed' },
     ]);
   });
+
+  it('validates multi-line startLine ranges and auto-degrades unsafe suggestion blocks', () => {
+    const files = [
+      {
+        path: 'src/app.ts',
+        status: 'modified' as const,
+        additions: 2,
+        deletions: 1,
+        isBinary: false,
+        patch: [
+          '@@ -10,4 +10,4 @@',
+          ' const a = 1;',
+          '-const b = 2;',
+          '+const b = 3;',
+          ' const c = 4;',
+          '@@ -50,2 +50,2 @@',
+          ' const z = 9;',
+          '+const y = 10;',
+        ].join('\n'),
+      },
+    ];
+
+    const suggestionBody = 'Fix:\n```suggestion\nconst b = 4;\n```';
+    const { valid, invalid } = partitionThreadsAgainstDiff(
+      [
+        // Valid same-hunk multi-line suggestion on RIGHT
+        { path: 'src/app.ts', startLine: 10, line: 12, side: 'RIGHT', body: suggestionBody },
+        // Invalid cross-hunk multi-line suggestion: drops range & degrades fence
+        { path: 'src/app.ts', startLine: 12, line: 51, side: 'RIGHT', body: suggestionBody },
+        // LEFT-side suggestion: degrades fence to code block
+        { path: 'src/app.ts', line: 11, side: 'LEFT', body: suggestionBody },
+        // Out-of-hunk suggestion: goes to invalid and degrades when formatted into body
+        { path: 'src/app.ts', startLine: 30, line: 32, side: 'RIGHT', body: suggestionBody },
+      ],
+      files,
+    );
+
+    expect(valid).toHaveLength(3);
+    expect(valid[0]).toMatchObject({
+      startLine: 10,
+      startSide: 'RIGHT',
+      line: 12,
+      body: suggestionBody,
+    });
+    expect(valid[1]?.startLine).toBeUndefined();
+    expect(valid[1]?.body).toContain('```ts');
+    expect(valid[1]?.body).not.toContain('```suggestion');
+    expect(valid[2]?.body).toContain('```ts');
+    expect(valid[2]?.body).not.toContain('```suggestion');
+
+    expect(invalid).toHaveLength(1);
+    const md = appendDegradedThreadsToBody('Summary', invalid);
+    expect(md).toContain('src/app.ts:30-32');
+    expect(md).toContain('```ts');
+    expect(md).not.toContain('```suggestion');
+  });
 });

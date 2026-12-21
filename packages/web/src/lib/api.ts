@@ -1,6 +1,7 @@
 import type {
   ActiveJobInfo,
   BatchProgressEvent,
+  CiCheckLogResponse,
   DraftComment,
   HarnessInfo,
   HarnessModelOption,
@@ -407,6 +408,7 @@ export function createLocalHumanDraft(
   input: {
     file: string;
     line: number;
+    startLine?: number;
     side: 'LEFT' | 'RIGHT';
     severity: 'blocking' | 'nit' | 'style';
     body: string;
@@ -608,6 +610,20 @@ export function cancelJob(jobId: string): Promise<{ cancelled: boolean }> {
   });
 }
 
+export function fetchCiCheckLog(
+  owner: string,
+  repo: string,
+  number: number,
+  checkId: string,
+): Promise<CiCheckLogResponse> {
+  if (isStaticDemoMode()) {
+    return demoApi.demoFetchCiCheckLog(owner, repo, number, checkId);
+  }
+  return apiRequest<CiCheckLogResponse>(
+    `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/checks/${encodeURIComponent(checkId)}/log`,
+  );
+}
+
 export function createHumanDraft(
   owner: string,
   repo: string,
@@ -615,6 +631,7 @@ export function createHumanDraft(
   input: {
     file: string;
     line: number;
+    startLine?: number;
     side: 'LEFT' | 'RIGHT';
     severity: 'blocking' | 'nit' | 'style';
     body: string;
@@ -634,7 +651,7 @@ export function updateDraft(
   draftId: string,
   patch: Partial<
     Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity' | 'line' | 'side'>
-  >,
+  > & { startLine?: number | null },
 ): Promise<{ draft: DraftComment }> {
   if (isStaticDemoMode()) return demoApi.demoUpdateDraft(draftId, patch);
   return apiRequest(`/api/drafts/${encodeURIComponent(draftId)}`, {

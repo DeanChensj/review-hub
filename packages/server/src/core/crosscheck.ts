@@ -135,6 +135,7 @@ interface FindingClusterItem {
   harnessId: string;
   file: string;
   line: number;
+  startLine?: number;
   side: CommentSide;
   severity: CommentSeverity;
   confidence?: number;
@@ -144,6 +145,7 @@ interface FindingClusterItem {
 interface FindingCluster {
   file: string;
   line: number;
+  startLine?: number;
   side: CommentSide;
   severity: CommentSeverity;
   items: FindingClusterItem[];
@@ -188,11 +190,16 @@ export function clusterCrossCheckFindings(
         }
       }
 
+      const validStartLine =
+        typeof c.startLine === 'number' && c.startLine >= 1 && c.startLine < c.line
+          ? c.startLine
+          : undefined;
       if (bestCluster) {
         bestCluster.items.push({
           harnessId: entry.harnessId,
           file: c.file,
           line: c.line,
+          ...(validStartLine !== undefined ? { startLine: validStartLine } : {}),
           side,
           severity,
           ...(typeof c.confidence === 'number' ? { confidence: c.confidence } : {}),
@@ -205,6 +212,7 @@ export function clusterCrossCheckFindings(
         clusters.push({
           file: c.file,
           line: c.line,
+          ...(validStartLine !== undefined ? { startLine: validStartLine } : {}),
           side,
           severity,
           items: [
@@ -212,6 +220,7 @@ export function clusterCrossCheckFindings(
               harnessId: entry.harnessId,
               file: c.file,
               line: c.line,
+              ...(validStartLine !== undefined ? { startLine: validStartLine } : {}),
               side,
               severity,
               ...(typeof c.confidence === 'number' ? { confidence: c.confidence } : {}),
@@ -239,10 +248,20 @@ export function clusterCrossCheckFindings(
       .filter((v): v is number => typeof v === 'number');
     const maxConfidence =
       confidences.length > 0 ? Math.max(...confidences) : undefined;
+    const primaryStartLine = cl.items[0]?.startLine;
+    const validClusterStartLine =
+      typeof primaryStartLine === 'number' &&
+      primaryStartLine >= 1 &&
+      primaryStartLine < cl.line
+        ? primaryStartLine
+        : undefined;
     const finding: CrossCheckFinding = {
       id: crypto.randomUUID(),
       file: cl.file,
       line: cl.line,
+      ...(validClusterStartLine !== undefined
+        ? { startLine: validClusterStartLine }
+        : {}),
       side: cl.side,
       severity: cl.severity,
       ...(maxConfidence !== undefined ? { confidence: maxConfidence } : {}),

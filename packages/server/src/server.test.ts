@@ -2512,4 +2512,29 @@ describe('ReviewHubServer', () => {
       }),
     ]);
   });
+
+  it('validates checkId on GET /api/prs/:owner/:repo/:number/checks/:checkId/log and enforces auth', async () => {
+    const authHeaders = { Authorization: `Bearer ${token}` };
+
+    const unauth = await fetch(`${baseUrl}/api/prs/acme/app/7/checks/12345/log`);
+    expect(unauth.status).toBe(401);
+
+    const invalid = await fetch(`${baseUrl}/api/prs/acme/app/7/checks/not-a-number/log`, {
+      headers: authHeaders,
+    });
+    expect(invalid.status).toBe(400);
+
+    const ok = await fetch(`${baseUrl}/api/prs/acme/app/7/checks/12345/log`, {
+      headers: authHeaders,
+    });
+    expect(ok.status).toBe(200);
+    const body = (await ok.json()) as { checkId: string; source: string; lines: string[] };
+    expect(body).toEqual({
+      checkId: '12345',
+      lines: [],
+      truncated: false,
+      source: 'unavailable',
+      reason: 'CI job logs are not available for this forge.',
+    });
+  });
 });

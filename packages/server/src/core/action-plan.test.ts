@@ -1396,4 +1396,100 @@ describe('action-plan parser & prompt builder', () => {
     expect(chatPrompt).toContain('verifyToken');
     expect(chatPrompt).toContain('2 generated/lockfile diff(s) deprioritized');
   });
+
+  it('normalizes startLine/start_line and parses embedded suggestion blocks cleanly', () => {
+    const output = [
+      '## Walkthrough',
+      'Checked `src/a.ts`.',
+      '',
+      '```json:review_action_plan',
+      JSON.stringify({
+        verdict: 'LGTM with Nits',
+        risk: 'Low',
+        summary: 'Minor guard needed.',
+        draft_comments: [
+          {
+            file: 'src/a.ts',
+            start_line: '10',
+            line: 12,
+            side: 'RIGHT',
+            severity: 'nit',
+            confidence: 92,
+            message: 'Simplify:\n```suggestion\n  return x ?? 0;\n```',
+          },
+          {
+            file: 'src/b.ts',
+            startLine: 20,
+            line: 15,
+            side: 'RIGHT',
+            severity: 'nit',
+            confidence: 88,
+            message: 'Invalid range should drop startLine.',
+          },
+        ],
+      }),
+      '```',
+    ].join('\n');
+
+    const parsed = parseReviewActionPlan(output);
+    expect(parsed.actionPlan?.draft_comments).toEqual([
+      expect.objectContaining({
+        file: 'src/a.ts',
+        startLine: 10,
+        line: 12,
+        message: 'Simplify:\n```suggestion\n  return x ?? 0;\n```',
+      }),
+      expect.not.objectContaining({
+        file: 'src/b.ts',
+        startLine: expect.anything(),
+      }),
+    ]);
+    expect(parsed.actionPlan?.draft_comments[1]?.startLine).toBeUndefined();
+  });
+
+  it('documents GitHub suggestion blocks and startLine rules in initial review prompt', () => {
+    const prompt = buildInitialReviewPrompt({
+      pr: {
+        id: 'github:acme/app#1',
+        forge: 'github',
+        owner: 'acme',
+        repo: 'app',
+        number: 1,
+        title: 'Test',
+        url: 'https://github.com/acme/app/pull/1',
+        state: 'OPEN',
+        isDraft: false,
+        author: { login: 'alice' },
+        baseRef: 'main',
+        headRef: 'feat',
+        baseSha: '1111111',
+        headSha: '2222222',
+        additions: 2,
+        deletions: 1,
+        changedFiles: 1,
+        ciStatus: 'SUCCESS',
+        reviewState: 'NONE',
+        createdAt: '2026-12-20T00:00:00Z',
+        updatedAt: '2026-12-20T00:00:00Z',
+        labels: [],
+        body: '',
+        nodeId: 'PR_1',
+        commitsCount: 1,
+      },
+      diff: {
+        prId: 'github:acme/app#1',
+        baseSha: '1111111',
+        headSha: '2222222',
+        rawDiff: 'diff --git a/a.ts b/a.ts\n@@ -1,1 +1,1 @@\n-a\n+b',
+        files: [],
+      },
+      threads: [],
+      rules: {
+        files: [],
+        combinedPromptSection: '',
+      },
+    });
+    expect(prompt).toContain('```suggestion```');
+    expect(prompt).toContain('"startLine"');
+  });
 });

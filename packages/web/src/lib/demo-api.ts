@@ -1,6 +1,7 @@
 import {
   ActiveJobInfo,
   appendFollowUpToWalkthrough,
+  CiCheckLogResponse,
   createDemoDataset,
   DEMO_LOCAL_SKILLS,
   DEMO_MODELS_BY_HARNESS,
@@ -711,6 +712,7 @@ export async function demoCreateHumanDraft(
   input: {
     file: string;
     line: number;
+    startLine?: number;
     side: 'LEFT' | 'RIGHT';
     severity: 'blocking' | 'nit' | 'style';
     body: string;
@@ -721,12 +723,17 @@ export async function demoCreateHumanDraft(
     throw new Error(`Demo PR not found: ${owner}/${repo}#${number}`);
   }
   const now = new Date().toISOString();
+  const validStartLine =
+    typeof input.startLine === 'number' && input.startLine < input.line
+      ? input.startLine
+      : undefined;
   const draft: DraftComment = {
     id: `demo-draft-${Date.now()}`,
     prId: fixture.pr.id,
     sessionId: fixture.sessions[0]?.id ?? null,
     file: input.file,
     line: input.line,
+    ...(validStartLine !== undefined ? { startLine: validStartLine } : {}),
     side: input.side,
     severity: input.severity,
     body: input.body,
@@ -747,17 +754,47 @@ export async function demoUpdateDraft(
   draftId: string,
   patch: Partial<
     Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity' | 'line' | 'side'>
-  >,
+  > & { startLine?: number | null },
 ): Promise<{ draft: DraftComment }> {
   const found = findDraft(draftId);
   if (!found) {
     throw new Error(`Demo draft not found: ${draftId}`);
   }
-  Object.assign(found.draft, patch, { updatedAt: new Date().toISOString() });
+  const { startLine, ...rest } = patch;
+  Object.assign(found.draft, rest, { updatedAt: new Date().toISOString() });
+  if (startLine === null) {
+    delete found.draft.startLine;
+  } else if (typeof startLine === 'number' && startLine < found.draft.line) {
+    found.draft.startLine = startLine;
+  } else if (found.draft.startLine !== undefined && found.draft.startLine >= found.draft.line) {
+    delete found.draft.startLine;
+  }
   if (patch.enabled !== undefined) {
     found.draft.status = patch.enabled ? 'active' : 'disabled';
   }
   return { draft: { ...found.draft } };
+}
+
+export async function demoFetchCiCheckLog(
+  _owner: string,
+  _repo: string,
+  _number: number,
+  checkId: string,
+): Promise<CiCheckLogResponse> {
+  await delay(180);
+  return {
+    checkId,
+    lines: [
+      'RUN  v2.1.8 /workspace/acme/payments-api',
+      ' ❯ tests/webhooks/stripe.test.ts (4 tests | 1 failed) 84ms',
+      '   × handleStripeWebhook > deduplicates concurrent retries',
+      '     AssertionError: expected spy "applyPaymentEvent" to be called 1 time, but got 2',
+      '       at tests/webhooks/stripe.test.ts:52:34',
+      'ERROR: Process completed with exit code 1.',
+    ],
+    truncated: true,
+    source: 'actions_job_log',
+  };
 }
 
 export async function demoDeleteDraft(draftId: string): Promise<{ deleted: boolean }> {
