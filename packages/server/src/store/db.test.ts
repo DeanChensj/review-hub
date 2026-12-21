@@ -545,4 +545,86 @@ describe('ReviewHubStore', () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('loads recent bundle messages plus older sessions that hold conversation turns', () => {
+    const prId = 'github:acme/api#99';
+
+    const oldChatWithMessages = store.createSession({
+      prId,
+      headSha: 'sha0001',
+      harnessId: 'codex',
+      mode: 'chat',
+    });
+    store.appendSessionMessage(oldChatWithMessages.id, 'user', 'Old chat Q');
+    store.appendSessionMessage(oldChatWithMessages.id, 'assistant', 'Old chat A');
+
+    const oldChatEmpty = store.createSession({
+      prId,
+      headSha: 'sha0002',
+      harnessId: 'codex',
+      mode: 'chat',
+    });
+
+    const oldFullWithFollowUp = store.createSession({
+      prId,
+      headSha: 'sha0003',
+      harnessId: 'agy',
+      mode: 'full',
+    });
+    store.appendSessionMessage(oldFullWithFollowUp.id, 'user', 'Prompt');
+    store.appendSessionMessage(oldFullWithFollowUp.id, 'assistant', 'Report');
+    store.appendSessionMessage(oldFullWithFollowUp.id, 'user', 'Follow-up Q');
+    store.appendSessionMessage(oldFullWithFollowUp.id, 'assistant', 'Follow-up A');
+
+    const oldFullNoFollowUp = store.createSession({
+      prId,
+      headSha: 'sha0004',
+      harnessId: 'agy',
+      mode: 'full',
+    });
+    store.appendSessionMessage(oldFullNoFollowUp.id, 'user', 'Prompt only');
+    store.appendSessionMessage(oldFullNoFollowUp.id, 'assistant', 'Report only');
+
+    // Create 5 newer sessions (the recent window)
+    const newerIds: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const s = store.createSession({
+        prId,
+        headSha: `sha001${i}`,
+        harnessId: 'agy',
+        mode: i === 4 ? 'delta' : 'full',
+      });
+      newerIds.push(s.id);
+    }
+
+    // Order newest-first to match listSessionsByPr contract
+    const sessions = [
+      ...newerIds.slice().reverse(),
+      oldFullNoFollowUp.id,
+      oldFullWithFollowUp.id,
+      oldChatEmpty.id,
+      oldChatWithMessages.id,
+    ].map((id) => store.getSession(id)!);
+
+    const bundleMessages = store.listBundleMessagesByPr(prId, sessions, 5);
+
+    // Recent 5 sessions are always included even when empty
+    for (const id of newerIds) {
+      expect(bundleMessages[id]).toEqual([]);
+    }
+    // Older sessions with conversation turns are retained
+    expect(bundleMessages[oldChatWithMessages.id]?.map((m) => m.content)).toEqual([
+      'Old chat Q',
+      'Old chat A',
+    ]);
+    expect(bundleMessages[oldFullWithFollowUp.id]?.map((m) => m.content)).toEqual([
+      'Prompt',
+      'Report',
+      'Follow-up Q',
+      'Follow-up A',
+    ]);
+    // Older sessions without conversation turns are skipped
+    expect(oldChatEmpty.id in bundleMessages).toBe(false);
+    expect(oldFullNoFollowUp.id in bundleMessages).toBe(false);
+  });
 });

@@ -25,7 +25,6 @@ import {
   type DraftThreadInput,
   PendingReviewExistsError,
 } from '../forge/provider.js';
-import type { ReviewHubStore } from '../store/db.js';
 import {
   assertNoActiveReviewJob,
   assertValidReviewSkillInput,
@@ -144,13 +143,7 @@ export async function handlePrRoutes(
 
     const localState = ctx.store.getPrState(pr.id);
     const sessions = ctx.store.listSessionsByPr(pr.id);
-    const messagesBySession: Record<
-      string,
-      ReturnType<ReviewHubStore['listSessionMessages']>
-    > = {};
-    for (const sess of sessions.slice(0, 5)) {
-      messagesBySession[sess.id] = ctx.store.listSessionMessages(sess.id);
-    }
+    const messagesBySession = ctx.store.listBundleMessagesByPr(pr.id, sessions);
     const drafts = ctx.store.listDraftsByPr(pr.id);
     const deltaInfo =
       !localState?.lastReviewedSha &&

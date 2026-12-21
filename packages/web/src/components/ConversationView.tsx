@@ -11,16 +11,32 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   buildHarnessResumeInfo,
   deriveConversationState,
+  derivePrConversationState,
   LiveActivityItem,
 } from '../lib/conversation.js';
 import { formatToolTraceEntry } from '../lib/tool-trace.js';
 import { ConversationTurnRail } from './ConversationTurnRail.js';
 import { RichMarkdown } from './RichMarkdown.js';
 
+function formatSessionModeLabel(mode: ReviewSession['mode']): string {
+  switch (mode) {
+    case 'delta':
+      return 'Delta verify';
+    case 'crosscheck':
+      return 'Cross-check';
+    case 'chat':
+      return 'Chat';
+    default:
+      return 'Full review';
+  }
+}
+
 interface ConversationViewProps {
   theme: 'light' | 'dark';
   session: ReviewSession | null;
   messages: SessionMessage[];
+  sessions?: ReviewSession[];
+  messagesBySession?: Record<string, SessionMessage[]>;
   isChatRunning: boolean;
   pendingQuestion?: string | null;
   pendingAnswer?: string | null;
@@ -37,6 +53,8 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
   theme,
   session,
   messages,
+  sessions,
+  messagesBySession,
   isChatRunning,
   pendingQuestion = null,
   pendingAnswer = null,
@@ -54,14 +72,34 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
 
   const state = useMemo(
     () =>
-      deriveConversationState({
-        session,
-        messages,
-        isChatRunning,
-        pendingQuestion,
-        pendingAnswer,
-      }),
-    [session, messages, isChatRunning, pendingQuestion, pendingAnswer],
+      sessions && messagesBySession
+        ? derivePrConversationState({
+            activeSession: session,
+            sessions,
+            messagesBySession,
+            isChatRunning,
+            pendingQuestion,
+            pendingAnswer,
+          })
+        : {
+            ...deriveConversationState({
+              session,
+              messages,
+              isChatRunning,
+              pendingQuestion,
+              pendingAnswer,
+            }),
+            continuationNotice: null,
+          },
+    [
+      session,
+      messages,
+      sessions,
+      messagesBySession,
+      isChatRunning,
+      pendingQuestion,
+      pendingAnswer,
+    ],
   );
 
   const resumeInfo = useMemo(
@@ -351,6 +389,31 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
               aria-label={`Turn ${turn.turnNumber}`}
               className="scroll-mt-4 space-y-2"
             >
+              {turn.sessionBreak && (
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-[var(--rh-muted)]">
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--rh-border)] bg-[var(--rh-surface)] px-2 py-0.5 font-medium text-[var(--rh-text-secondary)]">
+                    <span>{formatSessionModeLabel(turn.sessionBreak.mode)}</span>
+                    <span className="text-[var(--rh-border-strong)]">·</span>
+                    <span className="font-mono text-[10.5px] text-[var(--rh-muted)]">
+                      {turn.sessionBreak.harnessId}
+                    </span>
+                    {turn.sessionBreak.headSha && (
+                      <>
+                        <span className="text-[var(--rh-border-strong)]">·</span>
+                        <span className="font-mono text-[10.5px] tabular-nums text-[var(--rh-muted)]">
+                          {turn.sessionBreak.headSha.slice(0, 7)}
+                        </span>
+                      </>
+                    )}
+                  </span>
+                  {!turn.sessionBreak.isCurrent && (
+                    <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-muted)]">
+                      earlier
+                    </span>
+                  )}
+                </div>
+              )}
+
               <div className="flex items-center gap-2">
                 <span className="rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--rh-muted)]">
                   Turn {turn.turnNumber}
@@ -398,7 +461,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
                 turn.assistantContent !== null && (
                   <div className="rounded-xl border border-[var(--rh-border)] bg-[var(--rh-surface)] px-4 py-3.5">
                     <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.05em] text-[var(--rh-muted)]">
-                      {session?.harnessId ?? 'Agent'}
+                      {turn.harnessId ?? session?.harnessId ?? 'Agent'}
                     </div>
                     <RichMarkdown
                       content={turn.assistantContent}
@@ -410,6 +473,34 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
               )}
             </section>
           ))}
+
+          {state.continuationNotice && (
+            <div className="flex items-center gap-2 rounded-lg border border-dashed border-[var(--rh-border-strong)] bg-[var(--rh-surface)]/60 px-3 py-2 text-[11px] text-[var(--rh-muted)]">
+              <span>
+                {state.continuationNotice.targetHasExternalSession ? (
+                  <>
+                    Follow-ups continue in{' '}
+                    <span className="font-medium text-[var(--rh-text-secondary)]">
+                      {formatSessionModeLabel(state.continuationNotice.mode)}
+                    </span>
+                    {state.continuationNotice.headSha && (
+                      <>
+                        {' '}
+                        <span className="font-mono text-[10.5px] tabular-nums">
+                          ({state.continuationNotice.headSha.slice(0, 7)})
+                        </span>
+                      </>
+                    )}
+                    {state.continuationNotice.resumedFromPrior
+                      ? ' — resumed session.'
+                      : ' — separate session.'}
+                  </>
+                ) : (
+                  'New follow-ups will start a fresh chat session.'
+                )}
+              </span>
+            </div>
+          )}
         </div>
       </div>
       </div>

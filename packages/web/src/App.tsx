@@ -680,6 +680,8 @@ export function App() {
                   theme={hub.resolvedTheme}
                   session={hub.activeSession}
                   messages={hub.activeMessages}
+                  sessions={hub.bundle.sessions}
+                  messagesBySession={hub.bundle.messagesBySession}
                   isChatRunning={hub.isChatRunning}
                   pendingQuestion={hub.pendingChatQuestion}
                   pendingAnswer={hub.pendingChatAnswer}

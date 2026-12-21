@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildHarnessResumeInfo,
   deriveConversationState,
+  derivePrConversationState,
 } from './conversation.js';
 
 function makeSession(mode: ReviewSession['mode']): ReviewSession {
@@ -319,6 +320,366 @@ describe('deriveConversationState', () => {
       assistantContent: null,
       isStreaming: true,
     });
+  });
+});
+
+describe('derivePrConversationState', () => {
+  function makeDetailedSession(
+    overrides: Partial<ReviewSession> & Pick<ReviewSession, 'id' | 'mode'>,
+  ): ReviewSession {
+    return {
+      ...makeSession(overrides.mode),
+      ...overrides,
+    };
+  }
+
+  it('preserves earlier full-session follow-ups after a delta verify session takes activeSession', () => {
+    const full = makeDetailedSession({
+      id: 'sess-full',
+      mode: 'full',
+      harnessId: 'agy',
+      headSha: 'aaa1111',
+      externalSessionId: 'ext-shared',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+    const delta = makeDetailedSession({
+      id: 'sess-delta',
+      mode: 'delta',
+      harnessId: 'agy',
+      headSha: 'bbb2222',
+      externalSessionId: 'ext-shared',
+      createdAt: '2026-01-01T01:00:00Z',
+    });
+
+    const state = derivePrConversationState({
+      activeSession: delta,
+      sessions: [delta, full],
+      messagesBySession: {
+        [delta.id]: [
+          makeMessage('d0', 'user', 'Delta prompt'),
+          makeMessage('d1', 'assistant', 'Delta report'),
+        ],
+        [full.id]: [
+          makeMessage('f0', 'user', 'Initial prompt'),
+          makeMessage('f1', 'assistant', 'Initial walkthrough'),
+          makeMessage('f2', 'user', 'Is this thread safe?'),
+          makeMessage('f3', 'assistant', 'Yes, single-threaded event loop.'),
+        ],
+      },
+      isChatRunning: false,
+    });
+
+    expect(state.hasContent).toBe(true);
+    expect(state.turnCount).toBe(1);
+    expect(state.turns[0]).toEqual({
+      id: 'f2',
+      turnNumber: 1,
+      userContent: 'Is this thread safe?',
+      assistantContent: 'Yes, single-threaded event loop.',
+      isStreaming: false,
+      sessionId: 'sess-full',
+      harnessId: 'agy',
+      sessionBreak: {
+        sessionId: 'sess-full',
+        harnessId: 'agy',
+        mode: 'full',
+        headSha: 'aaa1111',
+        createdAt: '2026-01-01T00:00:00Z',
+        isCurrent: false,
+      },
+    });
+    expect(state.continuationNotice).toEqual({
+      targetSessionId: 'sess-delta',
+      mode: 'delta',
+      harnessId: 'agy',
+      headSha: 'bbb2222',
+      resumedFromPrior: true,
+      targetHasExternalSession: true,
+    });
+  });
+
+  it('preserves earlier chat-session history when delta verify creates a separate session', () => {
+    const chat = makeDetailedSession({
+      id: 'sess-chat',
+      mode: 'chat',
+      harnessId: 'codex',
+      headSha: 'aaa1111',
+      externalSessionId: 'ext-chat',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+    const emptyMiddle = makeDetailedSession({
+      id: 'sess-empty',
+      mode: 'crosscheck',
+      harnessId: 'claude',
+      headSha: 'aaa1111',
+      externalSessionId: 'ext-mid',
+      createdAt: '2026-01-01T00:30:00Z',
+    });
+    const delta = makeDetailedSession({
+      id: 'sess-delta',
+      mode: 'delta',
+      harnessId: 'agy',
+      headSha: 'bbb2222',
+      externalSessionId: 'ext-delta',
+      createdAt: '2026-01-01T01:00:00Z',
+    });
+
+    const state = derivePrConversationState({
+      activeSession: delta,
+      sessions: [delta, emptyMiddle, chat],
+      messagesBySession: {
+        [delta.id]: [
+          makeMessage('d0', 'user', 'Delta prompt'),
+          makeMessage('d1', 'assistant', 'Delta report'),
+        ],
+        [emptyMiddle.id]: [
+          makeMessage('e0', 'user', 'Cross-check prompt'),
+          makeMessage('e1', 'assistant', 'Cross-check report'),
+        ],
+        [chat.id]: [
+          makeMessage('c0', 'user', 'Explain this change'),
+          makeMessage('c1', 'assistant', 'It narrows the cache key.'),
+        ],
+      },
+      isChatRunning: false,
+    });
+
+    expect(state.turnCount).toBe(1);
+    expect(state.turns[0]?.userContent).toBe('Explain this change');
+    expect(state.turns[0]?.harnessId).toBe('codex');
+    expect(state.turns[0]?.sessionBreak?.mode).toBe('chat');
+    expect(state.continuationNotice).toEqual({
+      targetSessionId: 'sess-delta',
+      mode: 'delta',
+      harnessId: 'agy',
+      headSha: 'bbb2222',
+      resumedFromPrior: false,
+      targetHasExternalSession: true,
+    });
+  });
+
+  it('orders same-timestamp sessions chronologically and avoids pairing across sessions', () => {
+    const older = makeDetailedSession({
+      id: 'sess-old',
+      mode: 'chat',
+      harnessId: 'codex',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+    const newer = makeDetailedSession({
+      id: 'sess-new',
+      mode: 'chat',
+      harnessId: 'claude',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+
+    // API returns newest-first
+    const state = derivePrConversationState({
+      activeSession: newer,
+      sessions: [newer, older],
+      messagesBySession: {
+        [older.id]: [makeMessage('o1', 'user', 'Unanswered older question')],
+        [newer.id]: [makeMessage('n1', 'assistant', 'Orphan newer reply')],
+      },
+      isChatRunning: false,
+    });
+
+    expect(state.turnCount).toBe(2);
+    expect(state.turns[0]).toMatchObject({
+      id: 'o1',
+      turnNumber: 1,
+      userContent: 'Unanswered older question',
+      assistantContent: null,
+      sessionId: 'sess-old',
+      harnessId: 'codex',
+    });
+    expect(state.turns[0]?.sessionBreak?.isCurrent).toBe(false);
+    expect(state.turns[1]).toMatchObject({
+      id: 'n1',
+      turnNumber: 2,
+      userContent: null,
+      assistantContent: 'Orphan newer reply',
+      sessionId: 'sess-new',
+      harnessId: 'claude',
+    });
+    expect(state.turns[1]?.sessionBreak?.isCurrent).toBe(true);
+    expect(state.continuationNotice).toBeNull();
+  });
+
+  it('keeps turnCount stable across streaming, pending answer, and reload on a new delta session', () => {
+    const full = makeDetailedSession({
+      id: 'sess-full',
+      mode: 'full',
+      harnessId: 'agy',
+      headSha: 'aaa1111',
+      externalSessionId: 'ext-1',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+    const delta = makeDetailedSession({
+      id: 'sess-delta',
+      mode: 'delta',
+      harnessId: 'agy',
+      headSha: 'bbb2222',
+      externalSessionId: 'ext-1',
+      createdAt: '2026-01-01T01:00:00Z',
+    });
+    const baseMessages = {
+      [full.id]: [
+        makeMessage('f0', 'user', 'Initial prompt'),
+        makeMessage('f1', 'assistant', 'Initial walkthrough'),
+        makeMessage('f2', 'user', 'Any edge cases?'),
+        makeMessage('f3', 'assistant', 'Watch for empty input.'),
+      ],
+      [delta.id]: [
+        makeMessage('d0', 'user', 'Delta prompt'),
+        makeMessage('d1', 'assistant', 'Delta report'),
+      ],
+    };
+
+    // Repeating the same question on delta should still create Turn 2
+    const streaming = derivePrConversationState({
+      activeSession: delta,
+      sessions: [delta, full],
+      messagesBySession: baseMessages,
+      isChatRunning: true,
+      pendingQuestion: 'Any edge cases?',
+    });
+    expect(streaming.turnCount).toBe(2);
+    expect(streaming.turns[1]).toMatchObject({
+      turnNumber: 2,
+      userContent: 'Any edge cases?',
+      assistantContent: null,
+      isStreaming: true,
+      sessionId: 'sess-delta',
+    });
+    expect(streaming.turns[1]?.sessionBreak?.isCurrent).toBe(true);
+    expect(streaming.continuationNotice).toBeNull();
+
+    const pendingDone = derivePrConversationState({
+      activeSession: delta,
+      sessions: [delta, full],
+      messagesBySession: baseMessages,
+      isChatRunning: false,
+      pendingQuestion: 'Any edge cases?',
+      pendingAnswer: 'All covered now.',
+    });
+    expect(pendingDone.turnCount).toBe(2);
+    expect(pendingDone.turns[1]).toMatchObject({
+      turnNumber: 2,
+      userContent: 'Any edge cases?',
+      assistantContent: 'All covered now.',
+      isStreaming: false,
+      sessionId: 'sess-delta',
+    });
+
+    const reloaded = derivePrConversationState({
+      activeSession: delta,
+      sessions: [delta, full],
+      messagesBySession: {
+        ...baseMessages,
+        [delta.id]: [
+          ...baseMessages[delta.id]!,
+          makeMessage('d2', 'user', 'Any edge cases?'),
+          makeMessage('d3', 'assistant', ' All covered now. '),
+        ],
+      },
+      isChatRunning: false,
+      pendingQuestion: 'Any edge cases?',
+      pendingAnswer: 'All covered now.',
+    });
+    expect(reloaded.turnCount).toBe(2);
+    expect(reloaded.showPendingQuestion).toBe(false);
+    expect(reloaded.showPendingAnswer).toBe(false);
+    expect(reloaded.turns[1]).toMatchObject({
+      id: 'd2',
+      turnNumber: 2,
+      userContent: 'Any edge cases?',
+      assistantContent: ' All covered now. ',
+      isStreaming: false,
+      sessionId: 'sess-delta',
+    });
+  });
+
+  it('omits session breaks and continuation notice for a single active session', () => {
+    const only = makeDetailedSession({
+      id: 'sess-only',
+      mode: 'chat',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+
+    const state = derivePrConversationState({
+      activeSession: only,
+      sessions: [only],
+      messagesBySession: {
+        [only.id]: [
+          makeMessage('m1', 'user', 'Hi'),
+          makeMessage('m2', 'assistant', 'Hello'),
+        ],
+      },
+      isChatRunning: false,
+    });
+
+    expect(state.turnCount).toBe(1);
+    expect(state.turns[0]?.sessionBreak).toBeUndefined();
+    expect(state.continuationNotice).toBeNull();
+  });
+
+  it('keeps fresh pending chat separate when activeSession has no externalSessionId', () => {
+    const prior = makeDetailedSession({
+      id: 'sess-prior',
+      mode: 'full',
+      externalSessionId: 'ext-old',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+    const noExt = makeDetailedSession({
+      id: 'sess-no-ext',
+      mode: 'delta',
+      externalSessionId: null,
+      createdAt: '2026-01-01T01:00:00Z',
+    });
+
+    const idle = derivePrConversationState({
+      activeSession: noExt,
+      sessions: [noExt, prior],
+      messagesBySession: {
+        [prior.id]: [
+          makeMessage('p0', 'user', 'Prompt'),
+          makeMessage('p1', 'assistant', 'Report'),
+          makeMessage('p2', 'user', 'Old question'),
+          makeMessage('p3', 'assistant', 'Old answer'),
+        ],
+        [noExt.id]: [makeMessage('n0', 'user', 'Failed delta prompt')],
+      },
+      isChatRunning: false,
+    });
+    expect(idle.continuationNotice).toMatchObject({
+      targetSessionId: 'sess-no-ext',
+      targetHasExternalSession: false,
+      resumedFromPrior: false,
+    });
+
+    const sending = derivePrConversationState({
+      activeSession: noExt,
+      sessions: [noExt, prior],
+      messagesBySession: {
+        [prior.id]: [
+          makeMessage('p0', 'user', 'Prompt'),
+          makeMessage('p1', 'assistant', 'Report'),
+          makeMessage('p2', 'user', 'Old question'),
+          makeMessage('p3', 'assistant', 'Old answer'),
+        ],
+        [noExt.id]: [makeMessage('n0', 'user', 'Failed delta prompt')],
+      },
+      isChatRunning: true,
+      pendingQuestion: 'Fresh question',
+    });
+    expect(sending.turnCount).toBe(2);
+    expect(sending.turns[1]).toMatchObject({
+      turnNumber: 2,
+      userContent: 'Fresh question',
+      isStreaming: true,
+      sessionId: '__pending_new_chat__',
+    });
+    expect(sending.continuationNotice).toBeNull();
   });
 });
 

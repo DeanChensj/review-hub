@@ -379,13 +379,10 @@ export async function handleLocalRoutes(
     const { target, diff } = inspected;
     const localState = ctx.store.getPrState(target.id);
     const sessions = ctx.store.listSessionsByPr(target.id);
-    const messagesBySession: Record<
-      string,
-      ReturnType<typeof ctx.store.listSessionMessages>
-    > = {};
-    for (const sess of sessions.slice(0, 5)) {
-      messagesBySession[sess.id] = ctx.store.listSessionMessages(sess.id);
-    }
+    const messagesBySession = ctx.store.listBundleMessagesByPr(
+      target.id,
+      sessions,
+    );
     const drafts = ctx.store.listDraftsByPr(target.id);
     const deltaInfo = computeDeltaStatus(localState, target.snapshotId);
 

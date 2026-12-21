@@ -724,6 +724,51 @@ export class ReviewHubStore {
     return rows.map(mapMessageRow);
   }
 
+  /**
+   * Loads session messages for a target bundle: always includes the most recent
+   * `recentLimit` sessions, plus any older sessions that hold conversation turns
+   * (chat sessions with any message, or review/delta sessions with follow-ups beyond
+   * the initial prompt + walkthrough pair).
+   */
+  listBundleMessagesByPr(
+    prId: string,
+    sessions: ReviewSession[],
+    recentLimit = 5,
+  ): Record<string, SessionMessage[]> {
+    const messagesBySession: Record<string, SessionMessage[]> = {};
+    if (sessions.length === 0) {
+      return messagesBySession;
+    }
+
+    const msgCounts = new Map<string, number>();
+    if (sessions.length > recentLimit) {
+      const countRows = this.db
+        .prepare(
+          `SELECT m.session_id, COUNT(*) AS msg_count
+           FROM session_messages m
+           JOIN review_sessions s ON s.id = m.session_id
+           WHERE s.pr_id = ?
+           GROUP BY m.session_id`,
+        )
+        .all(prId) as Array<{ session_id: string; msg_count: number }>;
+      for (const row of countRows) {
+        msgCounts.set(row.session_id, Number(row.msg_count));
+      }
+    }
+
+    for (let i = 0; i < sessions.length; i++) {
+      const sess = sessions[i]!;
+      const count = msgCounts.get(sess.id) ?? 0;
+      const hasOlderConversation =
+        sess.mode === 'chat' ? count > 0 : count > 2;
+      if (i < recentLimit || hasOlderConversation) {
+        messagesBySession[sess.id] = this.listSessionMessages(sess.id);
+      }
+    }
+
+    return messagesBySession;
+  }
+
   createDraft(input: CreateDraftInput): DraftComment {
     const id = input.id ?? crypto.randomUUID();
     const now = nowIso();
