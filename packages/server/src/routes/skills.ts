@@ -1,8 +1,6 @@
 import fs from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
-  DEMO_LOCAL_SKILLS,
-  DEMO_REPO_SKILLS_BY_SLUG,
   type ReviewSkillCatalogItem,
   type ReviewSkillSelection,
   ReviewSkillSelectionSchema,
@@ -62,33 +60,24 @@ async function resolveSkillsResponse(ctx: RouteContext, urlObj?: URL) {
     }
   }
 
-  let skills: ReviewSkillCatalogItem[];
-  if (ctx.demoMode) {
-    const repoSkills = forgePr
-      ? (DEMO_REPO_SKILLS_BY_SLUG[`${forgePr.owner}/${forgePr.repo}`] ?? [])
-      : [];
-    const localSkills = includeUserLocal ? DEMO_LOCAL_SKILLS : [];
-    skills = [...repoSkills, ...localSkills].map((s) => ({ ...s }));
-  } else {
-    const listed = await listAvailableReviewSkills({
-      worktreePath,
-      userHomeDir: ctx.userHomeDir,
-      reviewHubHomeDir: ctx.configHomeDir,
-      extraSkillDirs: ctx.config.extraSkillDirs,
-      includeUserLocal,
-    });
-    let repoSkills = listed.repoSkills;
-    if (!worktreePath && forgePr && ctx.forge.listRepoSkillPaths) {
-      try {
-        const pr = await ctx.forge.getPullRequest(forgePr.owner, forgePr.repo, forgePr.number);
-        const paths = await ctx.forge.listRepoSkillPaths(forgePr.owner, forgePr.repo, pr.headSha);
-        repoSkills = classifyForgeRepoSkillPaths(paths);
-      } catch {
-        repoSkills = [];
-      }
+  const listed = await listAvailableReviewSkills({
+    worktreePath,
+    userHomeDir: ctx.userHomeDir,
+    reviewHubHomeDir: ctx.configHomeDir,
+    extraSkillDirs: ctx.config.extraSkillDirs,
+    includeUserLocal,
+  });
+  let repoSkills = listed.repoSkills;
+  if (!worktreePath && forgePr && ctx.forge.listRepoSkillPaths) {
+    try {
+      const pr = await ctx.forge.getPullRequest(forgePr.owner, forgePr.repo, forgePr.number);
+      const paths = await ctx.forge.listRepoSkillPaths(forgePr.owner, forgePr.repo, pr.headSha);
+      repoSkills = classifyForgeRepoSkillPaths(paths);
+    } catch {
+      repoSkills = [];
     }
-    skills = [...repoSkills, ...listed.localSkills];
   }
+  const skills: ReviewSkillCatalogItem[] = [...repoSkills, ...listed.localSkills];
 
   return {
     defaultReviewSkill: ctx.config.defaultReviewSkill ?? { mode: 'auto' as const },
@@ -124,12 +113,10 @@ export async function handleSkillRoutes(
       for (const raw of body.extraSkillDirs) {
         const trimmed = raw.trim();
         if (!trimmed || seen.has(trimmed)) continue;
-        if (!ctx.demoMode) {
-          try {
-            await resolveSafeLocalSkillPath(trimmed, { userHomeDir: ctx.userHomeDir, allowDir: true });
-          } catch (err) {
-            throw new HttpError(400, err instanceof Error ? err.message : String(err));
-          }
+        try {
+          await resolveSafeLocalSkillPath(trimmed, { userHomeDir: ctx.userHomeDir, allowDir: true });
+        } catch (err) {
+          throw new HttpError(400, err instanceof Error ? err.message : String(err));
         }
         seen.add(trimmed);
         nextExtraSkillDirs.push(trimmed);
@@ -144,7 +131,7 @@ export async function handleSkillRoutes(
             ...nextDefaultSkill,
             path: assertSafeRepoRelativeSkillPath(nextDefaultSkill.path),
           };
-        } else if (!ctx.demoMode) {
+        } else {
           const { displayPath } = await resolveSafeLocalSkillPath(nextDefaultSkill.path, {
             userHomeDir: ctx.userHomeDir,
             allowDir: false,

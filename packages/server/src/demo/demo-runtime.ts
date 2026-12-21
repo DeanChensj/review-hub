@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createDemoDataset,
+  DEMO_LOCAL_SKILLS,
   DEMO_MODELS_BY_HARNESS,
   DEMO_REPO_SKILLS_BY_SLUG,
   DemoDataset,
@@ -19,6 +20,7 @@ import {
   PublishReviewAction,
   PublishReviewResult,
   ReviewHubConfig,
+  ReviewSkillCatalogItem,
   ReviewThread,
 } from '@review-hub/shared';
 import {
@@ -261,6 +263,39 @@ export class DemoForgeProvider implements ForgeProvider {
   }
 }
 
+async function materializeDemoSkillFile(
+  targetPath: string,
+  item: ReviewSkillCatalogItem,
+): Promise<void> {
+  await fs.mkdir(path.dirname(targetPath), { recursive: true });
+  const description = item.reviewRelevant
+    ? `Review pull requests and code changes using the ${item.label} checklist`
+    : `General coding tips for ${item.label}`;
+  const content = [
+    '---',
+    `name: ${item.label}`,
+    `description: ${description}`,
+    '---',
+    '',
+    `# ${item.label}`,
+    '',
+    `Demo ${item.source} skill file materialized from \`${item.path}\`.`,
+    '',
+    ...(item.reviewRelevant
+      ? [
+          '- Verify edge cases, error handling, and boundary conditions.',
+          '- Confirm changes remain minimal, well-scoped, and safe.',
+          '- Flag missing tests or regressions in critical paths.',
+        ]
+      : [
+          '- Prefer memoization only when profiling shows unnecessary re-renders.',
+          '- Keep component state local and avoid redundant derived effects.',
+        ]),
+    '',
+  ].join('\n');
+  await fs.writeFile(targetPath, content, 'utf8');
+}
+
 export class DemoWorktreeManager extends WorktreeManager {
   override async ensurePrWorktree(
     input: EnsurePrWorktreeInput,
@@ -272,6 +307,10 @@ export class DemoWorktreeManager extends WorktreeManager {
       `pr-${input.prNumber}`,
     );
     await fs.mkdir(wtPath, { recursive: true });
+    const repoSkills = DEMO_REPO_SKILLS_BY_SLUG[`${input.owner}/${input.repo}`] ?? [];
+    for (const item of repoSkills) {
+      await materializeDemoSkillFile(path.join(wtPath, item.path), item);
+    }
     return {
       worktreePath: wtPath,
       bareRepoPath: path.join(this.homeDir, 'repos', `${input.owner}--${input.repo}.git`),
@@ -453,6 +492,7 @@ export function createDemoHarnessRegistry(dataset: DemoDataset): HarnessRegistry
 
 export async function createDemoRuntime(): Promise<{
   homeDir: string;
+  userHomeDir: string;
   forge: DemoForgeProvider;
   store: ReviewHubStore;
   worktrees: DemoWorktreeManager;
@@ -462,10 +502,16 @@ export async function createDemoRuntime(): Promise<{
   cleanup: () => Promise<void>;
 }> {
   const dataset = createDemoDataset();
-  const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), 'review-hub-demo-'));
-  const store = new ReviewHubStore(path.join(tempHome, 'demo.db'));
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'review-hub-demo-'));
+  const configHomeDir = path.join(tempRoot, '.review-hub');
+  await fs.mkdir(configHomeDir, { recursive: true });
+  for (const item of DEMO_LOCAL_SKILLS) {
+    const relPath = item.path.replace(/^~\//, '');
+    await materializeDemoSkillFile(path.join(tempRoot, relPath), item);
+  }
+  const store = new ReviewHubStore(path.join(configHomeDir, 'demo.db'));
   const forge = new DemoForgeProvider(dataset);
-  const worktrees = new DemoWorktreeManager({ homeDir: tempHome });
+  const worktrees = new DemoWorktreeManager({ homeDir: configHomeDir });
   const harnesses = createDemoHarnessRegistry(dataset);
 
   // Seed SQLite with realistic demo data in a single transaction to avoid
@@ -554,16 +600,18 @@ export async function createDemoRuntime(): Promise<{
   });
 
   return {
-    homeDir: tempHome,
+    homeDir: configHomeDir,
+    userHomeDir: tempRoot,
     forge,
     store,
     worktrees,
     harnesses,
-    config: dataset.config,
+    // Demo mode uses an isolated temp userHomeDir containing only materialized demo skills.
+    config: { ...dataset.config, discoverLocalContext: true },
     dataset,
     cleanup: async () => {
       store.close();
-      await fs.rm(tempHome, { recursive: true, force: true });
+      await fs.rm(tempRoot, { recursive: true, force: true });
     },
   };
 }
