@@ -457,87 +457,90 @@ export async function createDemoRuntime(): Promise<{
   const worktrees = new DemoWorktreeManager({ homeDir: tempHome });
   const harnesses = createDemoHarnessRegistry(dataset);
 
-  // Seed SQLite with realistic demo data
-  for (const item of dataset.prs) {
-    if (item.localState) {
-      store.upsertPrState(item.pr.id, {
-        starred: item.localState.starred,
-        lastReviewedSha: item.localState.lastReviewedSha,
-        lastReviewedAt: item.localState.lastReviewedAt,
-        latestVerdict: item.localState.latestVerdict,
-        latestRisk: item.localState.latestRisk,
-        latestSummary: item.localState.latestSummary,
-      });
-    }
-
-    for (const s of item.sessions) {
-      store.createSession({
-        id: s.id,
-        prId: s.prId,
-        headSha: s.headSha,
-        harnessId: s.harnessId,
-        externalSessionId: s.externalSessionId,
-        mode: s.mode,
-        status: s.status,
-      });
-      store.updateSession(s.id, {
-        status: s.status,
-        verdict: s.verdict,
-        risk: s.risk,
-        summary: s.summary,
-        walkthroughMarkdown: s.walkthroughMarkdown,
-        actionPlan: s.actionPlan,
-        toolTrace: s.toolTrace ?? [],
-        contextSources: s.contextSources ?? [],
-      });
-      const msgs = item.messagesBySession[s.id] ?? [];
-      for (const m of msgs) {
-        store.appendSessionMessage(s.id, m.role, m.content);
+  // Seed SQLite with realistic demo data in a single transaction to avoid
+  // ~150 sequential fsyncs under slow disks / parallel CI runners.
+  store.runInTransaction(() => {
+    for (const item of dataset.prs) {
+      if (item.localState) {
+        store.upsertPrState(item.pr.id, {
+          starred: item.localState.starred,
+          lastReviewedSha: item.localState.lastReviewedSha,
+          lastReviewedAt: item.localState.lastReviewedAt,
+          latestVerdict: item.localState.latestVerdict,
+          latestRisk: item.localState.latestRisk,
+          latestSummary: item.localState.latestSummary,
+        });
       }
-    }
 
-    for (const d of item.drafts) {
-      store.createDraft({
-        id: d.id,
-        prId: d.prId,
-        sessionId: d.sessionId,
-        file: d.file,
-        line: d.line,
-        side: d.side,
-        severity: d.severity,
-        ...(typeof d.confidence === 'number'
-          ? { confidence: d.confidence }
-          : {}),
-        body: d.body,
-        originalBody: d.originalBody,
-        isNit: d.isNit,
-        enabled: d.enabled,
-        source: d.source,
-        harnessIds: d.harnessIds,
-        ...(d.harnessMessages ? { harnessMessages: d.harnessMessages } : {}),
-        status: d.status,
-      });
-    }
-  }
+      for (const s of item.sessions) {
+        store.createSession({
+          id: s.id,
+          prId: s.prId,
+          headSha: s.headSha,
+          harnessId: s.harnessId,
+          externalSessionId: s.externalSessionId,
+          mode: s.mode,
+          status: s.status,
+        });
+        store.updateSession(s.id, {
+          status: s.status,
+          verdict: s.verdict,
+          risk: s.risk,
+          summary: s.summary,
+          walkthroughMarkdown: s.walkthroughMarkdown,
+          actionPlan: s.actionPlan,
+          toolTrace: s.toolTrace ?? [],
+          contextSources: s.contextSources ?? [],
+        });
+        const msgs = item.messagesBySession[s.id] ?? [];
+        for (const m of msgs) {
+          store.appendSessionMessage(s.id, m.role, m.content);
+        }
+      }
 
-  // Seed local precision events
-  for (const stat of dataset.precisionStats) {
-    const outcomes: Array<['kept_verbatim' | 'edited' | 'dropped', number]> = [
-      ['kept_verbatim', stat.keptVerbatim],
-      ['edited', stat.edited],
-      ['dropped', stat.dropped],
-    ];
-    for (const [outcome, count] of outcomes) {
-      for (let i = 0; i < count; i++) {
-        store.recordPrecisionEvent({
-          prId: 'github:acme/payments-api#142',
-          draftId: null,
-          harnessId: stat.harnessId,
-          outcome,
+      for (const d of item.drafts) {
+        store.createDraft({
+          id: d.id,
+          prId: d.prId,
+          sessionId: d.sessionId,
+          file: d.file,
+          line: d.line,
+          side: d.side,
+          severity: d.severity,
+          ...(typeof d.confidence === 'number'
+            ? { confidence: d.confidence }
+            : {}),
+          body: d.body,
+          originalBody: d.originalBody,
+          isNit: d.isNit,
+          enabled: d.enabled,
+          source: d.source,
+          harnessIds: d.harnessIds,
+          ...(d.harnessMessages ? { harnessMessages: d.harnessMessages } : {}),
+          status: d.status,
         });
       }
     }
-  }
+
+    // Seed local precision events
+    for (const stat of dataset.precisionStats) {
+      const outcomes: Array<['kept_verbatim' | 'edited' | 'dropped', number]> = [
+        ['kept_verbatim', stat.keptVerbatim],
+        ['edited', stat.edited],
+        ['dropped', stat.dropped],
+      ];
+      for (const [outcome, count] of outcomes) {
+        for (let i = 0; i < count; i++) {
+          store.recordPrecisionEvent({
+            prId: 'github:acme/payments-api#142',
+            draftId: null,
+            harnessId: stat.harnessId,
+            outcome,
+          });
+        }
+      }
+    }
+  });
 
   return {
     homeDir: tempHome,
