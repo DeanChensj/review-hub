@@ -25,6 +25,7 @@ import type {
   PullRequestBundleResponse,
   ServerStreamEvent,
 } from './api.js';
+import { APP_VERSION } from './version.js';
 
 interface DemoStoreState {
   dataset: DemoDataset;
@@ -124,7 +125,7 @@ export async function demoFetchHealth(): Promise<HealthResponse> {
   const state = getState();
   return {
     ok: true,
-    version: '0.1.0-demo',
+    version: `${APP_VERSION}-demo`,
     demoMode: true,
     auth: {
       authenticated: true,
