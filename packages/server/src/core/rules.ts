@@ -420,19 +420,24 @@ function splitOutsideBraces(input: string): string[] {
   return parts;
 }
 
+function stripUtf8Bom(raw: string): string {
+  return raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
+}
+
 export function parseMarkdownFrontmatter(raw: string): ParsedMarkdownFrontmatter {
+  const cleaned = stripUtf8Bom(raw);
   const result: ParsedMarkdownFrontmatter = {
     globs: [],
     applyTo: [],
     paths: [],
     tags: [],
-    body: raw,
+    body: cleaned,
   };
 
-  let body = raw;
-  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
+  let body = cleaned;
+  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(cleaned);
   if (fmMatch && fmMatch[1] !== undefined) {
-    body = raw.slice(fmMatch[0].length);
+    body = cleaned.slice(fmMatch[0].length);
     const lines = fmMatch[1].split(/\r?\n/);
 
     let i = 0;
@@ -943,7 +948,7 @@ async function readFileBoundedUtf8(
       }
     }
     return {
-      text: buf.subarray(0, sliceEnd).toString('utf8'),
+      text: stripUtf8Bom(buf.subarray(0, sliceEnd).toString('utf8')),
       truncatedAtRead,
     };
   } finally {
@@ -994,7 +999,9 @@ interface DiscoveryCollector {
   seenContentHashes: Set<string>;
   usedBytes: number;
   usedUserAgentMdBytes: number;
+  usedTier1Bytes: number;
   maxTotalBytes: number;
+  reservedBytes: number;
   tryAddFile(input: {
     candidatePath: string;
     allowedRoots: string[];
@@ -1004,6 +1011,7 @@ interface DiscoveryCollector {
     reason?: string;
     filter?: (parsed: ParsedMarkdownFrontmatter, realFile: string) => { include: boolean; reason?: string };
     maxFileBytes?: number;
+    maxTier1CombinedBytes?: number;
     isUserAgentMd?: boolean;
   }): Promise<boolean>;
 }
@@ -1015,9 +1023,21 @@ function createDiscoveryCollector(maxTotalBytes: number): DiscoveryCollector {
     seenContentHashes: new Set<string>(),
     usedBytes: 0,
     usedUserAgentMdBytes: 0,
+    usedTier1Bytes: 0,
     maxTotalBytes,
+    reservedBytes: 0,
     async tryAddFile(input) {
-      if (collector.usedBytes >= collector.maxTotalBytes) {
+      const effectiveMaxBytes = Math.max(
+        0,
+        collector.maxTotalBytes - collector.reservedBytes,
+      );
+      if (collector.usedBytes >= effectiveMaxBytes) {
+        return false;
+      }
+      if (
+        input.maxTier1CombinedBytes !== undefined &&
+        collector.usedTier1Bytes >= input.maxTier1CombinedBytes
+      ) {
         return false;
       }
       if (
@@ -1101,9 +1121,18 @@ function createDiscoveryCollector(maxTotalBytes: number): DiscoveryCollector {
       collector.seenRealPaths.add(realFile);
       collector.seenContentHashes.add(hash);
 
-      let budget = collector.maxTotalBytes - collector.usedBytes;
+      let budget = Math.max(
+        0,
+        collector.maxTotalBytes - collector.reservedBytes - collector.usedBytes,
+      );
       if (input.maxFileBytes !== undefined) {
         budget = Math.min(budget, input.maxFileBytes);
+      }
+      if (input.maxTier1CombinedBytes !== undefined) {
+        budget = Math.min(
+          budget,
+          input.maxTier1CombinedBytes - collector.usedTier1Bytes,
+        );
       }
       if (input.isUserAgentMd) {
         budget = Math.min(
@@ -1123,6 +1152,9 @@ function createDiscoveryCollector(maxTotalBytes: number): DiscoveryCollector {
           : truncatedRes.text;
       const consumed = Math.min(Buffer.byteLength(rawContent, 'utf8'), budget);
       collector.usedBytes += consumed;
+      if (input.maxTier1CombinedBytes !== undefined) {
+        collector.usedTier1Bytes += consumed;
+      }
       if (input.isUserAgentMd) {
         collector.usedUserAgentMdBytes += consumed;
       }
@@ -1641,11 +1673,37 @@ export async function discoverRepoRules(
   }
 
   if (realRoot) {
+    // Reserve dedicated headroom for ~/.review-hub/REVIEW.md when present so large
+    // repo docs/rules cannot evict the user's global rubric override.
+    if (opts.includeUserLocal && !skipAutoSkills && maxTotalBytes >= 16_384) {
+      const realReviewHubHome = await resolveSafeRealDir(reviewHubHomeDir);
+      if (realReviewHubHome) {
+        try {
+          const realReviewMd = await fs.realpath(
+            path.join(realReviewHubHome, 'REVIEW.md'),
+          );
+          if (isInsideRoot(realReviewHubHome, realReviewMd)) {
+            const st = await fs.stat(realReviewMd);
+            if (st.isFile() && st.size > 0) {
+              collector.reservedBytes = Math.min(
+                st.size,
+                Math.floor(maxTotalBytes * 0.25),
+              );
+            }
+          }
+        } catch {
+          // REVIEW.md absent or unreadable — no headroom reservation needed
+        }
+      }
+    }
+
     const displayRepoPath = (realFile: string) =>
       path.relative(realRoot, realFile).replace(/\\/g, '/');
 
     // Tier 1: Configured rubricGlobs first, then well-known root agent MDs / review docs
-    const tier1MaxFileBytes =
+    // Cap COMBINED Tier 1 docs at 50% of maxTotalBytes so multiple large root MDs
+    // (e.g. 2x 18KB AGENTS.md + CLAUDE.md) never evict nested/scoped rules or REVIEW.md.
+    const tier1MaxCombinedBytes =
       maxTotalBytes >= 16_384 ? Math.floor(maxTotalBytes * 0.5) : undefined;
     const rootPatterns = [...rubricGlobs, ...WELL_KNOWN_REPO_ROOT_PATTERNS];
     const seenPatterns = new Set<string>();
@@ -1661,7 +1719,8 @@ export async function discoverRepoRules(
           displayPath: displayRepoPath,
           source: 'repo',
           kind: classifyRepoRootFile(relCandidate),
-          maxFileBytes: tier1MaxFileBytes,
+          maxFileBytes: tier1MaxCombinedBytes,
+          maxTier1CombinedBytes: tier1MaxCombinedBytes,
         });
       }
     }
@@ -1795,6 +1854,7 @@ export async function discoverRepoRules(
   }
 
   // Tiers 5-7: User-local Review Hub rules/skills, ecosystem review skills, global agent MDs
+  collector.reservedBytes = 0;
   if (opts.includeUserLocal) {
     await discoverUserLocalTiers(collector, {
       userHomeDir,

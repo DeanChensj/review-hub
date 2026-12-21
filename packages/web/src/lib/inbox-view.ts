@@ -1,4 +1,4 @@
-import type { InboxScope, ReviewVerdict } from '@review-hub/shared';
+import { type InboxScope, makePrId, type ReviewVerdict } from '@review-hub/shared';
 import type { InboxLocalTarget, InboxPullRequest } from './api.js';
 import {
   computePrSize,
@@ -883,6 +883,78 @@ export function mergeAdHocInboxPrs(opts: {
     }
   }
   return kept.length > 0 ? [...kept, ...opts.serverPrs] : opts.serverPrs;
+}
+
+export interface ParsedPrDeepLink {
+  owner: string;
+  repo: string;
+  number: number;
+  prId: string;
+}
+
+const PR_DEEP_LINK_REGEX = /^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)#([1-9]\d*)$/;
+
+/**
+ * Strictly parses a `?pr=owner/repo#number` deep-link parameter.
+ * Rejects invalid GitHub slugs, `.` / `..` segments, and non-positive or unsafe PR numbers.
+ */
+export function parsePrDeepLinkParam(raw: string | null): ParsedPrDeepLink | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = PR_DEEP_LINK_REGEX.exec(trimmed);
+  if (!match?.[1] || !match[2] || !match[3]) {
+    return null;
+  }
+  const owner = match[1];
+  const repo = match[2];
+  if (owner === '.' || owner === '..' || repo === '.' || repo === '..') {
+    return null;
+  }
+  const number = Number(match[3]);
+  if (!Number.isSafeInteger(number) || number <= 0) {
+    return null;
+  }
+  return {
+    owner,
+    repo,
+    number,
+    prId: makePrId(owner, repo, number),
+  };
+}
+
+/**
+ * Formats a GitHub PR deep-link parameter value (`owner/repo#number`).
+ */
+export function formatPrDeepLinkParam(
+  owner: string,
+  repo: string,
+  number: number,
+): string {
+  return `${owner}/${repo}#${number}`;
+}
+
+/**
+ * Builds the next relative URL for `history.replaceState` when the selected
+ * target changes, setting `?pr=` or `?local=`, clearing the opposite param,
+ * and preserving unrelated query parameters and `hash`.
+ */
+export function buildTargetDeepLinkUrl(
+  loc: { pathname: string; search: string; hash: string },
+  target:
+    | { kind: 'pr'; owner: string; repo: string; number: number }
+    | { kind: 'local'; workspaceId: string },
+): string {
+  const params = new URLSearchParams(loc.search);
+  if (target.kind === 'pr') {
+    params.set('pr', formatPrDeepLinkParam(target.owner, target.repo, target.number));
+    params.delete('local');
+  } else {
+    params.set('local', target.workspaceId);
+    params.delete('pr');
+  }
+  const qs = params.toString();
+  return `${loc.pathname}${qs ? `?${qs}` : ''}${loc.hash}`;
 }
 
 /**

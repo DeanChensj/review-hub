@@ -5,6 +5,7 @@ import {
   buildInitialReviewPrompt,
   formatLinkedIssuesSection,
   parseReviewActionPlan,
+  prioritizeDiffForPrompt,
 } from './action-plan.js';
 import {
   buildDefaultDeltaRubricPrompt,
@@ -1275,5 +1276,124 @@ describe('action-plan parser & prompt builder', () => {
     });
     expect(tinyHighRisk.tier).toBe('standard');
     expect(tinyHighRisk.reasons.join(' ')).toContain('sensitive path');
+  });
+
+  it('prioritizes normal source and doc diffs ahead of lockfiles and generated artifacts before truncation', () => {
+    const lockSection = [
+      'diff --git a/package-lock.json b/package-lock.json',
+      '--- a/package-lock.json',
+      '+++ b/package-lock.json',
+      '@@ -1,2 +1,2 @@',
+      `+${'L'.repeat(400)}`,
+    ].join('\n');
+    const distSection = [
+      'diff --git a/dist/bundle.js b/dist/bundle.js',
+      '--- a/dist/bundle.js',
+      '+++ b/dist/bundle.js',
+      '@@ -1,2 +1,2 @@',
+      `+${'D'.repeat(300)}`,
+    ].join('\n');
+    const codeSection = [
+      'diff --git a/src/auth.ts b/src/auth.ts',
+      '--- a/src/auth.ts',
+      '+++ b/src/auth.ts',
+      '@@ -1,2 +1,2 @@',
+      '+export function verifyToken(t: string) { return Boolean(t); }',
+    ].join('\n');
+    const docSection = [
+      'diff --git a/README.md b/README.md',
+      '--- a/README.md',
+      '+++ b/README.md',
+      '@@ -1,1 +1,2 @@',
+      '+Updated auth docs.',
+    ].join('\n');
+
+    const rawDiff = [lockSection, codeSection, distSection, docSection].join('\n');
+    const prioritized = prioritizeDiffForPrompt(rawDiff, 400);
+
+    expect(prioritized.truncated).toBe(true);
+    expect(prioritized.deprioritizedCount).toBe(2);
+    expect(prioritized.diff.length).toBeLessThanOrEqual(400);
+    expect(prioritized.diff).toContain('diff --git a/src/auth.ts b/src/auth.ts');
+    expect(prioritized.diff).toContain('verifyToken');
+    expect(prioritized.diff).toContain('diff --git a/README.md b/README.md');
+    expect(prioritized.diff.indexOf('src/auth.ts')).toBeLessThan(
+      prioritized.diff.indexOf('README.md'),
+    );
+
+    // Synthetic snippet without `diff --git ` headers preserves exact prefix slicing
+    const synthetic = `+${'S'.repeat(80)}`;
+    expect(prioritizeDiffForPrompt(synthetic, 25)).toEqual({
+      diff: synthetic.slice(0, 25),
+      truncated: true,
+      deprioritizedCount: 0,
+    });
+    expect(prioritizeDiffForPrompt(synthetic, 200)).toEqual({
+      diff: synthetic,
+      truncated: false,
+      deprioritizedCount: 0,
+    });
+
+    const pr = {
+      id: 'github:acme/app#99',
+      forge: 'github' as const,
+      owner: 'acme',
+      repo: 'app',
+      number: 99,
+      title: 'Lockfile + auth fix',
+      url: 'https://github.com/acme/app/pull/99',
+      state: 'OPEN' as const,
+      isDraft: false,
+      author: { login: 'alice' },
+      baseRef: 'main',
+      headRef: 'feat/auth',
+      baseSha: '1111111',
+      headSha: '2222222',
+      additions: 10,
+      deletions: 2,
+      changedFiles: 4,
+      ciStatus: 'SUCCESS' as const,
+      reviewState: 'NONE' as const,
+      createdAt: '2026-12-21T00:00:00Z',
+      updatedAt: '2026-12-21T00:00:00Z',
+      labels: [],
+      body: '',
+      nodeId: 'PR_99',
+      commitsCount: 1,
+    };
+    const diff = {
+      prId: pr.id,
+      baseSha: pr.baseSha,
+      headSha: pr.headSha,
+      rawDiff,
+      files: [
+        { path: 'package-lock.json', status: 'modified' as const, additions: 1, deletions: 0, patch: '', isBinary: false },
+        { path: 'src/auth.ts', status: 'modified' as const, additions: 1, deletions: 0, patch: '', isBinary: false },
+        { path: 'dist/bundle.js', status: 'modified' as const, additions: 1, deletions: 0, patch: '', isBinary: false },
+        { path: 'README.md', status: 'modified' as const, additions: 1, deletions: 0, patch: '', isBinary: false },
+      ],
+    };
+
+    const initialPrompt = buildInitialReviewPrompt({
+      pr,
+      diff,
+      threads: [],
+      rules: { files: [], combinedPromptSection: '' },
+      maxDiffChars: 400,
+    });
+    expect(initialPrompt).toContain('verifyToken');
+    expect(initialPrompt).toContain('2 generated/lockfile diff(s) deprioritized');
+
+    const chatPrompt = buildAdHocChatPrompt({
+      pr,
+      diff,
+      threads: [],
+      rules: { files: [], combinedPromptSection: '' },
+      currentDrafts: [],
+      question: 'Is verifyToken safe?',
+      maxDiffChars: 400,
+    });
+    expect(chatPrompt).toContain('verifyToken');
+    expect(chatPrompt).toContain('2 generated/lockfile diff(s) deprioritized');
   });
 });

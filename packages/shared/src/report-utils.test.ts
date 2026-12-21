@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   appendFollowUpToWalkthrough,
+  isGeneratedOrLockfilePath,
   summarizeQuestionLabel,
 } from './report-utils.js';
 
@@ -115,5 +116,69 @@ describe('report-utils', () => {
       '## ',
       '## ',
     ]);
+  });
+
+  it('detects lockfiles, generated files, and vendored/dist paths without matching docs or source code', () => {
+    const generated = [
+      'package-lock.json',
+      'packages/web/Package-Lock.JSON',
+      'npm-shrinkwrap.json',
+      'yarn.lock',
+      'pnpm-lock.yaml',
+      'rust/Cargo.lock',
+      'go.sum',
+      'uv.lock',
+      'poetry.lock',
+      'composer.lock',
+      'Gemfile.lock',
+      'ios/Podfile.lock',
+      'bun.lock',
+      'bun.lockb',
+      'flake.lock',
+      'Pipfile.lock',
+      'proto/service.pb.go',
+      'proto/service.pb.ts',
+      'proto/service_pb2.py',
+      'public/app.min.js',
+      'public/app.min.css',
+      'src/graphql/types.generated.ts',
+      'src/schema.generated.d.ts',
+      'internal/models.gen.go',
+      'src/api.gen.ts',
+      'src/__snapshots__/App.test.tsx.snap',
+      'lib/index.d.ts.map',
+      'lib/index.js.map',
+      'lib/styles.css.map',
+      'dist/index.js',
+      'packages/cli/web-dist/assets/main.js',
+      'vendor/github.com/pkg/errors/errors.go',
+      'packages\\web\\dist\\bundle.js',
+      './vendor/lib.go',
+    ];
+
+    for (const p of generated) {
+      expect(isGeneratedOrLockfilePath(p), `expected generated: ${p}`).toBe(true);
+    }
+
+    const normal = [
+      '',
+      '   ',
+      'README.md',
+      'ARCHITECTURE.md',
+      'docs/guide.md',
+      'docs/getting-started.mdx',
+      'CHANGELOG.txt',
+      'package.json',
+      'src/index.ts',
+      'src/distributor/worker.ts',
+      'src/vendorUtils.ts',
+      'src/components/DistPanel.tsx',
+      'src/lockfile-helper.ts',
+      'packages/server/src/core/action-plan.ts',
+    ];
+
+    for (const p of normal) {
+      expect(isGeneratedOrLockfilePath(p), `expected normal: ${p}`).toBe(false);
+    }
   });
 });

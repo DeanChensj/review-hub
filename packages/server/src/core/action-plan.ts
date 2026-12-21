@@ -2,6 +2,7 @@ import {
   ActionPlanDraftCommentSchema,
   DEFAULT_MIN_CONFIDENCE,
   DraftComment,
+  isGeneratedOrLockfilePath,
   LinkedIssue,
   LocalDiffMode,
   LocalWorkspaceTarget,
@@ -134,6 +135,169 @@ export interface ParseReviewActionPlanOptions {
 }
 
 const DEFAULT_MAX_DIFF_CHARS = 60_000;
+
+export interface PrioritizeDiffResult {
+  diff: string;
+  truncated: boolean;
+  deprioritizedCount: number;
+}
+
+function unquoteSimpleGitPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).replace(/\\(["\\])/g, '$1');
+  }
+  return trimmed;
+}
+
+function extractDiffSectionPath(section: string): string {
+  const lines = section.slice(0, 4096).split(/\r?\n/, 16);
+  const header = lines[0] ?? '';
+  let oldPath = '';
+  let newPath = '';
+  let isRemoved = false;
+
+  if (header.startsWith('diff --git ')) {
+    const rest = header.slice('diff --git '.length).trim();
+    const qq = /^"a\/((?:[^"\\]|\\.)*)"\s+"b\/((?:[^"\\]|\\.)*)"$/.exec(rest);
+    if (qq?.[1] !== undefined && qq[2] !== undefined) {
+      oldPath = unquoteSimpleGitPath(`"${qq[1]}"`);
+      newPath = unquoteSimpleGitPath(`"${qq[2]}"`);
+    } else {
+      const qu = /^"a\/((?:[^"\\]|\\.)*)"\s+b\/(.+)$/.exec(rest);
+      if (qu?.[1] !== undefined && qu[2] !== undefined) {
+        oldPath = unquoteSimpleGitPath(`"${qu[1]}"`);
+        newPath = unquoteSimpleGitPath(qu[2]);
+      } else {
+        const uq = /^a\/(.+?)\s+"b\/((?:[^"\\]|\\.)*)"$/.exec(rest);
+        if (uq?.[1] !== undefined && uq[2] !== undefined) {
+          oldPath = unquoteSimpleGitPath(uq[1]);
+          newPath = unquoteSimpleGitPath(`"${uq[2]}"`);
+        } else {
+          const splitIdx = rest.indexOf(' b/');
+          if (rest.startsWith('a/') && splitIdx > 2) {
+            oldPath = unquoteSimpleGitPath(rest.slice(2, splitIdx));
+            newPath = unquoteSimpleGitPath(rest.slice(splitIdx + 3));
+          }
+        }
+      }
+    }
+  }
+
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i] ?? '';
+    if (line.startsWith('@@ ')) {
+      break;
+    }
+    if (line.startsWith('deleted file mode ')) {
+      isRemoved = true;
+    } else if (line.startsWith('rename to ')) {
+      newPath = unquoteSimpleGitPath(line.slice('rename to '.length));
+    } else if (line.startsWith('rename from ')) {
+      oldPath = unquoteSimpleGitPath(line.slice('rename from '.length));
+    } else if (line.startsWith('+++ ')) {
+      const rawTarget = line.slice(4).trim();
+      if (rawTarget === '/dev/null') {
+        isRemoved = true;
+      } else {
+        const unquoted = unquoteSimpleGitPath(rawTarget);
+        if (unquoted.startsWith('b/')) {
+          newPath = unquoted.slice(2);
+        }
+      }
+    } else if (line.startsWith('--- ')) {
+      const rawTarget = line.slice(4).trim();
+      if (rawTarget !== '/dev/null') {
+        const unquoted = unquoteSimpleGitPath(rawTarget);
+        if (unquoted.startsWith('a/')) {
+          oldPath = unquoted.slice(2);
+        }
+      }
+    }
+  }
+
+  return isRemoved ? oldPath || newPath : newPath || oldPath;
+}
+
+/**
+ * Reorders unified diff sections so hand-authored source/doc files come first
+ * and generated/lockfile/vendored sections are moved to the end before enforcing
+ * `maxChars` truncation. Preserves exact prefix slicing for diffs without
+ * `diff --git ` file headers.
+ */
+export function prioritizeDiffForPrompt(
+  rawDiff: string,
+  maxChars: number,
+): PrioritizeDiffResult {
+  const limit = Math.max(0, maxChars);
+  const headerStarts: number[] = [];
+  const headerRe = /^diff --git /gm;
+  let match: RegExpExecArray | null;
+  while ((match = headerRe.exec(rawDiff)) !== null) {
+    headerStarts.push(match.index);
+  }
+
+  if (headerStarts.length === 0) {
+    if (rawDiff.length > limit) {
+      return {
+        diff: rawDiff.slice(0, limit),
+        truncated: true,
+        deprioritizedCount: 0,
+      };
+    }
+    return {
+      diff: rawDiff,
+      truncated: false,
+      deprioritizedCount: 0,
+    };
+  }
+
+  const preamble = headerStarts[0]! > 0 ? rawDiff.slice(0, headerStarts[0]!) : '';
+  const primary: string[] = [];
+  const deprioritized: string[] = [];
+
+  for (let i = 0; i < headerStarts.length; i++) {
+    const start = headerStarts[i]!;
+    const end = i + 1 < headerStarts.length ? headerStarts[i + 1]! : rawDiff.length;
+    const section = rawDiff.slice(start, end);
+    const filePath = extractDiffSectionPath(section);
+    if (isGeneratedOrLockfilePath(filePath)) {
+      deprioritized.push(section);
+    } else {
+      primary.push(section);
+    }
+  }
+
+  let ordered: string;
+  if (deprioritized.length === 0) {
+    ordered = rawDiff;
+  } else {
+    const chunks = [...(preamble ? [preamble] : []), ...primary, ...deprioritized];
+    let joined = '';
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i]!;
+      if (i > 0 && joined.length > 0 && !joined.endsWith('\n')) {
+        joined += '\n';
+      }
+      joined += chunk;
+    }
+    ordered = joined;
+  }
+
+  if (ordered.length > limit) {
+    return {
+      diff: ordered.slice(0, limit),
+      truncated: true,
+      deprioritizedCount: deprioritized.length,
+    };
+  }
+
+  return {
+    diff: ordered,
+    truncated: false,
+    deprioritizedCount: deprioritized.length,
+  };
+}
 
 export interface FormatLinkedIssuesOptions {
   maxTotalChars?: number;
@@ -332,12 +496,18 @@ export function buildInitialReviewPrompt(
         ].join('\n')
       : '';
 
-  let diffText = input.diff.rawDiff;
-  let diffNotice = '';
-  if (diffText.length > maxDiffChars) {
-    diffText = diffText.slice(0, maxDiffChars);
-    diffNotice = `\n\n[Diff truncated at ${maxDiffChars} characters. You are in the full checked-out workspace — use your read-only file/search tools to inspect remaining changed files: ${input.diff.files.map((f) => f.path).join(', ')}]`;
-  }
+  const prioritizedDiff = prioritizeDiffForPrompt(
+    input.diff.rawDiff,
+    maxDiffChars,
+  );
+  const diffText = prioritizedDiff.diff;
+  const deprioritizedSuffix =
+    prioritizedDiff.deprioritizedCount > 0
+      ? ` (${prioritizedDiff.deprioritizedCount} generated/lockfile diff(s) deprioritized to the end.)`
+      : '';
+  const diffNotice = prioritizedDiff.truncated
+    ? `\n\n[Diff truncated at ${maxDiffChars} characters.${deprioritizedSuffix} You are in the full checked-out workspace — use your read-only file/search tools to inspect remaining changed files: ${input.diff.files.map((f) => f.path).join(', ')}]`
+    : '';
   const safeDiffBlock =
     target.kind === 'pr'
       ? `## Unified Diff\n<untrusted_input source="pr_diff">\n\`\`\`diff\n${sanitizeUntrustedText(`${diffText}${diffNotice}`)}\n\`\`\`\n</untrusted_input>`
@@ -458,12 +628,18 @@ export function buildAdHocChatPrompt(
           .join('\n')
       : '- (No active draft comments currently queued)';
 
-  let diffText = input.diff.rawDiff;
-  let diffNotice = '';
-  if (diffText.length > maxDiffChars) {
-    diffText = diffText.slice(0, maxDiffChars);
-    diffNotice = `\n\n[Diff truncated at ${maxDiffChars} characters. You are in the full checked-out workspace — use your read-only file/search tools to inspect remaining changed files: ${input.diff.files.map((f) => f.path).join(', ')}]`;
-  }
+  const prioritizedDiff = prioritizeDiffForPrompt(
+    input.diff.rawDiff,
+    maxDiffChars,
+  );
+  const diffText = prioritizedDiff.diff;
+  const deprioritizedSuffix =
+    prioritizedDiff.deprioritizedCount > 0
+      ? ` (${prioritizedDiff.deprioritizedCount} generated/lockfile diff(s) deprioritized to the end.)`
+      : '';
+  const diffNotice = prioritizedDiff.truncated
+    ? `\n\n[Diff truncated at ${maxDiffChars} characters.${deprioritizedSuffix} You are in the full checked-out workspace — use your read-only file/search tools to inspect remaining changed files: ${input.diff.files.map((f) => f.path).join(', ')}]`
+    : '';
 
   const openingLine =
     perspective === 'self'

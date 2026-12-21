@@ -45,7 +45,11 @@ import {
   MissingReviewSkillError,
   toReviewContextSources,
 } from './rules.js';
-import { resolveLocalRepoPathForPr, WorktreeManager } from './worktree.js';
+import {
+  isGitHubDiffTooLargeError,
+  resolveLocalRepoPathForPr,
+  WorktreeManager,
+} from './worktree.js';
 
 export interface ReviewRunnerDependencies {
   forge: ForgeProvider;
@@ -420,14 +424,24 @@ export class ReviewRunner {
       opts.repo,
       opts.number,
     );
-    const [diff, threads] = await Promise.all([
-      this.forge.getPullRequestDiff(
-        opts.owner,
-        opts.repo,
-        opts.number,
-        pr.baseSha,
-        pr.headSha,
-      ),
+    const warnings: string[] = [];
+    let diffTooLargeErr: unknown = null;
+    const [maybeDiff, threads] = await Promise.all([
+      this.forge
+        .getPullRequestDiff(
+          opts.owner,
+          opts.repo,
+          opts.number,
+          pr.baseSha,
+          pr.headSha,
+        )
+        .catch((err: unknown) => {
+          if (isGitHubDiffTooLargeError(err)) {
+            diffTooLargeErr = err;
+            return null;
+          }
+          throw err;
+        }),
       this.forge.listReviewThreads(opts.owner, opts.repo, opts.number),
     ]);
 
@@ -445,6 +459,31 @@ export class ReviewRunner {
       headSha: pr.headSha,
       localRepoPath,
     });
+
+    let diff: PullRequestDiff;
+    if (maybeDiff !== null) {
+      diff = maybeDiff;
+    } else {
+      if (
+        !pr.baseSha ||
+        !pr.headSha ||
+        typeof this.worktrees?.getPrDiffFromWorktree !== 'function'
+      ) {
+        throw diffTooLargeErr;
+      }
+      diff = await this.worktrees.getPrDiffFromWorktree({
+        owner: opts.owner,
+        repo: opts.repo,
+        prNumber: opts.number,
+        baseSha: pr.baseSha,
+        headSha: pr.headSha,
+        localRepoPath,
+        existingWorktreePath: wt.worktreePath,
+      });
+      warnings.push(
+        'GitHub diff exceeded API size limit (HTTP 406); generated diff locally from detached worktree.',
+      );
+    }
 
     const ruleOpts = {
       worktreePath: wt.worktreePath,
@@ -472,6 +511,9 @@ export class ReviewRunner {
           }),
           warning: undefined,
         };
+    if (warning) {
+      warnings.push(warning);
+    }
 
     return {
       pr,
@@ -479,7 +521,7 @@ export class ReviewRunner {
       threads,
       worktreePath: wt.worktreePath,
       rules,
-      ...(warning ? { warnings: [warning] } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
     };
   }
 
@@ -748,6 +790,7 @@ export class ReviewRunner {
       worktreePath: prCtx.worktreePath,
       rules: prCtx.rules,
       perspective: opts.perspective ?? 'peer',
+      ...(prCtx.warnings ? { warnings: prCtx.warnings } : {}),
     };
 
     const res = await this.runReviewContext(ctx, opts);
@@ -1224,6 +1267,7 @@ export class ReviewRunner {
       worktreePath: prCtx.worktreePath,
       rules: prCtx.rules,
       perspective: opts.perspective ?? 'peer',
+      ...(prCtx.warnings ? { warnings: prCtx.warnings } : {}),
     };
     return this.crossCheckContext(ctx, opts);
   }

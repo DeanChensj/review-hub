@@ -2595,4 +2595,150 @@ describe('ReviewRunner', () => {
     });
     expect(store.getPrState(localTarget.id)?.crossCheckResult).toBeNull();
   });
+
+  it('falls back to local worktree git diff on GitHub HTTP 406 too_large and propagates non-406 errors', async () => {
+    // Create a second commit so baseSha..headSha has a real diff
+    const baseSha = headSha;
+    await fs.writeFile(path.join(localRepo, 'index.ts'), 'export const x = 2;\n');
+    await execFile('git', ['-C', localRepo, 'add', '.']);
+    await execFile('git', ['-C', localRepo, 'commit', '-m', 'update x']);
+    const nextHeadSha = (
+      await execFile('git', ['-C', localRepo, 'rev-parse', 'HEAD'])
+    ).stdout.trim();
+
+    let capturedPrompt = '';
+    const driver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.0.0' };
+      },
+      async *startSession(opts): AsyncIterable<HarnessEvent> {
+        capturedPrompt = opts.prompt;
+        yield {
+          type: 'text_delta',
+          delta: [
+            'Reviewed oversized PR via local worktree diff.',
+            '```json:review_action_plan',
+            JSON.stringify({
+              verdict: 'LGTM',
+              risk: 'Low',
+              summary: 'Safe value bump.',
+              draft_comments: [],
+              resolve_thread_ids: [],
+            }),
+            '```',
+          ].join('\n'),
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        yield { type: 'done', fullText: '' };
+      },
+    };
+    const harnesses = new HarnessRegistry();
+    harnesses.register(driver);
+
+    let diffError: Error = new Error(
+      'GitHub REST HTTP 406 for /repos/acme/big/pulls/8: {"message":"Sorry, the diff exceeded the maximum number of lines (20000).","errors":[{"code":"too_large"}]}',
+    );
+
+    const mockForge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'dev', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Oversized PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/big',
+          baseSha,
+          headSha: nextHeadSha,
+          additions: 1,
+          deletions: 1,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'NONE',
+          createdAt: '2026-12-21T00:00:00Z',
+          updatedAt: '2026-12-21T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_8',
+          commitsCount: 1,
+        };
+      },
+      async getPullRequestDiff() {
+        throw diffError;
+      },
+      async getCommitRangeDiff() {
+        throw new Error('unused');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('unused');
+      },
+      async publishReview() {
+        throw new Error('unused');
+      },
+      async resolveReviewThread() {},
+      parsePrUrl() {
+        return null;
+      },
+    };
+
+    const runner = new ReviewRunner({
+      forge: mockForge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-406') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/big': localRepo },
+        watchedRepos: [],
+        localRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: ['AGENTS.md'],
+        discoverLocalContext: false,
+      },
+    });
+
+    const result = await runner.reviewPullRequest({
+      owner: 'acme',
+      repo: 'big',
+      number: 8,
+      harnessId: 'agy',
+    });
+
+    expect(capturedPrompt).toContain('+export const x = 2;');
+    expect(result.warnings.some((w) => w.includes('HTTP 406'))).toBe(true);
+    expect(result.session.warnings?.some((w) => w.includes('HTTP 406'))).toBe(true);
+
+    // Non-406 errors must NOT trigger local diff fallback
+    diffError = new Error(
+      'GitHub REST HTTP 403 for /repos/acme/big/pulls/8: API rate limit exceeded',
+    );
+    await expect(
+      runner.reviewPullRequest({
+        owner: 'acme',
+        repo: 'big',
+        number: 8,
+        harnessId: 'agy',
+      }),
+    ).rejects.toThrow(/HTTP 403/);
+  });
 });

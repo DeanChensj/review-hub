@@ -1,4 +1,9 @@
-import type { CommentSide, DiffFile, DraftComment } from '@review-hub/shared';
+import {
+  type CommentSide,
+  type DiffFile,
+  type DraftComment,
+  isGeneratedOrLockfilePath,
+} from '@review-hub/shared';
 
 export type DiffLineType = 'context' | 'add' | 'del';
 
@@ -304,31 +309,60 @@ export function sortDiffFilesByDrafts(
 }
 
 /**
+ * Filters diff files by case-insensitive substring match against `file.path`.
+ */
+export function filterDiffFiles<T extends Pick<DiffFile, 'path'>>(
+  files: readonly T[],
+  query: string,
+): T[] {
+  const trimmed = query.trim().toLowerCase();
+  if (!trimmed) return [...files];
+  return files.filter((file) => file.path.toLowerCase().includes(trimmed));
+}
+
+/**
  * Computes default collapsed state per file card:
- * - When any file has drafts: drafted files expanded, others collapsed.
- * - When there are 0 drafts: expand all if <= 4 files, else expand only the first.
+ * - Files with active drafts or review threads are never auto-collapsed.
+ * - Generated/lockfile diffs without drafts or review threads are auto-collapsed by default.
+ * - When any file has drafts: drafted/threaded files expanded, others collapsed.
+ * - When there are 0 drafts: expand non-generated files if <= 4 files, else expand only the first non-generated file (plus any file with review threads).
  */
 export function computeDefaultCollapsedFiles(
   sortedFiles: readonly DiffFile[],
   draftCountByFile: ReadonlyMap<string, number>,
+  threadCountByFile?: ReadonlyMap<string, number>,
 ): Record<string, boolean> {
   const hasAnyDrafts = sortedFiles.some(
     (f) => (draftCountByFile.get(f.path) ?? 0) > 0,
   );
+  const firstNonGeneratedIdx = sortedFiles.findIndex(
+    (f) => !isGeneratedOrLockfilePath(f.path),
+  );
   const result: Record<string, boolean> = {};
-  if (hasAnyDrafts) {
-    for (const file of sortedFiles) {
-      result[file.path] = (draftCountByFile.get(file.path) ?? 0) === 0;
-    }
-  } else if (sortedFiles.length <= 4) {
-    for (const file of sortedFiles) {
+
+  sortedFiles.forEach((file, idx) => {
+    const draftCount = draftCountByFile.get(file.path) ?? 0;
+    const threadCount = threadCountByFile?.get(file.path) ?? 0;
+    const hasAnnotation = draftCount > 0 || threadCount > 0;
+    const isGenerated = isGeneratedOrLockfilePath(file.path);
+
+    if (hasAnnotation) {
       result[file.path] = false;
+      return;
     }
-  } else {
-    sortedFiles.forEach((file, idx) => {
-      result[file.path] = idx > 0;
-    });
-  }
+    if (isGenerated) {
+      result[file.path] = true;
+      return;
+    }
+    if (hasAnyDrafts) {
+      result[file.path] = true;
+    } else if (sortedFiles.length <= 4) {
+      result[file.path] = false;
+    } else {
+      result[file.path] = idx !== firstNonGeneratedIdx;
+    }
+  });
+
   return result;
 }
 
