@@ -258,11 +258,13 @@ export async function consumeHarnessEventStream(
   onEvent?: (event: StreamEvent) => void,
 ): Promise<{
   externalSessionId: string | null;
+  resolvedModel: string | null;
   fullText: string;
   errorMessage: string | null;
   toolTrace: ToolTraceEntry[];
 }> {
   let externalSessionId: string | null = null;
+  let resolvedModel: string | null = null;
   let fullText = '';
   let errorMessage: string | null = null;
   const toolTrace: ToolTraceEntry[] = [];
@@ -272,6 +274,14 @@ export async function consumeHarnessEventStream(
       case 'session_id':
         externalSessionId = ev.sessionId;
         break;
+      case 'model_resolved': {
+        const trimmed = ev.model.trim();
+        if (trimmed && trimmed !== resolvedModel) {
+          resolvedModel = trimmed;
+          onEvent?.({ type: 'session_model', sessionId, model: trimmed });
+        }
+        break;
+      }
       case 'text_delta':
         fullText += ev.delta;
         onEvent?.({ type: 'text_delta', sessionId, delta: ev.delta });
@@ -315,7 +325,7 @@ export async function consumeHarnessEventStream(
     }
   }
 
-  return { externalSessionId, fullText, errorMessage, toolTrace };
+  return { externalSessionId, resolvedModel, fullText, errorMessage, toolTrace };
 }
 
 export class ReviewRunner {
@@ -482,9 +492,16 @@ export class ReviewRunner {
     });
 
     let externalSessionId: string | null = null;
+    let resolvedModel: string | null = null;
     let fullText = '';
     let errorMessage: string | null = null;
     let toolTrace: ToolTraceEntry[] = [];
+    const forwardEvent = (ev: StreamEvent): void => {
+      if (ev.type === 'session_model') {
+        resolvedModel = ev.model;
+      }
+      opts.onEvent?.(ev);
+    };
 
     try {
       const stream = driver.startSession({
@@ -498,15 +515,17 @@ export class ReviewRunner {
       const consumed = await this.consumeHarnessStream(
         stream,
         session.id,
-        opts.onEvent,
+        forwardEvent,
       );
       externalSessionId = consumed.externalSessionId;
+      resolvedModel = consumed.resolvedModel;
       fullText = consumed.fullText;
       errorMessage = consumed.errorMessage;
       toolTrace = consumed.toolTrace;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.store.updateSession(session.id, {
+        ...(resolvedModel ? { model: resolvedModel } : {}),
         externalSessionId,
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: fullText,
@@ -525,6 +544,7 @@ export class ReviewRunner {
 
     if (errorMessage) {
       this.store.updateSession(session.id, {
+        ...(resolvedModel ? { model: resolvedModel } : {}),
         externalSessionId,
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: fullText,
@@ -552,6 +572,7 @@ export class ReviewRunner {
 
     const updatedSession =
       this.store.updateSession(session.id, {
+        ...(resolvedModel ? { model: resolvedModel } : {}),
         externalSessionId,
         status: 'completed',
         verdict: parsed.actionPlan?.verdict ?? null,
@@ -1142,9 +1163,16 @@ export class ReviewRunner {
     });
 
     let externalSessionId: string | null = null;
+    let resolvedModel: string | null = null;
     let fullText = '';
     let errorMessage: string | null = null;
     let toolTrace: ToolTraceEntry[] = [];
+    const forwardEvent = (ev: StreamEvent): void => {
+      if (ev.type === 'session_model') {
+        resolvedModel = ev.model;
+      }
+      opts.onEvent?.(ev);
+    };
 
     try {
       const stream = driver.startSession({
@@ -1158,15 +1186,17 @@ export class ReviewRunner {
       const consumed = await this.consumeHarnessStream(
         stream,
         session.id,
-        opts.onEvent,
+        forwardEvent,
       );
       externalSessionId = consumed.externalSessionId;
+      resolvedModel = consumed.resolvedModel;
       fullText = consumed.fullText;
       errorMessage = consumed.errorMessage;
       toolTrace = consumed.toolTrace;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.store.updateSession(session.id, {
+        ...(resolvedModel ? { model: resolvedModel } : {}),
         externalSessionId,
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: '',
@@ -1185,6 +1215,7 @@ export class ReviewRunner {
 
     if (errorMessage) {
       this.store.updateSession(session.id, {
+        ...(resolvedModel ? { model: resolvedModel } : {}),
         externalSessionId,
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: '',
@@ -1209,6 +1240,7 @@ export class ReviewRunner {
 
     const updatedSession =
       this.store.updateSession(session.id, {
+        ...(resolvedModel ? { model: resolvedModel } : {}),
         externalSessionId,
         status: 'completed',
         verdict: parsed.actionPlan?.verdict ?? null,

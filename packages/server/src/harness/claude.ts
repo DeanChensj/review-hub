@@ -395,6 +395,14 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       const streamedTurnTexts = new Set<string>();
       const seenToolUseIds = new Set<string>();
       let emittedSessionId = false;
+      let emittedModel: string | null = null;
+      const emitResolvedModel = (raw: unknown): void => {
+        if (emittedModel) return;
+        if (typeof raw === 'string' && raw.trim()) {
+          emittedModel = raw.trim();
+          queue.push({ type: 'model_resolved', model: emittedModel });
+        }
+      };
       const effectiveIdleTimeoutMs = resolveIdleTimeoutMs(this.idleTimeoutMs);
 
       const resetIdleTimer = (): void => {
@@ -463,9 +471,17 @@ export class ClaudeHarnessDriver implements HarnessDriver {
           queue.push({ type: 'session_id', sessionId: ev.session_id });
         }
 
+        if (ev.type === 'system') {
+          emitResolvedModel(ev.model);
+          return;
+        }
+
         if (ev.type === 'stream_event') {
           const inner = ev.event as Record<string, unknown> | undefined;
           if (inner?.type === 'message_start') {
+            emitResolvedModel(
+              (inner.message as { model?: unknown } | undefined)?.model,
+            );
             sawStreamEventText = false;
             sawTextInCurrentBlock = false;
             streamedBlockText = '';
@@ -517,8 +533,9 @@ export class ClaudeHarnessDriver implements HarnessDriver {
             return;
           }
           const message = ev.message as
-            | { content?: Array<Record<string, unknown>> }
+            | { model?: unknown; content?: Array<Record<string, unknown>> }
             | undefined;
+          emitResolvedModel(message?.model);
           const blocks = Array.isArray(message?.content) ? message.content : [];
           for (const block of blocks) {
             if (block.type === 'text' && typeof block.text === 'string') {

@@ -2,6 +2,7 @@ import { HarnessInfo, HarnessModelOption } from '@review-hub/shared';
 
 export type HarnessEvent =
   | { type: 'session_id'; sessionId: string }
+  | { type: 'model_resolved'; model: string }
   | { type: 'text_delta'; delta: string }
   | { type: 'tool_call'; toolName: string; inputSummary?: string }
   | {

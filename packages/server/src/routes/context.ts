@@ -215,6 +215,11 @@ export async function runTrackedJob(
           }
           job.sessionIds.add(ev.sessionId);
         }
+      } else if (ev.type === 'session_model') {
+        const job = ctx.activeJobs.get(jobId);
+        if (job && job.kind !== 'crosscheck') {
+          job.model = ev.model;
+        }
       }
       ctx.broadcast(ev);
     });

@@ -35,6 +35,21 @@ const CODEX_LOGGED_OUT_REGEX =
   /not logged in|logged out|no active session|login required/i;
 const CODEX_LOGGED_IN_REGEX = /logged in/i;
 
+const CODEX_TOML_MODEL_REGEX =
+  /^model\s*=\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)')\s*(?:#.*)?$/;
+
+export function parseCodexConfigModel(raw: string): string | undefined {
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('[')) break;
+    const match = CODEX_TOML_MODEL_REGEX.exec(line);
+    const val = (match?.[1] ?? match?.[2] ?? '').trim();
+    if (val) return val;
+  }
+  return undefined;
+}
+
 export function parseCodexModelsCache(raw: string): HarnessModelOption[] {
   let parsed: unknown;
   try {
@@ -231,15 +246,17 @@ export class CodexHarnessDriver implements HarnessDriver {
   }
 
   startSession(opts: HarnessStartSessionOptions): AsyncIterable<HarnessEvent> {
+    const explicitModel = opts.model?.trim() || undefined;
     const args = ['exec', '--json', '--sandbox', 'read-only', '--skip-git-repo-check'];
-    if (opts.model) {
-      args.push('-m', opts.model);
+    if (explicitModel) {
+      args.push('-m', explicitModel);
     }
     args.push('-');
-    return this.runCodex(args, opts.cwd, opts.prompt, opts.signal);
+    return this.runCodex(args, opts.cwd, opts.prompt, opts.signal, explicitModel);
   }
 
   sendFollowUp(opts: HarnessFollowUpOptions): AsyncIterable<HarnessEvent> {
+    const explicitModel = opts.model?.trim() || undefined;
     const args = [
       'exec',
       '--sandbox',
@@ -248,11 +265,11 @@ export class CodexHarnessDriver implements HarnessDriver {
       '--json',
       '--skip-git-repo-check',
     ];
-    if (opts.model) {
-      args.push('-m', opts.model);
+    if (explicitModel) {
+      args.push('-m', explicitModel);
     }
     args.push(opts.sessionId, '-');
-    return this.runCodex(args, opts.cwd, opts.prompt, opts.signal);
+    return this.runCodex(args, opts.cwd, opts.prompt, opts.signal, explicitModel);
   }
 
   private runCodex(
@@ -260,9 +277,10 @@ export class CodexHarnessDriver implements HarnessDriver {
     cwd: string,
     prompt: string,
     signal?: AbortSignal,
+    explicitModel?: string,
   ): AsyncIterable<HarnessEvent> {
     const queue = new AsyncEventQueue<HarnessEvent>();
-    void this.execute(args, cwd, prompt, signal, queue);
+    void this.execute(args, cwd, prompt, signal, queue, explicitModel);
     return queue;
   }
 
@@ -272,7 +290,41 @@ export class CodexHarnessDriver implements HarnessDriver {
     prompt: string,
     signal: AbortSignal | undefined,
     queue: AsyncEventQueue<HarnessEvent>,
+    explicitModel?: string,
   ): Promise<void> {
+    if (signal?.aborted) {
+      queue.push({ type: 'error', error: 'Review session aborted before start' });
+      queue.close();
+      return;
+    }
+
+    let emittedModel: string | null = null;
+    const emitResolvedModel = (raw: unknown): void => {
+      if (emittedModel) return;
+      if (typeof raw === 'string' && raw.trim()) {
+        emittedModel = raw.trim();
+        queue.push({ type: 'model_resolved', model: emittedModel });
+      }
+    };
+
+    let configuredModel: string | undefined;
+    const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...(this.env ?? {}) };
+    if (!explicitModel) {
+      const codexHome =
+        this.codexHome?.trim() ||
+        mergedEnv.CODEX_HOME?.trim() ||
+        path.join(os.homedir(), '.codex');
+      try {
+        const rawConfig = await fs.readFile(
+          path.join(codexHome, 'config.toml'),
+          'utf8',
+        );
+        configuredModel = parseCodexConfigModel(rawConfig);
+      } catch {
+        // Best-effort config read; stay silent if absent/unreadable
+      }
+    }
+
     if (signal?.aborted) {
       queue.push({ type: 'error', error: 'Review session aborted before start' });
       queue.close();
@@ -393,7 +445,13 @@ export class CodexHarnessDriver implements HarnessDriver {
         }
 
         if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
+          emitResolvedModel(ev.model ?? configuredModel);
           queue.push({ type: 'session_id', sessionId: ev.thread_id });
+          return;
+        }
+
+        if (ev.type === 'turn.started') {
+          emitResolvedModel(ev.model);
           return;
         }
 

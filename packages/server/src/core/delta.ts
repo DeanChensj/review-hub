@@ -446,10 +446,17 @@ export class DeltaVerifier {
 
     let externalSessionId: string | null =
       resumableSession?.externalSessionId ?? null;
+    let resolvedModel: string | null = null;
     let fullText = '';
     let errorMessage: string | null = null;
     let toolTrace: ToolTraceEntry[] = [];
     const warnings: string[] = [];
+    const forwardEvent = (ev: StreamEvent): void => {
+      if (ev.type === 'session_model') {
+        resolvedModel = ev.model;
+      }
+      opts.onEvent?.(ev);
+    };
 
     const runFreshSession = async (): Promise<void> => {
       externalSessionId = null;
@@ -462,10 +469,13 @@ export class DeltaVerifier {
           signal: opts.signal,
         }),
         session.id,
-        opts.onEvent,
+        forwardEvent,
       );
       if (consumed.externalSessionId) {
         externalSessionId = consumed.externalSessionId;
+      }
+      if (consumed.resolvedModel) {
+        resolvedModel = consumed.resolvedModel;
       }
       fullText = consumed.fullText;
       errorMessage = consumed.errorMessage;
@@ -485,10 +495,13 @@ export class DeltaVerifier {
               signal: opts.signal,
             }),
             session.id,
-            opts.onEvent,
+            forwardEvent,
           );
           if (consumed.externalSessionId) {
             externalSessionId = consumed.externalSessionId;
+          }
+          if (consumed.resolvedModel) {
+            resolvedModel = consumed.resolvedModel;
           }
           fullText = consumed.fullText;
           errorMessage = consumed.errorMessage;
@@ -517,6 +530,7 @@ export class DeltaVerifier {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.store.updateSession(session.id, {
+        ...(resolvedModel ? { model: resolvedModel } : {}),
         externalSessionId,
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: fullText,
@@ -535,6 +549,7 @@ export class DeltaVerifier {
 
     if (errorMessage) {
       this.store.updateSession(session.id, {
+        ...(resolvedModel ? { model: resolvedModel } : {}),
         externalSessionId,
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: fullText,
@@ -562,6 +577,7 @@ export class DeltaVerifier {
 
     const updatedSession =
       this.store.updateSession(session.id, {
+        ...(resolvedModel ? { model: resolvedModel } : {}),
         externalSessionId,
         status: 'completed',
         verdict: parsed.actionPlan?.verdict ?? null,
@@ -700,10 +716,17 @@ export class DeltaVerifier {
 
     let externalSessionId: string | null =
       resumableSession?.externalSessionId ?? null;
+    let resolvedModel: string | null = null;
     let fullText = '';
     let errorMessage: string | null = null;
     let toolTrace: ToolTraceEntry[] = [];
     const warnings: string[] = [];
+    const forwardEvent = (ev: StreamEvent): void => {
+      if (ev.type === 'session_model') {
+        resolvedModel = ev.model;
+      }
+      opts.onEvent?.(ev);
+    };
 
     const runFreshSession = async (): Promise<void> => {
       externalSessionId = null;
@@ -716,10 +739,13 @@ export class DeltaVerifier {
           signal: opts.signal,
         }),
         session.id,
-        opts.onEvent,
+        forwardEvent,
       );
       if (consumed.externalSessionId) {
         externalSessionId = consumed.externalSessionId;
+      }
+      if (consumed.resolvedModel) {
+        resolvedModel = consumed.resolvedModel;
       }
       fullText = consumed.fullText;
       errorMessage = consumed.errorMessage;
@@ -739,10 +765,13 @@ export class DeltaVerifier {
               signal: opts.signal,
             }),
             session.id,
-            opts.onEvent,
+            forwardEvent,
           );
           if (consumed.externalSessionId) {
             externalSessionId = consumed.externalSessionId;
+          }
+          if (consumed.resolvedModel) {
+            resolvedModel = consumed.resolvedModel;
           }
           fullText = consumed.fullText;
           errorMessage = consumed.errorMessage;
@@ -771,6 +800,7 @@ export class DeltaVerifier {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.store.updateSession(session.id, {
+        ...(resolvedModel ? { model: resolvedModel } : {}),
         externalSessionId,
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: fullText,
@@ -789,6 +819,7 @@ export class DeltaVerifier {
 
     if (errorMessage) {
       this.store.updateSession(session.id, {
+        ...(resolvedModel ? { model: resolvedModel } : {}),
         externalSessionId,
         status: opts.signal?.aborted ? 'cancelled' : 'failed',
         walkthroughMarkdown: fullText,
@@ -816,6 +847,7 @@ export class DeltaVerifier {
 
     const updatedSession =
       this.store.updateSession(session.id, {
+        ...(resolvedModel ? { model: resolvedModel } : {}),
         externalSessionId,
         status: 'completed',
         verdict: parsed.actionPlan?.verdict ?? null,
