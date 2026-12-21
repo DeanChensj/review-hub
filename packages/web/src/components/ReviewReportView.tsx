@@ -92,8 +92,9 @@ interface ReviewReportViewProps {
   onUpdateDraft: (
     draftId: string,
     patch: Partial<Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity'>>,
+    opts?: { silent?: boolean },
   ) => Promise<void>;
-  onDeleteDraft: (draftId: string) => Promise<void>;
+  onDeleteDraft: (draftId: string, opts?: { silent?: boolean }) => Promise<void>;
 }
 
 function verdictBadgeClass(verdict: string | null | undefined): {
@@ -219,6 +220,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   const [newDraftBody, setNewDraftBody] = useState('');
   const [savingNewDraft, setSavingNewDraft] = useState(false);
   const [newDraftError, setNewDraftError] = useState<string | null>(null);
+  const [draftActionError, setDraftActionError] = useState<string | null>(null);
   const [severityFilter, setSeverityFilter] = useState<
     'all' | 'blocking' | 'minor'
   >('all');
@@ -239,11 +241,17 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     setNewDraftSeverity('nit');
     setNewDraftBody('');
     setNewDraftError(null);
+    setDraftActionError(null);
     setSeverityFilter('all');
     setConfidenceFilter('all');
   }, [pr?.id, localTarget?.id]);
 
-  const effectiveDraftFile = newDraftFile || files[0]?.path || '';
+  const effectiveDraftFile =
+    files.length > 0
+      ? files.some((f) => f.path === newDraftFile)
+        ? newDraftFile
+        : (files[0]?.path ?? '')
+      : newDraftFile;
 
   const resetNewDraftForm = () => {
     setNewDraftFile('');
@@ -256,11 +264,16 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   };
 
   const handleSubmitNewDraft = async () => {
-    if (!onCreateDraft) return;
+    if (!onCreateDraft || savingNewDraft) return;
     const trimmedFile = effectiveDraftFile.trim();
     const trimmedBody = newDraftBody.trim();
-    const parsedLine = Math.max(1, Math.floor(Number(newDraftLine) || 1));
+    const rawLine = Number(newDraftLine);
     if (!trimmedFile || !trimmedBody) return;
+    if (!Number.isFinite(rawLine) || Math.floor(rawLine) < 1) {
+      setNewDraftError('Enter a valid line number (≥ 1).');
+      return;
+    }
+    const parsedLine = Math.floor(rawLine);
     setSavingNewDraft(true);
     setNewDraftError(null);
     try {
@@ -365,12 +378,35 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     confidenceFilter,
   ]);
 
+  const runDraftMutation = async (fn: () => Promise<void>) => {
+    setDraftActionError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setDraftActionError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleToggleAll = async (enabled: boolean) => {
-    await Promise.all(
-      drafts
-        .filter((d) => d.enabled !== enabled)
-        .map((d) => onUpdateDraft(d.id, { enabled })),
+    const targets = drafts.filter((d) => d.enabled !== enabled);
+    if (targets.length === 0) return;
+    setDraftActionError(null);
+    const results = await Promise.allSettled(
+      targets.map((d) => onUpdateDraft(d.id, { enabled }, { silent: true })),
     );
+    const failed = results.filter(
+      (r): r is PromiseRejectedResult => r.status === 'rejected',
+    );
+    if (failed.length > 0) {
+      const firstErr = failed[0]?.reason;
+      const detail =
+        firstErr instanceof Error ? firstErr.message : String(firstErr);
+      setDraftActionError(
+        failed.length === targets.length
+          ? `Failed to update all ${failed.length} draft(s): ${detail}`
+          : `Failed to update ${failed.length} of ${targets.length} draft(s): ${detail}`,
+      );
+    }
   };
 
   const hasReportBody = hasReviewReportContent({
@@ -1059,7 +1095,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                     {allEnabled ? 'Unselect all' : 'Select all'}
                   </button>
                 )}
-                {onCreateDraft && (
+                {canAddManualItem && (
                   <button
                     type="button"
                     onClick={() => setAddDraftOpen((o) => !o)}
@@ -1077,7 +1113,24 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
               </div>
             </div>
 
-          {addDraftOpen && onCreateDraft && (
+          {draftActionError && (
+            <div
+              role="alert"
+              className="flex shrink-0 items-start justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-4 py-2 text-[11px] text-rose-600 dark:text-rose-400"
+            >
+              <span className="min-w-0 break-words">{draftActionError}</span>
+              <button
+                type="button"
+                aria-label="Dismiss error"
+                onClick={() => setDraftActionError(null)}
+                className="shrink-0 rounded p-0.5 hover:bg-rose-500/15"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+
+          {addDraftOpen && canAddManualItem && (
             <div className="shrink-0 border-b border-[var(--rh-border)] bg-[var(--rh-surface-2)]/45 px-4 py-3 text-xs">
               <div>
                 {files.length > 0 ? (
@@ -1308,7 +1361,11 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                               type="checkbox"
                               checked={d.enabled}
                               onChange={(e) =>
-                                void onUpdateDraft(d.id, { enabled: e.target.checked })
+                                void runDraftMutation(() =>
+                                  onUpdateDraft(d.id, {
+                                    enabled: e.target.checked,
+                                  }),
+                                )
                               }
                               className="h-3.5 w-3.5 shrink-0 accent-[var(--rh-accent)]"
                             />
@@ -1351,15 +1408,19 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                           <div className="flex shrink-0 items-center gap-1 opacity-75 transition group-hover:opacity-100 focus-within:opacity-100">
                             <button
                               type="button"
-                              onClick={() =>
-                                void onUpdateDraft(d.id, {
-                                  body: hasNit
-                                    ? d.body.replace(/^\s*nit:\s*/i, '')
-                                    : `nit: ${d.body}`,
-                                  isNit: !hasNit,
-                                  severity: !hasNit ? 'nit' : d.severity,
-                                })
-                              }
+                              onClick={() => {
+                                const nextBody = hasNit
+                                  ? d.body.replace(/^\s*nit:\s*/i, '')
+                                  : `nit: ${d.body}`;
+                                if (!nextBody.trim()) return;
+                                void runDraftMutation(() =>
+                                  onUpdateDraft(d.id, {
+                                    body: nextBody,
+                                    isNit: !hasNit,
+                                    severity: !hasNit ? 'nit' : d.severity,
+                                  }),
+                                );
+                              }}
                               title="Toggle nit: prefix"
                               className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition ${
                                 hasNit
@@ -1371,7 +1432,9 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => void onDeleteDraft(d.id)}
+                              onClick={() =>
+                                void runDraftMutation(() => onDeleteDraft(d.id))
+                              }
                               title="Delete draft"
                               aria-label="Delete draft"
                               className="rounded-md p-1 text-[var(--rh-muted)] transition hover:bg-rose-500/12 hover:text-rose-500"

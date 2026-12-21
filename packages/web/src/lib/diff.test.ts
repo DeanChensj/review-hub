@@ -254,4 +254,63 @@ describe('web diff utilities', () => {
       reason: 'file_not_in_diff',
     });
   });
+
+  it('does not let a renamed file oldPath overwrite an existing file entry', () => {
+    const existingPatch = [
+      '@@ -1,2 +1,2 @@',
+      '-const oldVal = 1;',
+      '+const newVal = 2;',
+      ' const keep = true;',
+    ].join('\n');
+    const replacementPatch = [
+      '@@ -50,1 +50,1 @@',
+      '-const unrelated = true;',
+      '+const unrelated = false;',
+    ].join('\n');
+
+    const files: DiffFile[] = [
+      {
+        path: 'src/a.ts',
+        status: 'modified',
+        additions: 1,
+        deletions: 1,
+        patch: existingPatch,
+        isBinary: false,
+      },
+      {
+        path: 'src/a-renamed.ts',
+        oldPath: 'src/a.ts',
+        status: 'renamed',
+        additions: 1,
+        deletions: 1,
+        patch: replacementPatch,
+        isBinary: false,
+      },
+    ];
+
+    const draft: DraftComment = {
+      id: 'd-existing',
+      prId: 'github:acme/app#1',
+      sessionId: null,
+      file: 'src/a.ts',
+      line: 1,
+      side: 'RIGHT',
+      severity: 'nit',
+      body: 'comment',
+      originalBody: 'comment',
+      isNit: true,
+      enabled: true,
+      source: 'ai',
+      harnessIds: ['agy'],
+      status: 'active',
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:00:00Z',
+    };
+
+    const placements = analyzeDraftPlacements([draft], files);
+    expect(placements.get('d-existing')).toEqual({
+      draftId: 'd-existing',
+      inHunk: true,
+    });
+  });
 });

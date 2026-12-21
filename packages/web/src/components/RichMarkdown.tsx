@@ -65,17 +65,37 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   const label = useMemo(() => detectMermaidDiagramLabel(code), [code]);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    setSvg(null);
+    setError(null);
+    setShowSource(false);
+    setZoomed(false);
+  }, [code]);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      const id = `rh-mermaid-${Math.random().toString(36).slice(2, 10)}`;
+      let fallbackId: string | null = null;
       try {
         const mermaid = (await import('mermaid')).default;
         const themeConfig = getMermaidThemeConfig(theme);
         mermaid.initialize({
           startOnLoad: false,
+          suppressErrorRendering: true,
           ...themeConfig,
           securityLevel: 'strict',
           flowchart: {
@@ -87,15 +107,15 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
           },
         });
         const enhanced = enhanceBeforeAfterMermaid(code, theme);
-        const id = `rh-mermaid-${Math.random().toString(36).slice(2, 10)}`;
         let rendered;
         try {
           rendered = await mermaid.render(id, enhanced.code);
         } catch (renderErr) {
+          document.getElementById(`d${id}`)?.remove();
           if (!enhanced.enhanced) {
             throw renderErr;
           }
-          const fallbackId = `rh-mermaid-fb-${Math.random().toString(36).slice(2, 10)}`;
+          fallbackId = `rh-mermaid-fb-${Math.random().toString(36).slice(2, 10)}`;
           rendered = await mermaid.render(fallbackId, code);
         }
         if (!cancelled) {
@@ -103,8 +123,18 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
           setError(null);
         }
       } catch (err) {
+        document.getElementById(`d${id}`)?.remove();
+        if (fallbackId) {
+          document.getElementById(`d${fallbackId}`)?.remove();
+        }
         if (!cancelled) {
+          setSvg(null);
           setError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        document.getElementById(`d${id}`)?.remove();
+        if (fallbackId) {
+          document.getElementById(`d${fallbackId}`)?.remove();
         }
       }
     })();
@@ -196,10 +226,20 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
   };
 
   const handleCopy = () => {
-    void navigator.clipboard?.writeText(code).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    });
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard
+      .writeText(code)
+      .then(() => {
+        setCopied(true);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopied(false);
+          copyTimerRef.current = null;
+        }, 1800);
+      })
+      .catch(() => {});
   };
 
   return (
@@ -272,11 +312,15 @@ const MermaidDiagram: React.FC<{ code: string; theme: 'light' | 'dark' }> = ({
             <pre className="m-0 overflow-x-auto rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--rh-text-secondary)]">
               {code}
             </pre>
-          ) : svg ? (
+          ) : svg && !zoomed ? (
             <div
               className="overflow-x-auto [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:max-h-[420px] [&_svg]:w-auto [&_svg]:max-w-full"
               dangerouslySetInnerHTML={{ __html: svg }}
             />
+          ) : svg && zoomed ? (
+            <div className="py-6 text-center text-xs text-[var(--rh-muted)]">
+              Viewing diagram fullscreen...
+            </div>
           ) : (
             <div className="py-4 text-center text-xs text-[var(--rh-muted)]">
               Rendering diagram...

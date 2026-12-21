@@ -38,6 +38,7 @@ async function renderMermaidSvgsForMarkdown(
     '-apple-system, BlinkMacSystemFont, "Segoe UI", "SF Pro Text", Helvetica, Arial, sans-serif';
   mermaid.initialize({
     startOnLoad: false,
+    suppressErrorRendering: true,
     ...themeConfig,
     themeVariables: {
       ...themeConfig.themeVariables,
@@ -53,22 +54,38 @@ async function renderMermaidSvgsForMarkdown(
     },
   });
 
+  const removeTempNode = (nodeId: string) => {
+    if (typeof document !== 'undefined') {
+      document.getElementById(`d${nodeId}`)?.remove();
+    }
+  };
+
   const out: Record<string, string> = {};
   for (const code of uniqueBlocks) {
     const enhanced = enhanceBeforeAfterMermaid(code, theme);
     const id = `rh-export-mermaid-${Math.random().toString(36).slice(2, 10)}`;
+    let fallbackId: string | null = null;
     try {
       const rendered = await mermaid.render(id, enhanced.code);
       out[code] = rendered.svg;
     } catch {
+      removeTempNode(id);
       if (enhanced.enhanced) {
         try {
-          const fallbackId = `rh-export-mermaid-fb-${Math.random().toString(36).slice(2, 10)}`;
+          fallbackId = `rh-export-mermaid-fb-${Math.random().toString(36).slice(2, 10)}`;
           const rendered = await mermaid.render(fallbackId, code);
           out[code] = rendered.svg;
         } catch {
+          if (fallbackId) {
+            removeTempNode(fallbackId);
+          }
           // Leave absent so html-report renders the styled Mermaid source fallback card
         }
+      }
+    } finally {
+      removeTempNode(id);
+      if (fallbackId) {
+        removeTempNode(fallbackId);
       }
     }
   }
@@ -111,10 +128,34 @@ export function downloadHtmlReport(html: string, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function openHtmlReportInNewTab(html: string): boolean {
+export function openHtmlReportInNewTab(
+  html: string,
+  existingWindow?: Window | null,
+): boolean {
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
   const url = URL.createObjectURL(blob);
-  const opened = window.open(url, '_blank', 'noopener,noreferrer');
+  const win =
+    existingWindow === undefined ? window.open('', '_blank') : existingWindow;
+  if (!win || win.closed) {
+    URL.revokeObjectURL(url);
+    return false;
+  }
+  try {
+    win.opener = null;
+  } catch {
+    // Ignore restricted opener assignment
+  }
+  try {
+    win.location.href = url;
+  } catch {
+    try {
+      win.close();
+    } catch {
+      // Ignore close errors
+    }
+    URL.revokeObjectURL(url);
+    return false;
+  }
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  return Boolean(opened);
+  return true;
 }

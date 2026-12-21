@@ -15,7 +15,7 @@ import {
   Send,
   X,
 } from 'lucide-react';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { analyzeDraftPlacements, MAX_SNAP_DISTANCE } from '../lib/diff.js';
 import { sanitizeUrl } from '../lib/markdown.js';
 import {
@@ -110,6 +110,19 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   const [snappingId, setSnappingId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        if (!submitting && !refreshing) {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [submitting, refreshing, onClose]);
 
   const placements = useMemo(
     () => analyzeDraftPlacements(enabledDrafts, diffFiles, MAX_SNAP_DISTANCE),
@@ -274,7 +287,11 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
-      onClick={onClose}
+      onClick={() => {
+        if (!submitting && !refreshing) {
+          onClose();
+        }
+      }}
     >
       <div
         role="dialog"
@@ -303,9 +320,10 @@ export const PublishModal: React.FC<PublishModalProps> = ({
           </div>
           <button
             type="button"
+            disabled={submitting || refreshing}
             onClick={onClose}
             aria-label="Close modal"
-            className="rounded-md p-1 text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+            className="rounded-md p-1 text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-40"
           >
             <X className="h-4 w-4" />
           </button>
@@ -685,8 +703,9 @@ export const PublishModal: React.FC<PublishModalProps> = ({
         <div className="mt-4 flex shrink-0 justify-end gap-2 border-t border-[var(--rh-border)] pt-3.5">
           <button
             type="button"
+            disabled={submitting || refreshing}
             onClick={onClose}
-            className="rounded-md border border-[var(--rh-border-strong)] px-3 py-1.5 text-xs font-medium text-[var(--rh-text-secondary)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+            className="rounded-md border border-[var(--rh-border-strong)] px-3 py-1.5 text-xs font-medium text-[var(--rh-text-secondary)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-40"
           >
             Cancel
           </button>

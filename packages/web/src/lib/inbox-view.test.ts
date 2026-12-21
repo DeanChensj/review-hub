@@ -428,6 +428,17 @@ describe('inbox-view helpers', () => {
         (p) => p.number,
       ),
     ).toEqual([3]);
+    // Unknown is:/-is: flags are ignored rather than rejecting all PRs
+    expect(
+      filterInboxPrs([p1, p2, p3], { ...baseOpts, search: '-is:d' }).map(
+        (p) => p.number,
+      ),
+    ).toEqual([1, 2, 3]);
+    expect(
+      filterInboxPrs([p1, p2, p3], { ...baseOpts, search: 'is:unknown-flag' }).map(
+        (p) => p.number,
+      ),
+    ).toEqual([1, 2, 3]);
   });
 
   it('computes stacked PR chain positions safely including cyclic branches', () => {
@@ -444,6 +455,13 @@ describe('inbox-view helpers', () => {
     const cyc2 = makePr({ owner: 'acme', repo: 'cyc', number: 11, baseRef: 'a', headRef: 'b' });
     const cycStacks = computePrStackMap([cyc1, cyc2]);
     expect(cycStacks.size).toBe(2);
+
+    // Non-stacked default base branches and self-branch PRs (headRef === baseRef) do not link
+    const backport = makePr({ owner: 'acme', repo: 'def', number: 20, baseRef: 'develop', headRef: 'main' });
+    const feature = makePr({ owner: 'acme', repo: 'def', number: 21, baseRef: 'main', headRef: 'feat/x' });
+    const sameRef = makePr({ owner: 'acme', repo: 'def', number: 22, baseRef: 'release/1', headRef: 'release/1' });
+    const childOfSameRef = makePr({ owner: 'acme', repo: 'def', number: 23, baseRef: 'release/1', headRef: 'fix/1' });
+    expect(computePrStackMap([backport, feature, sameRef, childOfSameRef]).size).toBe(0);
   });
 
   it('builds visible keyboard navigation targets honoring collapsed groups and __flat__', () => {

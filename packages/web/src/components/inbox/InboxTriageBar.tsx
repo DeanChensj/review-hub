@@ -271,6 +271,8 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
             onKeyDown={(e) => {
               if (
                 e.key === 'Enter' &&
+                !e.nativeEvent.isComposing &&
+                !resolvingRef &&
                 (searchRefKind === 'pr' ||
                   searchRefKind === 'local' ||
                   (searchRefKind === 'repo' &&
@@ -806,6 +808,7 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              if (resolvingRef || !prRefInput.trim()) return;
               onSubmitOpenBox();
             }}
             className="rh-popover-in absolute right-0 top-full z-40 mt-1.5 w-80 rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-2.5 shadow-[var(--rh-shadow-popover)]"

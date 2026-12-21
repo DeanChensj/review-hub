@@ -50,6 +50,7 @@ export const InlineDraftComposer: React.FC<InlineDraftComposerProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const handleSave = async () => {
+    if (saving) return;
     const trimmed = body.trim();
     if (!trimmed) return;
     setSaving(true);

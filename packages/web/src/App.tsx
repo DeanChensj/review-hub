@@ -32,6 +32,7 @@ import { TargetDetailHeader } from './components/TargetDetailHeader.js';
 import { useInboxTriage } from './hooks/useInboxTriage.js';
 import { useReviewHub } from './hooks/useReviewHub.js';
 import { isLocalBundle, isStaticDemoMode } from './lib/api.js';
+import { sanitizeUrl } from './lib/markdown.js';
 import {
   hasReviewReportContent,
   shouldHideToolbarRunButton,
@@ -91,6 +92,7 @@ export function App() {
     : prBundle
       ? prBundle.pr.id
       : null;
+  const safePrUrl = prBundle ? sanitizeUrl(prBundle.pr.url) : undefined;
   const isLgtmApprove =
     hub.enabledDraftCount === 0 &&
     hub.verdict === 'LGTM' &&
@@ -232,16 +234,18 @@ export function App() {
                     Self-Review
                   </span>
                 )}
-                <a
-                  href={prBundle.pr.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
-                  title="Open on GitHub"
-                  aria-label="Open PR on GitHub"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </a>
+                {safePrUrl && (
+                  <a
+                    href={safePrUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                    title="Open on GitHub"
+                    aria-label="Open PR on GitHub"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                )}
               </div>
             )
           )
@@ -301,15 +305,13 @@ export function App() {
 
           <button
             type="button"
-            onClick={() =>
-              hub.setFocusDiff((f) => {
-                const next = !f;
-                if (next) {
-                  hub.switchTab('files');
-                }
-                return next;
-              })
-            }
+            onClick={() => {
+              const next = !hub.focusDiff;
+              hub.setFocusDiff(next);
+              if (next) {
+                hub.switchTab('files');
+              }
+            }}
             title="Toggle Diff Focus Mode (d)"
             aria-label="Toggle Diff Focus Mode"
             className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
@@ -369,7 +371,7 @@ export function App() {
             <a
               href="https://github.com/DeanChensj/review-hub"
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="inline-flex items-center gap-1 rounded-md bg-[var(--rh-accent)] px-2 py-0.5 text-[11px] font-medium text-white transition hover:opacity-90"
             >
               <Star className="h-3 w-3 fill-current" />
@@ -577,6 +579,7 @@ export function App() {
               onRunReview={hub.handleRunReview}
               hasReport={reportHasBody}
               hidePrimaryRunButton={hideToolbarRunButton}
+              canRunReview={!(localBundle && localBundle.target.changedFiles === 0)}
               reviewFocus={hub.reviewFocus}
               onChangeReviewFocus={hub.handleChangeReviewFocus}
               onCancelReview={hub.handleCancelActive}
@@ -665,6 +668,7 @@ export function App() {
             </div>
 
             <ChatPane
+              key={activeBundleId ?? 'none'}
               targetKind={localBundle ? 'local' : 'pr'}
               isChatRunning={hub.isChatRunning}
               disabled={hub.isReviewRunning || hub.crossCheckRunning}

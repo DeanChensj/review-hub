@@ -58,6 +58,7 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(draft.body);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [originalsOpen, setOriginalsOpen] = useState(false);
 
   useEffect(() => {
@@ -65,6 +66,10 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
       setText(draft.body);
     }
   }, [draft.body, editing]);
+
+  useEffect(() => {
+    setError(null);
+  }, [draft.id]);
 
   const hasNitPrefix = /^\s*nit:\s*/i.test(draft.body);
   const isConsensus =
@@ -74,30 +79,52 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
   ).filter(([, msg]) => msg.trim().length > 0);
 
   const handleSave = async () => {
+    if (saving) return;
     const trimmed = text.trim();
     if (!trimmed) return;
     setSaving(true);
+    setError(null);
     try {
       await onUpdate(draft.id, {
         body: trimmed,
         isNit: /^\s*nit:\s*/i.test(trimmed) || draft.isNit,
       });
       setEditing(false);
+    } catch (err) {
+      // Keep editing open so the user does not lose their text
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
   };
 
   const handleToggleNitPrefix = async () => {
+    if (editing || saving) return;
     const nextBody = hasNitPrefix
       ? draft.body.replace(/^\s*nit:\s*/i, '')
       : `nit: ${draft.body}`;
+    if (!nextBody.trim()) return;
     setText(nextBody);
-    await onUpdate(draft.id, {
-      body: nextBody,
-      isNit: !hasNitPrefix,
-      severity: !hasNitPrefix ? 'nit' : draft.severity,
-    });
+    setError(null);
+    try {
+      await onUpdate(draft.id, {
+        body: nextBody,
+        isNit: !hasNitPrefix,
+        severity: !hasNitPrefix ? 'nit' : draft.severity,
+      });
+    } catch (err) {
+      setText(draft.body);
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const runDraftMutation = async (fn: () => Promise<void>) => {
+    setError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   return (
@@ -116,7 +143,11 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
           <input
             type="checkbox"
             checked={draft.enabled}
-            onChange={(e) => void onUpdate(draft.id, { enabled: e.target.checked })}
+            onChange={(e) =>
+              void runDraftMutation(() =>
+                onUpdate(draft.id, { enabled: e.target.checked }),
+              )
+            }
             title="Include this private draft when saving/publishing"
             className="h-3.5 w-3.5 accent-[var(--rh-accent)]"
           />
@@ -170,9 +201,10 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
           )}
           <button
             type="button"
+            disabled={editing || saving}
             onClick={() => void handleToggleNitPrefix()}
             title="Toggle nit: prefix"
-            className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition ${
+            className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] transition disabled:cursor-not-allowed disabled:opacity-40 ${
               hasNitPrefix
                 ? 'border-amber-500/35 bg-amber-500/12 text-amber-700 dark:text-amber-400'
                 : 'border-[var(--rh-border)] text-[var(--rh-muted)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
@@ -196,7 +228,7 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
           )}
           <button
             type="button"
-            onClick={() => void onDelete(draft.id)}
+            onClick={() => void runDraftMutation(() => onDelete(draft.id))}
             title="Delete draft"
             aria-label="Delete draft"
             className="rounded-md p-1 text-[var(--rh-muted)] transition hover:bg-rose-500/12 hover:text-rose-500"
@@ -205,6 +237,23 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
           </button>
         </div>
       </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="mt-2 flex items-start justify-between gap-2 rounded-md border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-600 dark:text-rose-400"
+        >
+          <span className="min-w-0 break-words">{error}</span>
+          <button
+            type="button"
+            aria-label="Dismiss error"
+            onClick={() => setError(null)}
+            className="shrink-0 rounded p-0.5 hover:bg-rose-500/15"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
 
       {editing ? (
         <div className="mt-2 space-y-1.5">
@@ -302,10 +351,12 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
                             <button
                               type="button"
                               onClick={() =>
-                                void onUpdate(draft.id, {
-                                  body: message,
-                                  isNit: /^\s*nit:\s*/i.test(message),
-                                })
+                                void runDraftMutation(() =>
+                                  onUpdate(draft.id, {
+                                    body: message,
+                                    isNit: /^\s*nit:\s*/i.test(message),
+                                  }),
+                                )
                               }
                               className="rounded border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-1.5 py-0.25 text-[10px] font-medium text-[var(--rh-text-secondary)] transition hover:border-[var(--rh-accent-border)] hover:bg-[var(--rh-accent-soft)] hover:text-[var(--rh-accent)]"
                             >

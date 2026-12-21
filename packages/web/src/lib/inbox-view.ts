@@ -200,7 +200,7 @@ export function parseInboxSearchQuery(raw: string): ParsedInboxSearchQuery {
   return parsed;
 }
 
-function matchesIsFlag(pr: InboxPullRequest, flag: string): boolean {
+function matchesIsFlag(pr: InboxPullRequest, flag: string): boolean | null {
   switch (flag) {
     case 'starred':
       return Boolean(pr.localState?.starred);
@@ -228,7 +228,7 @@ function matchesIsFlag(pr: InboxPullRequest, flag: string): boolean {
     case 'unreviewed':
       return !pr.localState?.latestVerdict;
     default:
-      return true;
+      return null;
   }
 }
 
@@ -253,7 +253,7 @@ export function computePrStackMap(
     if (repoPrs.length < 2) continue;
     const byHeadRef = new Map<string, InboxPullRequest>();
     for (const pr of repoPrs) {
-      if (pr.headRef) {
+      if (pr.headRef && pr.headRef !== pr.baseRef) {
         byHeadRef.set(pr.headRef, pr);
       }
     }
@@ -261,6 +261,7 @@ export function computePrStackMap(
     const parentOf = new Map<string, InboxPullRequest>();
     const hasChild = new Set<string>();
     for (const pr of repoPrs) {
+      if (!isStackedBaseRef(pr.baseRef)) continue;
       const parent = byHeadRef.get(pr.baseRef);
       if (parent && parent.id !== pr.id) {
         parentOf.set(pr.id, parent);
@@ -480,10 +481,12 @@ export function filterInboxPrs(
     }
 
     for (const flag of query.isFlags) {
-      if (!matchesIsFlag(pr, flag)) return false;
+      const matched = matchesIsFlag(pr, flag);
+      if (matched === false) return false;
     }
     for (const flag of query.notIsFlags) {
-      if (matchesIsFlag(pr, flag)) return false;
+      const matched = matchesIsFlag(pr, flag);
+      if (matched === true) return false;
     }
 
     if (query.freeTerms.length === 0) return true;

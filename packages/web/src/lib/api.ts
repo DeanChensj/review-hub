@@ -668,7 +668,9 @@ export function subscribeEvents(
         if (!res.ok || !res.body) {
           throw new Error(`SSE HTTP ${res.status}`);
         }
-        onStatus?.(true);
+        if (!stopped) {
+          onStatus?.(true);
+        }
         retryDelayMs = 1000;
 
         const reader = res.body.getReader();
@@ -705,7 +707,9 @@ export function subscribeEvents(
         // Reconnect below unless stopped
       }
 
-      onStatus?.(false);
+      if (!stopped) {
+        onStatus?.(false);
+      }
       if (stopped) {
         break;
       }
