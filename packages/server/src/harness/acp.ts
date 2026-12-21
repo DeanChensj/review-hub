@@ -8,6 +8,7 @@ import readline from 'node:readline';
 import { promisify } from 'node:util';
 import { HarnessModelOption } from '@review-hub/shared';
 import { ExecFileFn } from '../forge/github.js';
+import { getPackageVersion } from '../version.js';
 import {
   defaultFallbackCommands,
   probeCommandVersion,
@@ -28,6 +29,7 @@ import {
 } from './errors.js';
 
 const execFileAsync = promisify(nodeExecFile);
+const CLIENT_VERSION = getPackageVersion();
 
 export type SpawnFn = (
   command: string,
@@ -917,7 +919,7 @@ export class AcpHarnessDriver implements HarnessDriver {
           const initResult = await callRpc('initialize', {
             protocolVersion: 1,
             clientCapabilities: this.buildClientCapabilities(),
-            clientInfo: { name: 'review-hub', version: '0.1.0' },
+            clientInfo: { name: 'review-hub', version: CLIENT_VERSION },
           });
           const agentCaps = isPlainObject(initResult.agentCapabilities)
             ? initResult.agentCapabilities
@@ -1375,7 +1377,7 @@ export class AcpHarnessDriver implements HarnessDriver {
       const initResult = await callRpc('initialize', {
         protocolVersion: 1,
         clientCapabilities: this.buildClientCapabilities(),
-        clientInfo: { name: 'review-hub', version: '0.1.0' },
+        clientInfo: { name: 'review-hub', version: CLIENT_VERSION },
       });
 
       const agentCaps = (initResult.agentCapabilities ?? {}) as Record<

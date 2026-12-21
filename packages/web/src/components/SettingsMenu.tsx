@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import type { HealthResponse } from '../lib/api.js';
+import { APP_VERSION } from '../lib/version.js';
 
 export type ThemePreference = 'light' | 'dark' | 'system';
 
@@ -62,7 +63,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
     };
   }, [open]);
 
-  const version = health?.version ?? '0.1.0';
+  const version = health?.version ?? APP_VERSION;
   const harnesses = health?.harnesses ?? [];
 
   return (
