@@ -2,17 +2,24 @@ import type {
   ReviewSkillCatalogItem,
   ReviewSkillSelection,
 } from '@review-hub/shared';
-import { List, RefreshCw, Settings2 } from 'lucide-react';
-import React, { useMemo, useRef, useState } from 'react';
 import {
-  decodeSkillValue,
-  encodeSkillValue,
+  BookOpen,
+  Check,
+  ChevronDown,
+  FileCode2,
+  FolderOpen,
+  GitBranch,
+  RefreshCw,
+  Settings2,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AUTO_REVIEW_SKILL,
+  formatSkillLabel,
   normalizeReviewSkill,
   reviewSkillEquals,
-  SKILL_VALUE_AUTO,
-  SKILL_VALUE_BUILTIN,
-  SKILL_VALUE_CUSTOM_LOCAL,
-  SKILL_VALUE_CUSTOM_REPO,
 } from '../lib/review-skill.js';
 
 interface ReviewSkillSelectorProps {
@@ -28,6 +35,16 @@ interface ReviewSkillSelectorProps {
   disabled?: boolean;
 }
 
+const SOURCE_BADGE_CLASS = {
+  repo: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
+  local: 'bg-sky-500/12 text-sky-700 dark:text-sky-300',
+} as const;
+
+const SOURCE_ICON_CLASS = {
+  repo: 'text-emerald-600 dark:text-emerald-400',
+  local: 'text-sky-600 dark:text-sky-400',
+} as const;
+
 export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
   idPrefix = 'rh-skill',
   value,
@@ -41,30 +58,100 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
   disabled = false,
 }) => {
   const normalized = useMemo(() => normalizeReviewSkill(value), [value]);
+  const [open, setOpen] = useState(false);
   const [customSource, setCustomSource] = useState<'repo' | 'local' | null>(null);
   const [draftPath, setDraftPath] = useState('');
   const beforeCustomRef = useRef<ReviewSkillSelection>(normalized);
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const listboxRef = useRef<HTMLDivElement | null>(null);
 
   const visibleSkills = useMemo(
     () => (allowRepoSkills ? skills : skills.filter((s) => s.source === 'local')),
     [allowRepoSkills, skills],
   );
   const repoSkills = useMemo(
-    () => visibleSkills.filter((s) => s.source === 'repo'),
-    [visibleSkills],
+    () => (allowRepoSkills ? visibleSkills.filter((s) => s.source === 'repo') : []),
+    [allowRepoSkills, visibleSkills],
   );
   const localSkills = useMemo(
     () => visibleSkills.filter((s) => s.source === 'local'),
     [visibleSkills],
   );
 
-  const encoded = encodeSkillValue(normalized);
   const inCatalog =
     normalized.mode !== 'skill' ||
-    visibleSkills.some((s) => s.source === normalized.source && s.path === normalized.path);
+    visibleSkills.some(
+      (s) => s.source === normalized.source && s.path === normalized.path,
+    );
   const isOverridden =
     globalDefault !== undefined && !reviewSkillEquals(normalized, globalDefault);
   const selectId = `${idPrefix}-select`;
+  const keepBuiltin =
+    normalized.mode === 'skill' && Boolean(normalized.includeBuiltinRubric);
+
+  useEffect(() => {
+    if (disabled || customSource) {
+      setOpen(false);
+    }
+  }, [disabled, customSource]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        dropdownRef.current &&
+        !dropdownRef.current.contains(e.target as Node)
+      ) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        const container = listboxRef.current;
+        if (!container) return;
+        const options = Array.from(
+          container.querySelectorAll<HTMLButtonElement>('[role="option"]:not(:disabled)'),
+        );
+        if (options.length === 0) return;
+        e.preventDefault();
+        const activeIdx = options.indexOf(document.activeElement as HTMLButtonElement);
+        const nextIdx =
+          e.key === 'ArrowDown'
+            ? (activeIdx + 1) % options.length
+            : (activeIdx <= 0 ? options.length - 1 : activeIdx - 1);
+        options[nextIdx]?.focus();
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open]);
+
+  const selectOption = (next: ReviewSkillSelection) => {
+    onChange(next);
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  const enterCustomMode = (source: 'repo' | 'local') => {
+    setOpen(false);
+    beforeCustomRef.current = normalized;
+    setDraftPath(
+      normalized.mode === 'skill' && normalized.source === source
+        ? normalized.path
+        : '',
+    );
+    setCustomSource(source);
+  };
 
   const commitCustom = (source: 'repo' | 'local') => {
     const trimmed = draftPath.trim();
@@ -73,8 +160,6 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
       setCustomSource(null);
       return;
     }
-    const keepBuiltin =
-      normalized.mode === 'skill' && Boolean(normalized.includeBuiltinRubric);
     onChange({
       mode: 'skill',
       source,
@@ -87,6 +172,61 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
   const cancelCustom = () => {
     onChange(beforeCustomRef.current);
     setCustomSource(null);
+  };
+
+  const renderSkillOption = (item: ReviewSkillCatalogItem) => {
+    const active =
+      normalized.mode === 'skill' &&
+      normalized.source === item.source &&
+      normalized.path === item.path;
+    return (
+      <button
+        key={`${item.source}:${item.path}`}
+        type="button"
+        role="option"
+        aria-selected={active}
+        onClick={() =>
+          selectOption({
+            mode: 'skill',
+            source: item.source,
+            path: item.path,
+            ...(keepBuiltin ? { includeBuiltinRubric: true } : {}),
+          })
+        }
+        className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-accent)] ${
+          active
+            ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-text)]'
+            : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
+        }`}
+      >
+        <FileCode2
+          className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+            active ? 'text-[var(--rh-accent)]' : SOURCE_ICON_CLASS[item.source]
+          }`}
+        />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-1.5">
+            <span className="truncate text-xs font-medium text-[var(--rh-text)]">
+              {item.label}
+            </span>
+            {!item.reviewRelevant && (
+              <span className="shrink-0 rounded bg-[var(--rh-surface-2)] px-1 py-0.5 text-[9px] font-medium uppercase tracking-wide text-[var(--rh-muted)]">
+                other
+              </span>
+            )}
+          </span>
+          <span
+            title={item.path}
+            className="mt-0.5 block truncate font-mono text-[10.5px] leading-tight text-[var(--rh-muted)]"
+          >
+            {item.path}
+          </span>
+        </span>
+        {active && (
+          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-accent)]" />
+        )}
+      </button>
+    );
   };
 
   return (
@@ -136,8 +276,10 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
       </div>
 
       {customSource ? (
-        <div className="flex items-center gap-1.5">
-          <span className="shrink-0 rounded bg-[var(--rh-surface-2)] px-1.5 py-1 font-mono text-[9.5px] font-semibold uppercase text-[var(--rh-text-secondary)]">
+        <div className="flex items-center gap-1.5 rounded-lg border border-[var(--rh-accent)] bg-[var(--rh-bg)] px-2 py-1 ring-2 ring-[var(--rh-accent-soft)]">
+          <span
+            className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase ${SOURCE_BADGE_CLASS[customSource]}`}
+          >
             {customSource}
           </span>
           <input
@@ -164,73 +306,251 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
                 ? '.claude/skills/my-review/SKILL.md'
                 : '~/skills/review/SKILL.md'
             }
-            className="min-w-0 flex-1 rounded-md border border-[var(--rh-accent)] bg-[var(--rh-bg)] px-2 py-1 font-mono text-[11px] text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:outline-none"
+            className="min-w-0 flex-1 bg-transparent py-0.5 font-mono text-[11px] text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:outline-none"
           />
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => commitCustom(customSource)}
+            aria-label="Apply custom skill path"
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--rh-accent)] transition hover:bg-[var(--rh-accent-soft)]"
+          >
+            <Check className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={cancelCustom}
             aria-label="Cancel custom skill path"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-muted)] transition hover:text-[var(--rh-text)]"
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
           >
-            <List className="h-3.5 w-3.5" />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
       ) : (
-        <select
-          id={selectId}
-          aria-label="Select review skill"
-          disabled={disabled}
-          value={encoded}
-          onChange={(e) => {
-            const raw = e.target.value;
-            if (raw === SKILL_VALUE_CUSTOM_REPO || raw === SKILL_VALUE_CUSTOM_LOCAL) {
-              const source = raw === SKILL_VALUE_CUSTOM_REPO ? 'repo' : 'local';
-              beforeCustomRef.current = normalized;
-              setDraftPath(
-                normalized.mode === 'skill' && normalized.source === source
-                  ? normalized.path
-                  : '',
-              );
-              setCustomSource(source);
-              return;
-            }
-            const keepBuiltin =
-              normalized.mode === 'skill' && Boolean(normalized.includeBuiltinRubric);
-            onChange(decodeSkillValue(raw, keepBuiltin));
-          }}
-          className="w-full rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-xs text-[var(--rh-text)] transition hover:border-[var(--rh-border-strong)] focus:border-[var(--rh-accent)] focus:outline-none disabled:opacity-50"
+        <div className="relative" ref={dropdownRef}>
+          <button
+            ref={triggerRef}
+            id={selectId}
+            type="button"
+            disabled={disabled}
+            aria-label="Select review skill"
+            aria-haspopup="listbox"
+            aria-expanded={open}
+            title={normalized.mode === 'skill' ? normalized.path : undefined}
+            onClick={() => setOpen((v) => !v)}
+            className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${
+              open
+                ? 'border-[var(--rh-accent-border)] bg-[var(--rh-surface)] ring-2 ring-[var(--rh-accent-soft)]'
+                : 'border-[var(--rh-border)] bg-[var(--rh-bg)] hover:border-[var(--rh-border-strong)]'
+            }`}
+          >
+            <span className="flex min-w-0 flex-1 items-center gap-2">
+              {normalized.mode === 'auto' ? (
+                <>
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--rh-accent)]" />
+                  <span className="min-w-0 truncate">
+                    <span className="font-medium text-[var(--rh-text)]">Auto</span>
+                    <span className="ml-1 font-normal text-[var(--rh-muted)]">
+                      · Default + discovered
+                    </span>
+                  </span>
+                </>
+              ) : normalized.mode === 'builtin' ? (
+                <>
+                  <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--rh-muted)]" />
+                  <span className="min-w-0 truncate font-medium text-[var(--rh-text)]">
+                    Built-in Default
+                  </span>
+                </>
+              ) : (
+                <>
+                  {normalized.source === 'repo' ? (
+                    <GitBranch
+                      className={`h-3.5 w-3.5 shrink-0 ${SOURCE_ICON_CLASS.repo}`}
+                    />
+                  ) : (
+                    <FolderOpen
+                      className={`h-3.5 w-3.5 shrink-0 ${SOURCE_ICON_CLASS.local}`}
+                    />
+                  )}
+                  <span className="min-w-0 truncate font-medium text-[var(--rh-text)]">
+                    {formatSkillLabel(normalized, visibleSkills)}
+                  </span>
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase ${SOURCE_BADGE_CLASS[normalized.source]}`}
+                  >
+                    {normalized.source}
+                  </span>
+                </>
+              )}
+            </span>
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 text-[var(--rh-muted)] transition-transform ${
+                open ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {open && (
+            <div
+              ref={listboxRef}
+              role="listbox"
+              aria-label="Review skill options"
+              className="rh-popover-in absolute left-0 right-0 top-full z-50 mt-1.5 max-h-72 overflow-y-auto rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-1.5 shadow-[var(--rh-shadow-popover)]"
+            >
+              <div className="space-y-0.5">
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={normalized.mode === 'auto'}
+                  onClick={() => selectOption(AUTO_REVIEW_SKILL)}
+                  className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-accent)] ${
+                    normalized.mode === 'auto'
+                      ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-text)]'
+                      : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
+                  }`}
+                >
+                  <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-accent)]" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-xs font-medium text-[var(--rh-text)]">
+                      Auto
+                    </span>
+                    <span className="mt-0.5 block truncate text-[10.5px] leading-tight text-[var(--rh-muted)]">
+                      Built-in rubric + auto-discovered skills
+                    </span>
+                  </span>
+                  {normalized.mode === 'auto' && (
+                    <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-accent)]" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={normalized.mode === 'builtin'}
+                  onClick={() => selectOption({ mode: 'builtin' })}
+                  className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-accent)] ${
+                    normalized.mode === 'builtin'
+                      ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-text)]'
+                      : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
+                  }`}
+                >
+                  <BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-muted)]" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-xs font-medium text-[var(--rh-text)]">
+                      Built-in Default
+                    </span>
+                    <span className="mt-0.5 block truncate text-[10.5px] leading-tight text-[var(--rh-muted)]">
+                      Review Hub default rubric only
+                    </span>
+                  </span>
+                  {normalized.mode === 'builtin' && (
+                    <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-accent)]" />
+                  )}
+                </button>
+              </div>
+
+              {normalized.mode === 'skill' && !inCatalog && (
+                <>
+                  <div className="my-1.5 border-t border-[var(--rh-border)]" />
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected="true"
+                    onClick={() => selectOption(normalized)}
+                    className="flex w-full items-start gap-2 rounded-lg bg-[var(--rh-accent-soft)] px-2 py-1.5 text-left text-[var(--rh-text)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-accent)]"
+                  >
+                    <FileCode2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-accent)]" />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-medium">
+                          {formatSkillLabel(normalized, visibleSkills)}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${SOURCE_BADGE_CLASS[normalized.source]}`}
+                        >
+                          {normalized.source}
+                        </span>
+                      </span>
+                      <span
+                        title={normalized.path}
+                        className="mt-0.5 block truncate font-mono text-[10.5px] leading-tight text-[var(--rh-muted)]"
+                      >
+                        {normalized.path}
+                      </span>
+                    </span>
+                    <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-accent)]" />
+                  </button>
+                </>
+              )}
+
+              {repoSkills.length > 0 && (
+                <>
+                  <div className="my-1.5 border-t border-[var(--rh-border)]" />
+                  <div className="flex items-center gap-1.5 px-2 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
+                    <GitBranch className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                    <span>Repository</span>
+                  </div>
+                  <div className="space-y-0.5">
+                    {repoSkills.map(renderSkillOption)}
+                  </div>
+                </>
+              )}
+
+              {localSkills.length > 0 && (
+                <>
+                  <div className="my-1.5 border-t border-[var(--rh-border)]" />
+                  <div className="flex items-center gap-1.5 px-2 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
+                    <FolderOpen className="h-3 w-3 text-sky-600 dark:text-sky-400" />
+                    <span>Local</span>
+                  </div>
+                  <div className="space-y-0.5">
+                    {localSkills.map(renderSkillOption)}
+                  </div>
+                </>
+              )}
+
+              <div className="my-1.5 border-t border-[var(--rh-border)]" />
+              <div className="px-2 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
+                Custom
+              </div>
+              <div className="space-y-0.5">
+                {allowRepoSkills && (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected="false"
+                    onClick={() => enterCustomMode('repo')}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-[var(--rh-text-secondary)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-accent)]"
+                  >
+                    <GitBranch className={`h-3.5 w-3.5 shrink-0 ${SOURCE_ICON_CLASS.repo}`} />
+                    <span>Custom repo path…</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected="false"
+                  onClick={() => enterCustomMode('local')}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-[var(--rh-text-secondary)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-accent)]"
+                >
+                  <FolderOpen className={`h-3.5 w-3.5 shrink-0 ${SOURCE_ICON_CLASS.local}`} />
+                  <span>Custom local path…</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {normalized.mode === 'skill' && !open && !customSource && (
+        <div
+          title={normalized.path}
+          className="mt-1 truncate px-0.5 font-mono text-[10px] text-[var(--rh-muted)]"
         >
-          <option value={SKILL_VALUE_AUTO}>Auto (Default + auto-discovered)</option>
-          <option value={SKILL_VALUE_BUILTIN}>Built-in Default</option>
-          {normalized.mode === 'skill' && !inCatalog && (
-            <option value={encoded}>
-              [{normalized.source}] {normalized.path}
-            </option>
-          )}
-          {repoSkills.length > 0 && (
-            <optgroup label="Repository">
-              {repoSkills.map((item) => (
-                <option key={`repo:${item.path}`} value={`repo:${item.path}`}>
-                  {item.label} ({item.path})
-                </option>
-              ))}
-            </optgroup>
-          )}
-          {localSkills.length > 0 && (
-            <optgroup label="Local">
-              {localSkills.map((item) => (
-                <option key={`local:${item.path}`} value={`local:${item.path}`}>
-                  {item.label} ({item.path})
-                </option>
-              ))}
-            </optgroup>
-          )}
-          <optgroup label="Custom">
-            <option value={SKILL_VALUE_CUSTOM_REPO}>Custom repo path…</option>
-            <option value={SKILL_VALUE_CUSTOM_LOCAL}>Custom local path…</option>
-          </optgroup>
-        </select>
+          {normalized.path}
+        </div>
       )}
 
       {normalized.mode === 'skill' && !customSource && (

@@ -1045,7 +1045,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
 
                   {onChangeReviewSkill &&
                     (skillExpanded ? (
-                      <div className="mt-1 w-full rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] p-3 text-left">
+                      <div className="mt-1 w-full rounded-xl border border-[var(--rh-border)] bg-[var(--rh-bg)] p-3.5 text-left shadow-xs">
                         <ReviewSkillSelector
                           idPrefix="rh-launch-skill"
                           value={reviewSkill}

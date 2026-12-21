@@ -1,6 +1,6 @@
 import type { ReviewSkillSelection } from '@review-hub/shared';
 import { BookOpen, FolderPlus, Trash2, X } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { SkillsResponse } from '../lib/api.js';
 import { normalizeReviewSkill } from '../lib/review-skill.js';
 import { ReviewSkillSelector } from './ReviewSkillSelector.js';
@@ -26,6 +26,16 @@ export const ReviewSkillsModal: React.FC<ReviewSkillsModalProps> = ({
   const [newPath, setNewPath] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const defaultSkill = normalizeReviewSkill(skillsConfig?.defaultReviewSkill);
   const extraSkillDirs = skillsConfig?.extraSkillDirs ?? [];
