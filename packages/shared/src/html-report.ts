@@ -133,6 +133,15 @@ const BLOCKED_SVG_TAGS = new Set([
   'source',
   'track',
   'noscript',
+  'xmp',
+  'noembed',
+  'noframes',
+  'plaintext',
+  'template',
+  'animate',
+  'set',
+  'animatemotion',
+  'animatetransform',
 ]);
 
 const VOID_HTML_TAGS = new Set([
@@ -215,8 +224,10 @@ function hasUnsafeCss(rawCss: string): boolean {
   const cleaned = decoded
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/[\u0000-\u001f]+/g, '');
+  if (cleaned.includes('\\')) return true;
   if (/@\s*import\b/i.test(cleaned)) return true;
   if (/expression\s*\(/i.test(cleaned)) return true;
+  if (/image-set\s*\(/i.test(cleaned)) return true;
   if (/(?:javascript|vbscript)\s*:/i.test(cleaned)) return true;
   if (/data\s*:\s*(?:text\/html|image\/svg)/i.test(cleaned)) return true;
   const urlPattern = /url\s*\(([^)]*)\)/gi;
@@ -230,68 +241,158 @@ function hasUnsafeCss(rawCss: string): boolean {
   return false;
 }
 
-function parseTagAttributes(
-  rawAttrs: string,
-): Array<{ name: string; value: string }> | null {
+const UNQUOTED_ATTR_FORBIDDEN_RE = /["'`<>\/=]/;
+
+function isAsciiLetter(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isTagNameChar(ch: string): boolean {
+  return isAsciiLetter(ch) || /[0-9:_-]/.test(ch);
+}
+
+function isAttrNameStartChar(ch: string): boolean {
+  return isAsciiLetter(ch) || ch === '_' || ch === ':';
+}
+
+function isAttrNameChar(ch: string): boolean {
+  return isAsciiLetter(ch) || /[0-9_.:-]/.test(ch);
+}
+
+interface ParsedStartTag {
+  tag: string;
+  attrs: Array<{ name: string; value: string }>;
+  selfClosing: boolean;
+  endPos: number;
+}
+
+/**
+ * Single-pass strict SVG/HTML start-tag tokenizer that eliminates
+ * quote-tracking differentials between tag scanning and attribute parsing.
+ */
+function parseStartTag(markup: string, lt: number): ParsedStartTag | null {
+  const len = markup.length;
+  let i = lt + 1;
+  if (i >= len || !isAsciiLetter(markup[i]!)) {
+    return null;
+  }
+
+  const tagStart = i;
+  while (i < len && isTagNameChar(markup[i]!)) {
+    i += 1;
+  }
+  const tag = markup.slice(tagStart, i).toLowerCase();
   const attrs: Array<{ name: string; value: string }> = [];
-  let i = 0;
-  const len = rawAttrs.length;
+  const seenAttrNames = new Set<string>();
 
   while (i < len) {
-    while (i < len && /\s/.test(rawAttrs[i]!)) i += 1;
-    if (i >= len) break;
-
-    const nameStart = i;
-    while (i < len && !/[\s=/>]/.test(rawAttrs[i]!)) i += 1;
-    const name = rawAttrs.slice(nameStart, i);
-    if (!name) {
+    let sawWhitespace = false;
+    while (i < len && /\s/.test(markup[i]!)) {
+      sawWhitespace = true;
+      i += 1;
+    }
+    if (i >= len) {
       return null;
     }
 
-    while (i < len && /\s/.test(rawAttrs[i]!)) i += 1;
-    let value = '';
-    if (rawAttrs[i] === '=') {
+    if (markup[i] === '>') {
+      return { tag, attrs, selfClosing: false, endPos: i + 1 };
+    }
+    if (markup[i] === '/' && markup[i + 1] === '>') {
+      return { tag, attrs, selfClosing: true, endPos: i + 2 };
+    }
+
+    if (!sawWhitespace) {
+      return null;
+    }
+
+    if (!isAttrNameStartChar(markup[i]!)) {
+      return null;
+    }
+    const nameStart = i;
+    while (i < len && isAttrNameChar(markup[i]!)) {
       i += 1;
-      while (i < len && /\s/.test(rawAttrs[i]!)) i += 1;
+    }
+    const name = markup.slice(nameStart, i);
+    const nameLower = name.toLowerCase();
+    if (seenAttrNames.has(nameLower)) {
+      return null;
+    }
+    seenAttrNames.add(nameLower);
+
+    while (i < len && /\s/.test(markup[i]!)) {
+      i += 1;
+    }
+    if (i >= len) {
+      return null;
+    }
+
+    let value = '';
+    if (markup[i] === '=') {
+      i += 1;
+      while (i < len && /\s/.test(markup[i]!)) {
+        i += 1;
+      }
       if (i >= len) {
         return null;
       }
-      const quote = rawAttrs[i]!;
-      if (quote === '"' || quote === "'") {
+      const ch = markup[i]!;
+      if (ch === '"' || ch === "'") {
         i += 1;
         const valStart = i;
-        const closeQuote = rawAttrs.indexOf(quote, valStart);
+        const closeQuote = markup.indexOf(ch, valStart);
         if (closeQuote === -1) {
           return null;
         }
-        value = rawAttrs.slice(valStart, closeQuote);
+        value = markup.slice(valStart, closeQuote);
         i = closeQuote + 1;
+        if (i < len && !/[\s/>]/.test(markup[i]!)) {
+          return null;
+        }
       } else {
         const valStart = i;
-        while (i < len && !/\s/.test(rawAttrs[i]!)) i += 1;
-        value = rawAttrs.slice(valStart, i);
+        while (i < len && !/\s/.test(markup[i]!) && markup[i] !== '>') {
+          i += 1;
+        }
+        value = markup.slice(valStart, i);
+        if (!value || UNQUOTED_ATTR_FORBIDDEN_RE.test(value)) {
+          return null;
+        }
       }
+    } else if (!/[\s/>]/.test(markup[i]!)) {
+      return null;
     }
 
     attrs.push({ name, value });
   }
 
-  return attrs;
+  return null;
 }
 
-function findTagEnd(markup: string, start: number): number {
-  let quote: '"' | "'" | null = null;
-  for (let i = start; i < markup.length; i++) {
-    const ch = markup[i]!;
-    if (quote) {
-      if (ch === quote) quote = null;
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === '>') {
-      return i;
-    }
+function scanRawTextElement(
+  markup: string,
+  startPos: number,
+  tagName: 'style' | 'title',
+): { content: string; endPos: number } | null {
+  const closeRe = new RegExp(`</${tagName}(?=[\\s/>])`, 'gi');
+  closeRe.lastIndex = startPos;
+  const closeMatch = closeRe.exec(markup);
+  if (!closeMatch) {
+    return null;
   }
-  return -1;
+  const closeGt = markup.indexOf('>', closeMatch.index);
+  if (closeGt === -1) {
+    return null;
+  }
+  const closeInner = markup.slice(closeMatch.index + 2, closeGt);
+  if (closeInner.trim().toLowerCase() !== tagName) {
+    return null;
+  }
+  return {
+    content: markup.slice(startPos, closeMatch.index),
+    endPos: closeGt + 1,
+  };
 }
 
 function sanitizeSvgMarkup(svg: string | undefined): string | null {
@@ -304,8 +405,7 @@ function sanitizeSvgMarkup(svg: string | undefined): string | null {
   let rootOpened = false;
   let rootClosed = false;
   let svgDepth = 0;
-  let inStyle = false;
-  let styleBuffer = '';
+  let foreignObjectDepth = 0;
 
   while (pos < trimmed.length) {
     const lt = trimmed.indexOf('<', pos);
@@ -317,14 +417,10 @@ function sanitizeSvgMarkup(svg: string | undefined): string | null {
       break;
     }
 
-    if (lt > pos) {
+    if (lt > pos && tagStack.length === 0) {
       const text = trimmed.slice(pos, lt);
-      if (tagStack.length === 0) {
-        if (text.trim().length > 0) {
-          return null;
-        }
-      } else if (inStyle) {
-        styleBuffer += text;
+      if (text.trim().length > 0) {
+        return null;
       }
     }
 
@@ -336,14 +432,7 @@ function sanitizeSvgMarkup(svg: string | undefined): string | null {
     }
 
     if (trimmed.startsWith('<![CDATA[', lt)) {
-      if (!rootOpened || rootClosed) return null;
-      const cdataEnd = trimmed.indexOf(']]>', lt + 9);
-      if (cdataEnd === -1) return null;
-      if (inStyle) {
-        styleBuffer += trimmed.slice(lt + 9, cdataEnd);
-      }
-      pos = cdataEnd + 3;
-      continue;
+      return null;
     }
 
     if (trimmed.startsWith('<?', lt)) {
@@ -372,12 +461,8 @@ function sanitizeSvgMarkup(svg: string | undefined): string | null {
         return null;
       }
       tagStack.pop();
-      if (closeName === 'style') {
-        if (hasUnsafeCss(styleBuffer)) {
-          return null;
-        }
-        inStyle = false;
-        styleBuffer = '';
+      if (closeName === 'foreignobject') {
+        foreignObjectDepth -= 1;
       }
       if (closeName === 'svg') {
         svgDepth -= 1;
@@ -393,21 +478,11 @@ function sanitizeSvgMarkup(svg: string | undefined): string | null {
       return null;
     }
 
-    const gt = findTagEnd(trimmed, lt + 1);
-    if (gt === -1) return null;
-
-    let inner = trimmed.slice(lt + 1, gt);
-    const selfClosing = /\/\s*$/.test(inner);
-    if (selfClosing) {
-      inner = inner.replace(/\/\s*$/, '');
-    }
-
-    const nameMatch = /^([a-z][a-z0-9:_-]*)\b([\s\S]*)$/i.exec(inner.trim());
-    if (!nameMatch?.[1]) {
+    const parsed = parseStartTag(trimmed, lt);
+    if (!parsed) {
       return null;
     }
-    const tag = nameMatch[1].toLowerCase();
-    const rawAttrs = nameMatch[2] ?? '';
+    const { tag, attrs, selfClosing, endPos } = parsed;
 
     if (!rootOpened) {
       if (tag !== 'svg') {
@@ -420,8 +495,7 @@ function sanitizeSvgMarkup(svg: string | undefined): string | null {
       return null;
     }
 
-    const attrs = parseTagAttributes(rawAttrs);
-    if (!attrs) {
+    if ((tag === 'style' || tag === 'title') && foreignObjectDepth > 0) {
       return null;
     }
 
@@ -438,29 +512,15 @@ function sanitizeSvgMarkup(svg: string | undefined): string | null {
       if (attrLower === 'style' && hasUnsafeCss(decodedVal)) {
         return null;
       }
-      if (
-        (tag === 'animate' || tag === 'set') &&
-        attrLower === 'attributename'
-      ) {
-        const targetAttr = decodedVal.trim().toLowerCase();
-        if (
-          targetAttr === 'href' ||
-          targetAttr === 'xlink:href' ||
-          targetAttr === 'src' ||
-          targetAttr.startsWith('on')
-        ) {
-          return null;
-        }
-      }
       if (attrLower === 'href' || attrLower === 'xlink:href') {
         if (hasUnsafeUriScheme(compactLower)) {
           return null;
         }
-        if (tag === 'use' || tag === 'image') {
-          if (!decodedVal.trim().startsWith('#')) {
+        if (tag === 'a') {
+          if (!sanitizeReportUrl(decodedVal)) {
             return null;
           }
-        } else if (tag === 'a' && !sanitizeReportUrl(decodedVal)) {
+        } else if (!decodedVal.trim().startsWith('#')) {
           return null;
         }
       }
@@ -483,6 +543,34 @@ function sanitizeSvgMarkup(svg: string | undefined): string | null {
       }
     }
 
+    if (tag === 'style' && !selfClosing) {
+      const scanned = scanRawTextElement(trimmed, endPos, 'style');
+      if (!scanned) {
+        return null;
+      }
+      if (
+        scanned.content.includes('<') ||
+        scanned.content.includes('<!--') ||
+        hasUnsafeCss(scanned.content)
+      ) {
+        return null;
+      }
+      pos = scanned.endPos;
+      continue;
+    }
+
+    if (tag === 'title' && !selfClosing) {
+      const scanned = scanRawTextElement(trimmed, endPos, 'title');
+      if (!scanned) {
+        return null;
+      }
+      if (scanned.content.includes('<')) {
+        return null;
+      }
+      pos = scanned.endPos;
+      continue;
+    }
+
     if (tag === 'svg') {
       if (selfClosing) {
         if (svgDepth === 0) {
@@ -495,13 +583,12 @@ function sanitizeSvgMarkup(svg: string | undefined): string | null {
 
     if (!selfClosing && !VOID_HTML_TAGS.has(tag)) {
       tagStack.push(tag);
-      if (tag === 'style') {
-        inStyle = true;
-        styleBuffer = '';
+      if (tag === 'foreignobject') {
+        foreignObjectDepth += 1;
       }
     }
 
-    pos = gt + 1;
+    pos = endPos;
   }
 
   if (!rootOpened || !rootClosed || svgDepth !== 0 || tagStack.length !== 0) {

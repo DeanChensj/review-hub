@@ -1647,4 +1647,29 @@ describe('ReviewHubServer', () => {
       "frame-ancestors 'none'",
     );
   });
+
+  it('aborts shutdownSignal on server.close() and allows bare loopback Host headers on port 80', async () => {
+    const internal = server as unknown as {
+      routeContext: { shutdownSignal?: AbortSignal };
+      boundPort: number;
+      assertHostHeader(req: { headers: Record<string, string | undefined> }): void;
+    };
+    const signal = internal.routeContext.shutdownSignal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+
+    const prevPort = internal.boundPort;
+    internal.boundPort = 80;
+    try {
+      expect(() => internal.assertHostHeader({ headers: { host: '127.0.0.1' } })).not.toThrow();
+      expect(() => internal.assertHostHeader({ headers: { host: 'localhost' } })).not.toThrow();
+      expect(() => internal.assertHostHeader({ headers: { host: '[::1]' } })).not.toThrow();
+      expect(() => internal.assertHostHeader({ headers: { host: 'evil.example' } })).toThrow();
+    } finally {
+      internal.boundPort = prevPort;
+    }
+
+    await server.close();
+    expect(signal?.aborted).toBe(true);
+  });
 });

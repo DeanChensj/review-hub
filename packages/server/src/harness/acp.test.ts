@@ -183,6 +183,10 @@ rl.on('line', (line) => {
       'runCommand',
       'applyPatch',
       'execShell',
+      'fs:write',
+      'mcp:exec',
+      'file:delete',
+      'shell:run',
     ]) {
       expect(isReadOnlyToolCall({ kind: 'read', name: mutating }).allowed).toBe(false);
     }
@@ -1138,6 +1142,10 @@ rl.on('line', (line) => {
     })) {
       events.push(ev);
     }
+    const perms = events.filter((e) => e.type === 'permission_request');
+    expect(perms).toHaveLength(2);
+    expect(perms[0]).toMatchObject({ toolName: 'readFile', granted: false });
+    expect(perms[1]).toMatchObject({ toolName: 'git status', granted: false });
     expect(events.find((e) => e.type === 'done')).toEqual({
       type: 'done',
       fullText: 'p-always=cancelled,p-spoof=reject_1',
@@ -1275,5 +1283,81 @@ rl.on('line', (line) => {
     }
     expect(events.some((e) => e.type === 'error')).toBe(true);
     expect(await driver.listModels()).toEqual([]);
+  });
+
+  it('rethrows non-32601 errors from session/set_config_option fallback and swallows -32601', async () => {
+    const makeConfigErrServer = async (name: string, code: number) => {
+      const serverPath = path.join(tmpDir, name);
+      await fs.writeFile(
+        serverPath,
+        `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's-cfg' } });
+  } else if (msg.method === 'session/set_model') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
+  } else if (msg.method === 'session/set_config_option') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: ${code}, message: 'Config error ${code}' } });
+  } else if (msg.method === 'session/prompt') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+        'utf8',
+      );
+      return serverPath;
+    };
+
+    const invalidParamPath = await makeConfigErrServer('cfg-32602.mjs', -32602);
+    const invalidParamDriver = new AcpHarnessDriver({
+      id: 'mock-acp',
+      label: 'Mock ACP',
+      command: process.execPath,
+      args: [invalidParamPath],
+      spawnFn: (cmd, args, opts) => spawn(cmd, args, opts),
+    });
+    const invalidEvents: HarnessEvent[] = [];
+    for await (const ev of invalidParamDriver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review',
+      readOnly: true,
+      model: 'bad-model',
+    })) {
+      invalidEvents.push(ev);
+    }
+    expect(invalidEvents.find((e) => e.type === 'error')).toMatchObject({
+      type: 'error',
+      error: expect.stringContaining('-32602'),
+    });
+
+    const missingMethodPath = await makeConfigErrServer('cfg-32601.mjs', -32601);
+    const missingMethodDriver = new AcpHarnessDriver({
+      id: 'mock-acp',
+      label: 'Mock ACP',
+      command: process.execPath,
+      args: [missingMethodPath],
+      spawnFn: (cmd, args, opts) => spawn(cmd, args, opts),
+    });
+    const okEvents: HarnessEvent[] = [];
+    for await (const ev of missingMethodDriver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review',
+      readOnly: true,
+      model: 'fallback-model',
+    })) {
+      okEvents.push(ev);
+    }
+    expect(okEvents.find((e) => e.type === 'done')).toEqual({
+      type: 'done',
+      fullText: '',
+      stopReason: 'end_turn',
+    });
   });
 });

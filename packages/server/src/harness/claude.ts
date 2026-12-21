@@ -344,6 +344,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       return;
     }
 
+    let proc: ReturnType<SpawnFn> | null = null;
     let rl: readline.Interface | null = null;
     let idleTimer: NodeJS.Timeout | null = null;
     let killGraceTimer: NodeJS.Timeout | null = null;
@@ -364,12 +365,24 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       }
     };
 
+    const scheduleKillGrace = (): void => {
+      const target = proc;
+      if (!target || killGraceTimer || exited) return;
+      killGraceTimer = setTimeout(() => {
+        if (!exited) {
+          target.kill('SIGKILL');
+        }
+      }, HARNESS_KILL_GRACE_MS);
+      killGraceTimer.unref();
+    };
+
     try {
       const spawned = this.spawnFn(this.resolvedCommand, args, {
         cwd,
         env: this.buildChildEnv(),
         stdio: ['pipe', 'pipe', 'pipe'],
       });
+      proc = spawned;
 
       spawned.stdin.on('error', () => undefined);
 
@@ -383,16 +396,6 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       const seenToolUseIds = new Set<string>();
       let emittedSessionId = false;
       const effectiveIdleTimeoutMs = resolveIdleTimeoutMs(this.idleTimeoutMs);
-
-      const scheduleKillGrace = (): void => {
-        if (killGraceTimer || exited) return;
-        killGraceTimer = setTimeout(() => {
-          if (!exited) {
-            spawned.kill('SIGKILL');
-          }
-        }, HARNESS_KILL_GRACE_MS);
-        killGraceTimer.unref();
-      };
 
       const resetIdleTimer = (): void => {
         if (effectiveIdleTimeoutMs <= 0 || exited || terminalEmitted || timedOut || aborted) {
@@ -470,16 +473,11 @@ export class ClaudeHarnessDriver implements HarnessDriver {
             return;
           }
           if (inner?.type === 'content_block_start') {
-            const contentBlock = inner.content_block as
-              | { type?: unknown }
-              | undefined;
-            if (contentBlock?.type === 'tool_use') {
-              if (streamedBlockText) {
-                streamedTurnTexts.add(streamedBlockText);
-                streamedBlockText = '';
-              }
-              sawTextInCurrentBlock = false;
+            if (streamedBlockText) {
+              streamedTurnTexts.add(streamedBlockText);
+              streamedBlockText = '';
             }
+            sawTextInCurrentBlock = false;
             return;
           }
           const delta = inner?.delta as Record<string, unknown> | undefined;
@@ -653,6 +651,13 @@ export class ClaudeHarnessDriver implements HarnessDriver {
         signal?.removeEventListener('abort', onAbort);
       }
       rl?.close();
+      if (proc && !proc.stdin.destroyed) {
+        proc.stdin.end();
+      }
+      if (proc && !exited) {
+        proc.kill('SIGTERM');
+        scheduleKillGrace();
+      }
       queue.close();
     }
   }

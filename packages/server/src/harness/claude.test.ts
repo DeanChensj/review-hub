@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   CLAUDE_DEFAULT_MODELS,
@@ -560,6 +562,84 @@ process.stdin.on('end', () => {
     expect(await nonZeroLoggedInDriver.detect()).toEqual({
       available: true,
       version: '2.1.353 (Claude Code)',
+    });
+  });
+
+  it('kills spawned process in finally if an error occurs before exit', async () => {
+    const killedSignals: string[] = [];
+    const fakeProc = Object.assign(new EventEmitter(), {
+      stdin: Object.assign(new PassThrough(), {
+        write: () => {
+          throw new Error('stdin write exploded');
+        },
+      }),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: (sig?: string) => {
+        killedSignals.push(String(sig));
+        return true;
+      },
+    });
+
+    const driver = new ClaudeHarnessDriver({
+      spawnFn: () => fakeProc as unknown as ReturnType<typeof spawn>,
+    });
+
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Boom',
+      readOnly: true,
+    })) {
+      events.push(ev);
+    }
+
+    expect(events).toEqual([{ type: 'error', error: 'stdin write exploded' }]);
+    expect(killedSignals).toContain('SIGTERM');
+    fakeProc.emit('close', 0);
+  });
+
+  it('archives streamedBlockText on any new content_block_start so consecutive text blocks are not duplicated', async () => {
+    const multiBlockScript = path.join(tmpDir, 'mock-claude-multi-block.mjs');
+    await fs.writeFile(
+      multiBlockScript,
+      `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'stream_event', event: { type: 'message_start' } }));
+  console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } }));
+  console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'First block.' } } }));
+  console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } }));
+  console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Second block.' } } }));
+  console.log(JSON.stringify({
+    type: 'assistant',
+    message: { content: [{ type: 'text', text: 'First block.' }, { type: 'text', text: 'Second block.' }] }
+  }));
+  console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'First block.' }] } }));
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));
+});
+`,
+      'utf8',
+    );
+
+    const driver = new ClaudeHarnessDriver({
+      spawnFn: (_cmd, args, opts) =>
+        spawn(process.execPath, [multiBlockScript, ...args], opts),
+    });
+
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Multi text blocks',
+      readOnly: true,
+    })) {
+      events.push(ev);
+    }
+
+    expect(events.find((e) => e.type === 'done')).toEqual({
+      type: 'done',
+      fullText: 'First block.\n\nSecond block.',
+      stopReason: 'success',
     });
   });
 });

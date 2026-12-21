@@ -316,7 +316,7 @@ class AcpRpcError extends Error {
 
 const READ_ONLY_KINDS = new Set(['read', 'search', 'think']);
 const MUTATING_TITLE_REGEX =
-  /(?:^|[\s._/-])(write|edit|delete|remove|rm|mv|patch|replace|create|modify|run[\s_-]?command|bash|shell|exec|terminal|append|overwrite)(?:$|[\s._/-])/i;
+  /(?:^|[\s._/:-])(write|edit|delete|remove|rm|mv|patch|replace|create|modify|run[\s_-]?command|bash|shell|exec|terminal|append|overwrite)(?:$|[\s._/:-])/i;
 
 function splitIdentifierWords(input: string): string {
   return input
@@ -1276,16 +1276,24 @@ export class AcpHarnessDriver implements HarnessDriver {
             const decision = isReadOnlyToolCall(effectiveToolCall, requestMeta, {
               trustCopilotReadOnlyMeta: this.id === 'copilot',
             });
+            const permissionResponse = selectPermissionResponse(
+              decision.allowed,
+              options,
+            );
+            const outcome = permissionResponse.outcome as
+              | { outcome?: string; optionId?: string }
+              | undefined;
+            const granted = decision.allowed && outcome?.outcome === 'selected';
             queue.push({
               type: 'permission_request',
               toolName: decision.toolName,
-              granted: decision.allowed,
+              granted,
               reason: decision.reason,
             });
             writeMessage({
               jsonrpc: '2.0',
               id: msg.id,
-              result: selectPermissionResponse(decision.allowed, options),
+              result: permissionResponse,
             });
           } else {
             writeMessage({
@@ -1428,7 +1436,13 @@ export class AcpHarnessDriver implements HarnessDriver {
             if (exited || aborted || timedOut) {
               throw fallbackErr;
             }
-            return undefined;
+            if (
+              fallbackErr instanceof AcpRpcError &&
+              fallbackErr.code === -32601
+            ) {
+              return undefined;
+            }
+            throw fallbackErr;
           });
         }
       }

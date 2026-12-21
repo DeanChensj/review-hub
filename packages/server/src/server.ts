@@ -113,6 +113,7 @@ export class ReviewHubServer {
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private gcTimer: NodeJS.Timeout | null = null;
   private readonly activeJobs = new Map<string, ActiveJob>();
+  private shutdownController = new AbortController();
 
   constructor(opts: ReviewHubServerOptions) {
     this.forge = opts.forge;
@@ -181,6 +182,9 @@ export class ReviewHubServer {
   async start(): Promise<{ port: number; url: string; token: string }> {
     if (this.server) {
       return { port: this.boundPort, url: this.url, token: this.token };
+    }
+    if (this.shutdownController.signal.aborted) {
+      this.shutdownController = new AbortController();
     }
 
     const server = http.createServer((req, res) => {
@@ -280,6 +284,7 @@ export class ReviewHubServer {
       this.gcTimer = null;
     }
 
+    this.shutdownController.abort();
     for (const job of this.activeJobs.values()) {
       job.controller.abort();
     }
@@ -315,7 +320,7 @@ export class ReviewHubServer {
   }
 
   private get routeContext(): RouteContext {
-    return {
+    const ctx: RouteContext & { shutdownSignal?: AbortSignal } = {
       version: SERVER_VERSION,
       demoMode: this.demoMode,
       forge: this.forge,
@@ -330,8 +335,10 @@ export class ReviewHubServer {
       localGit: this.localGit,
       initialLocalPaths: this.initialLocalPaths,
       localWorkspacePaths: this.localWorkspacePaths,
+      shutdownSignal: this.shutdownController.signal,
       broadcast: (event) => this.broadcast(event),
     };
+    return ctx;
   }
 
   private assertHostHeader(req: IncomingMessage): void {
@@ -345,6 +352,11 @@ export class ReviewHubServer {
       `localhost:${this.boundPort}`,
       `[::1]:${this.boundPort}`,
     ]);
+    if (this.boundPort === 80) {
+      allowedHosts.add('127.0.0.1');
+      allowedHosts.add('localhost');
+      allowedHosts.add('[::1]');
+    }
     if (this.devOriginHost) {
       allowedHosts.add(this.devOriginHost);
     }

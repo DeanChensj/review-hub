@@ -200,14 +200,6 @@ function isAllowedRuleFileName(fileName: string): boolean {
   return ALLOWED_TEXT_EXTENSIONS.has(ext);
 }
 
-function globToRegex(pattern: string): RegExp {
-  const escaped = pattern
-    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*/g, '[^/]*')
-    .replace(/\?/g, '[^/]');
-  return new RegExp(`^${escaped}$`);
-}
-
 const MAX_BRACE_EXPANSIONS = 64;
 
 function expandBraces(pattern: string): string[] {
@@ -620,12 +612,15 @@ async function resolveGlobCandidates(
   const dirPart = path.posix.dirname(normalized);
   const basePattern = path.posix.basename(normalized);
   const searchDir = dirPart === '.' ? rootPath : path.join(rootPath, dirPart);
-  const regex = globToRegex(basePattern);
 
   try {
     const entries = await fs.readdir(searchDir, { withFileTypes: true });
     return entries
-      .filter((e) => (e.isFile() || e.isSymbolicLink()) && regex.test(e.name))
+      .filter(
+        (e) =>
+          (e.isFile() || e.isSymbolicLink()) &&
+          matchSingleGlob(e.name, basePattern),
+      )
       .map((e) => path.join(searchDir, e.name))
       .sort();
   } catch {
@@ -916,8 +911,9 @@ function createDiscoveryCollector(maxTotalBytes: number): DiscoveryCollector {
 
       let rawContent: string;
       let truncatedAtRead = false;
+      let readCap = 0;
       try {
-        const readCap = Math.min(
+        readCap = Math.min(
           HARD_MAX_RULE_READ_BYTES,
           Math.max(
             64 * 1024,
@@ -973,7 +969,7 @@ function createDiscoveryCollector(maxTotalBytes: number): DiscoveryCollector {
       const isTruncated = truncatedRes.truncated || truncatedAtRead;
       const content =
         truncatedAtRead && !truncatedRes.truncated
-          ? `${truncatedRes.text}\n\n[Truncated due to ${budget}-byte review rules budget]`
+          ? `${truncatedRes.text}\n\n[Truncated due to ${readCap}-byte review rules budget]`
           : truncatedRes.text;
       const consumed = Math.min(Buffer.byteLength(rawContent, 'utf8'), budget);
       collector.usedBytes += consumed;
