@@ -114,21 +114,487 @@ const BRAND_LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="96" heigh
 
 const BRAND_LOGO_FAVICON_DATA_URI = `data:image/svg+xml,${encodeURIComponent(BRAND_LOGO_SVG)}`;
 
-const UNSAFE_SVG_PATTERN =
-  /<script\b|<iframe\b|<object\b|<embed\b|<meta\b|<link\b|<base\b|<foreignObject\b[^>]*>[\s\S]*?<script\b|\bon[a-z]+\s*=|javascript\s*:|vbscript\s*:|data\s*:\s*(?:text\/html|image\/svg)/i;
+const BLOCKED_SVG_TAGS = new Set([
+  'script',
+  'iframe',
+  'object',
+  'embed',
+  'meta',
+  'link',
+  'base',
+  'applet',
+  'form',
+  'input',
+  'textarea',
+  'button',
+  'select',
+  'audio',
+  'video',
+  'source',
+  'track',
+  'noscript',
+  'xmp',
+  'noembed',
+  'noframes',
+  'plaintext',
+  'template',
+  'animate',
+  'set',
+  'animatemotion',
+  'animatetransform',
+]);
+
+const VOID_HTML_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+]);
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  colon: ':',
+  tab: '\t',
+  newline: '\n',
+  nbsp: '\u00a0',
+};
+
+function decodeHtmlEntities(input: string): string {
+  let current = input;
+  for (let pass = 0; pass < 2; pass++) {
+    const next = current.replace(
+      /&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z]+));?/gi,
+      (match, hex?: string, dec?: string, named?: string) => {
+        if (hex) {
+          const code = Number.parseInt(hex, 16);
+          if (Number.isFinite(code) && code >= 0 && code <= 0x10ffff) {
+            return String.fromCodePoint(code);
+          }
+          return match;
+        }
+        if (dec) {
+          const code = Number.parseInt(dec, 10);
+          if (Number.isFinite(code) && code >= 0 && code <= 0x10ffff) {
+            return String.fromCodePoint(code);
+          }
+          return match;
+        }
+        if (named) {
+          const lower = named.toLowerCase();
+          if (Object.prototype.hasOwnProperty.call(NAMED_HTML_ENTITIES, lower)) {
+            return NAMED_HTML_ENTITIES[lower]!;
+          }
+        }
+        return match;
+      },
+    );
+    if (next === current) {
+      break;
+    }
+    current = next;
+  }
+  return current;
+}
+
+function hasUnsafeUriScheme(compactLower: string): boolean {
+  return (
+    compactLower.startsWith('javascript:') ||
+    compactLower.startsWith('vbscript:') ||
+    compactLower.startsWith('data:text/html') ||
+    compactLower.startsWith('data:image/svg')
+  );
+}
+
+function hasUnsafeCss(rawCss: string): boolean {
+  const decoded = decodeHtmlEntities(rawCss);
+  const cleaned = decoded
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/[\u0000-\u001f]+/g, '');
+  if (cleaned.includes('\\')) return true;
+  if (/@\s*import\b/i.test(cleaned)) return true;
+  if (/expression\s*\(/i.test(cleaned)) return true;
+  if (/image-set\s*\(/i.test(cleaned)) return true;
+  if (/(?:javascript|vbscript)\s*:/i.test(cleaned)) return true;
+  if (/data\s*:\s*(?:text\/html|image\/svg)/i.test(cleaned)) return true;
+  const urlPattern = /url\s*\(([^)]*)\)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = urlPattern.exec(cleaned)) !== null) {
+    const target = (m[1] ?? '').trim().replace(/^['"]|['"]$/g, '').trim();
+    if (!target.startsWith('#')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const UNQUOTED_ATTR_FORBIDDEN_RE = /["'`<>\/=]/;
+
+function isAsciiLetter(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isTagNameChar(ch: string): boolean {
+  return isAsciiLetter(ch) || /[0-9:_-]/.test(ch);
+}
+
+function isAttrNameStartChar(ch: string): boolean {
+  return isAsciiLetter(ch) || ch === '_' || ch === ':';
+}
+
+function isAttrNameChar(ch: string): boolean {
+  return isAsciiLetter(ch) || /[0-9_.:-]/.test(ch);
+}
+
+interface ParsedStartTag {
+  tag: string;
+  attrs: Array<{ name: string; value: string }>;
+  selfClosing: boolean;
+  endPos: number;
+}
+
+/**
+ * Single-pass strict SVG/HTML start-tag tokenizer that eliminates
+ * quote-tracking differentials between tag scanning and attribute parsing.
+ */
+function parseStartTag(markup: string, lt: number): ParsedStartTag | null {
+  const len = markup.length;
+  let i = lt + 1;
+  if (i >= len || !isAsciiLetter(markup[i]!)) {
+    return null;
+  }
+
+  const tagStart = i;
+  while (i < len && isTagNameChar(markup[i]!)) {
+    i += 1;
+  }
+  const tag = markup.slice(tagStart, i).toLowerCase();
+  const attrs: Array<{ name: string; value: string }> = [];
+  const seenAttrNames = new Set<string>();
+
+  while (i < len) {
+    let sawWhitespace = false;
+    while (i < len && /\s/.test(markup[i]!)) {
+      sawWhitespace = true;
+      i += 1;
+    }
+    if (i >= len) {
+      return null;
+    }
+
+    if (markup[i] === '>') {
+      return { tag, attrs, selfClosing: false, endPos: i + 1 };
+    }
+    if (markup[i] === '/' && markup[i + 1] === '>') {
+      return { tag, attrs, selfClosing: true, endPos: i + 2 };
+    }
+
+    if (!sawWhitespace) {
+      return null;
+    }
+
+    if (!isAttrNameStartChar(markup[i]!)) {
+      return null;
+    }
+    const nameStart = i;
+    while (i < len && isAttrNameChar(markup[i]!)) {
+      i += 1;
+    }
+    const name = markup.slice(nameStart, i);
+    const nameLower = name.toLowerCase();
+    if (seenAttrNames.has(nameLower)) {
+      return null;
+    }
+    seenAttrNames.add(nameLower);
+
+    while (i < len && /\s/.test(markup[i]!)) {
+      i += 1;
+    }
+    if (i >= len) {
+      return null;
+    }
+
+    let value = '';
+    if (markup[i] === '=') {
+      i += 1;
+      while (i < len && /\s/.test(markup[i]!)) {
+        i += 1;
+      }
+      if (i >= len) {
+        return null;
+      }
+      const ch = markup[i]!;
+      if (ch === '"' || ch === "'") {
+        i += 1;
+        const valStart = i;
+        const closeQuote = markup.indexOf(ch, valStart);
+        if (closeQuote === -1) {
+          return null;
+        }
+        value = markup.slice(valStart, closeQuote);
+        i = closeQuote + 1;
+        if (i < len && !/[\s/>]/.test(markup[i]!)) {
+          return null;
+        }
+      } else {
+        const valStart = i;
+        while (i < len && !/\s/.test(markup[i]!) && markup[i] !== '>') {
+          i += 1;
+        }
+        value = markup.slice(valStart, i);
+        if (!value || UNQUOTED_ATTR_FORBIDDEN_RE.test(value)) {
+          return null;
+        }
+      }
+    } else if (!/[\s/>]/.test(markup[i]!)) {
+      return null;
+    }
+
+    attrs.push({ name, value });
+  }
+
+  return null;
+}
+
+function scanRawTextElement(
+  markup: string,
+  startPos: number,
+  tagName: 'style' | 'title',
+): { content: string; endPos: number } | null {
+  const closeRe = new RegExp(`</${tagName}(?=[\\s/>])`, 'gi');
+  closeRe.lastIndex = startPos;
+  const closeMatch = closeRe.exec(markup);
+  if (!closeMatch) {
+    return null;
+  }
+  const closeGt = markup.indexOf('>', closeMatch.index);
+  if (closeGt === -1) {
+    return null;
+  }
+  const closeInner = markup.slice(closeMatch.index + 2, closeGt);
+  if (closeInner.trim().toLowerCase() !== tagName) {
+    return null;
+  }
+  return {
+    content: markup.slice(startPos, closeMatch.index),
+    endPos: closeGt + 1,
+  };
+}
 
 function sanitizeSvgMarkup(svg: string | undefined): string | null {
   if (!svg) return null;
   const trimmed = svg.trim();
-  if (!trimmed.startsWith('<svg') && !trimmed.startsWith('<?xml')) {
+  if (!trimmed) return null;
+
+  const tagStack: string[] = [];
+  let pos = 0;
+  let rootOpened = false;
+  let rootClosed = false;
+  let svgDepth = 0;
+  let foreignObjectDepth = 0;
+
+  while (pos < trimmed.length) {
+    const lt = trimmed.indexOf('<', pos);
+    if (lt === -1) {
+      const trailing = trimmed.slice(pos);
+      if (trailing.trim().length > 0) {
+        return null;
+      }
+      break;
+    }
+
+    if (lt > pos && tagStack.length === 0) {
+      const text = trimmed.slice(pos, lt);
+      if (text.trim().length > 0) {
+        return null;
+      }
+    }
+
+    if (trimmed.startsWith('<!--', lt)) {
+      const commentEnd = trimmed.indexOf('-->', lt + 4);
+      if (commentEnd === -1) return null;
+      pos = commentEnd + 3;
+      continue;
+    }
+
+    if (trimmed.startsWith('<![CDATA[', lt)) {
+      return null;
+    }
+
+    if (trimmed.startsWith('<?', lt)) {
+      if (rootOpened || !/^<\?xml\b/i.test(trimmed.slice(lt))) {
+        return null;
+      }
+      const piEnd = trimmed.indexOf('?>', lt + 2);
+      if (piEnd === -1) return null;
+      pos = piEnd + 2;
+      continue;
+    }
+
+    if (trimmed.startsWith('<!', lt)) {
+      return null;
+    }
+
+    if (trimmed.startsWith('</', lt)) {
+      const gt = trimmed.indexOf('>', lt + 2);
+      if (gt === -1) return null;
+      const closeName = trimmed.slice(lt + 2, gt).trim().toLowerCase();
+      if (!closeName || tagStack.length === 0) {
+        return null;
+      }
+      const expected = tagStack[tagStack.length - 1];
+      if (expected !== closeName) {
+        return null;
+      }
+      tagStack.pop();
+      if (closeName === 'foreignobject') {
+        foreignObjectDepth -= 1;
+      }
+      if (closeName === 'svg') {
+        svgDepth -= 1;
+        if (svgDepth === 0) {
+          rootClosed = true;
+        }
+      }
+      pos = gt + 1;
+      continue;
+    }
+
+    if (rootClosed) {
+      return null;
+    }
+
+    const parsed = parseStartTag(trimmed, lt);
+    if (!parsed) {
+      return null;
+    }
+    const { tag, attrs, selfClosing, endPos } = parsed;
+
+    if (!rootOpened) {
+      if (tag !== 'svg') {
+        return null;
+      }
+      rootOpened = true;
+    }
+
+    if (BLOCKED_SVG_TAGS.has(tag)) {
+      return null;
+    }
+
+    if ((tag === 'style' || tag === 'title') && foreignObjectDepth > 0) {
+      return null;
+    }
+
+    for (const attr of attrs) {
+      const attrLower = attr.name.toLowerCase();
+      if (/^on[a-z]+$/.test(attrLower) || attrLower === 'srcdoc') {
+        return null;
+      }
+      const decodedVal = decodeHtmlEntities(attr.value);
+      const compactLower = decodedVal
+        .replace(/[\s\u0000-\u001f]+/g, '')
+        .toLowerCase();
+
+      if (attrLower === 'style' && hasUnsafeCss(decodedVal)) {
+        return null;
+      }
+      if (attrLower === 'href' || attrLower === 'xlink:href') {
+        if (hasUnsafeUriScheme(compactLower)) {
+          return null;
+        }
+        if (tag === 'a') {
+          if (!sanitizeReportUrl(decodedVal)) {
+            return null;
+          }
+        } else if (!decodedVal.trim().startsWith('#')) {
+          return null;
+        }
+      }
+      if (
+        attrLower === 'src' ||
+        attrLower === 'data' ||
+        attrLower === 'action' ||
+        attrLower === 'formaction' ||
+        attrLower === 'poster'
+      ) {
+        if (hasUnsafeUriScheme(compactLower)) {
+          return null;
+        }
+        if (
+          (attrLower === 'src' || attrLower === 'data') &&
+          !decodedVal.trim().startsWith('#')
+        ) {
+          return null;
+        }
+      }
+    }
+
+    if (tag === 'style' && !selfClosing) {
+      const scanned = scanRawTextElement(trimmed, endPos, 'style');
+      if (!scanned) {
+        return null;
+      }
+      if (
+        scanned.content.includes('<') ||
+        scanned.content.includes('<!--') ||
+        hasUnsafeCss(scanned.content)
+      ) {
+        return null;
+      }
+      pos = scanned.endPos;
+      continue;
+    }
+
+    if (tag === 'title' && !selfClosing) {
+      const scanned = scanRawTextElement(trimmed, endPos, 'title');
+      if (!scanned) {
+        return null;
+      }
+      if (scanned.content.includes('<')) {
+        return null;
+      }
+      pos = scanned.endPos;
+      continue;
+    }
+
+    if (tag === 'svg') {
+      if (selfClosing) {
+        if (svgDepth === 0) {
+          rootClosed = true;
+        }
+      } else {
+        svgDepth += 1;
+      }
+    }
+
+    if (!selfClosing && !VOID_HTML_TAGS.has(tag)) {
+      tagStack.push(tag);
+      if (tag === 'foreignobject') {
+        foreignObjectDepth += 1;
+      }
+    }
+
+    pos = endPos;
+  }
+
+  if (!rootOpened || !rootClosed || svgDepth !== 0 || tagStack.length !== 0) {
     return null;
   }
-  if (!trimmed.includes('<svg') || !trimmed.endsWith('</svg>')) {
-    return null;
-  }
-  if (UNSAFE_SVG_PATTERN.test(trimmed)) {
-    return null;
-  }
+
   return trimmed;
 }
 
@@ -599,18 +1065,29 @@ function renderMarkdownDocument(
   return { html: htmlParts.join('\n'), headings };
 }
 
-function parsePatchLines(patch: string): DiffContextSnippetLine[] {
-  const out: DiffContextSnippetLine[] = [];
+interface ParsedPatchLine extends DiffContextSnippetLine {
+  hunkIndex: number;
+}
+
+function parsePatchLines(patch: string): ParsedPatchLine[] {
+  const out: ParsedPatchLine[] = [];
   let oldLine = 0;
   let newLine = 0;
   let inHunk = false;
+  let hunkIndex = -1;
 
-  for (const line of patch.replace(/\r\n/g, '\n').split('\n')) {
+  const lines = patch.replace(/\r\n/g, '\n').split('\n');
+  if (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+
+  for (const line of lines) {
     const hunkMatch = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(line);
     if (hunkMatch?.[1] && hunkMatch[2]) {
       oldLine = Number(hunkMatch[1]);
       newLine = Number(hunkMatch[2]);
       inHunk = true;
+      hunkIndex += 1;
       continue;
     }
     if (!inHunk) continue;
@@ -622,6 +1099,7 @@ function parsePatchLines(patch: string): DiffContextSnippetLine[] {
         newLine,
         text: line.slice(1),
         isTarget: false,
+        hunkIndex,
       });
       newLine += 1;
     } else if (line.startsWith('-')) {
@@ -631,6 +1109,7 @@ function parsePatchLines(patch: string): DiffContextSnippetLine[] {
         newLine: null,
         text: line.slice(1),
         isTarget: false,
+        hunkIndex,
       });
       oldLine += 1;
     } else {
@@ -640,6 +1119,7 @@ function parsePatchLines(patch: string): DiffContextSnippetLine[] {
         newLine,
         text: line.startsWith(' ') ? line.slice(1) : line,
         isTarget: false,
+        hunkIndex,
       });
       oldLine += 1;
       newLine += 1;
@@ -656,7 +1136,9 @@ export function extractDiffSnippet(
   radius = 4,
 ): DiffContextSnippetLine[] {
   if (!diffFiles || diffFiles.length === 0) return [];
-  const file = diffFiles.find((f) => f.path === filePath);
+  const file =
+    diffFiles.find((f) => f.path === filePath) ??
+    diffFiles.find((f) => f.oldPath === filePath);
   if (!file || !file.patch) return [];
 
   const parsed = parsePatchLines(file.patch);
@@ -665,10 +1147,23 @@ export function extractDiffSnippet(
   );
   if (idx === -1) return [];
 
-  const start = Math.max(0, idx - radius);
-  const end = Math.min(parsed.length, idx + radius + 1);
+  const targetHunk = parsed[idx]!.hunkIndex;
+  let hunkStart = idx;
+  while (hunkStart > 0 && parsed[hunkStart - 1]!.hunkIndex === targetHunk) {
+    hunkStart -= 1;
+  }
+  let hunkEnd = idx + 1;
+  while (hunkEnd < parsed.length && parsed[hunkEnd]!.hunkIndex === targetHunk) {
+    hunkEnd += 1;
+  }
+
+  const start = Math.max(hunkStart, idx - radius);
+  const end = Math.min(hunkEnd, idx + radius + 1);
   return parsed.slice(start, end).map((entry, offset) => ({
-    ...entry,
+    type: entry.type,
+    oldLine: entry.oldLine,
+    newLine: entry.newLine,
+    text: entry.text,
     isTarget: start + offset === idx,
   }));
 }

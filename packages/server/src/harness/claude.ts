@@ -32,14 +32,16 @@ import {
 const execFileAsync = promisify(nodeExecFile);
 
 const CLAUDE_READ_ONLY_TOOLS = 'Read,Glob,Grep';
-const CLAUDE_LOGGED_OUT_REGEX = /not logged in|logged out|login required/i;
-const CLAUDE_LOGGED_IN_REGEX = /logged in/i;
+const CLAUDE_LOGGED_OUT_REGEX =
+  /\bnot\b[^.\n]*\blogged in\b|\blogged out\b|\blogin required\b/i;
+const CLAUDE_LOGGED_IN_REGEX = /\blogged in\b/i;
 const CLAUDE_NOT_SIGNED_IN_REASON =
   "Not signed in — run 'claude auth login' (or set ANTHROPIC_API_KEY)";
 
 export function parseClaudeAuthStatus(
   stdout: string,
   stderr: string,
+  opts?: { allowRegexPositive?: boolean },
 ): boolean | undefined {
   const candidates: string[] = [];
   const trimmed = stdout.trim();
@@ -72,7 +74,7 @@ export function parseClaudeAuthStatus(
   if (CLAUDE_LOGGED_OUT_REGEX.test(combined)) {
     return false;
   }
-  if (CLAUDE_LOGGED_IN_REGEX.test(combined)) {
+  if (opts?.allowRegexPositive !== false && CLAUDE_LOGGED_IN_REGEX.test(combined)) {
     return true;
   }
   return undefined;
@@ -217,6 +219,7 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       const auth = parseClaudeAuthStatus(
         e.stdout ?? '',
         `${e.stderr ?? ''}\n${e.message ?? ''}`,
+        { allowRegexPositive: false },
       );
       if (auth === false) {
         return {
@@ -224,13 +227,6 @@ export class ClaudeHarnessDriver implements HarnessDriver {
           authenticated: false,
           version: probe.version,
           reason: CLAUDE_NOT_SIGNED_IN_REASON,
-        };
-      }
-      if (auth === true) {
-        return {
-          available: true,
-          authenticated: true,
-          version: probe.version,
         };
       }
       return {
@@ -283,6 +279,9 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       'stream-json',
       '--verbose',
       '--include-partial-messages',
+      '--setting-sources',
+      'user',
+      '--strict-mcp-config',
       '--permission-mode',
       'dontAsk',
       '--tools',
@@ -303,6 +302,9 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       'stream-json',
       '--verbose',
       '--include-partial-messages',
+      '--setting-sources',
+      'user',
+      '--strict-mcp-config',
       '--permission-mode',
       'dontAsk',
       '--tools',
@@ -342,28 +344,15 @@ export class ClaudeHarnessDriver implements HarnessDriver {
       return;
     }
 
-    const proc = this.spawnFn(this.resolvedCommand, args, {
-      cwd,
-      env: this.buildChildEnv(),
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-
-    proc.stdin.on('error', () => undefined);
-
-    const rl = readline.createInterface({ input: proc.stdout });
-    const stderrChunks: string[] = [];
-    let fullText = '';
-    let sawStreamEventText = false;
-    let sawTextInCurrentBlock = false;
-    const seenToolUseIds = new Set<string>();
-    let emittedSessionId = false;
+    let proc: ReturnType<SpawnFn> | null = null;
+    let rl: readline.Interface | null = null;
+    let idleTimer: NodeJS.Timeout | null = null;
+    let killGraceTimer: NodeJS.Timeout | null = null;
+    let onAbort: (() => void) | null = null;
     let terminalEmitted = false;
     let exited = false;
     let aborted = false;
     let timedOut = false;
-    const effectiveIdleTimeoutMs = resolveIdleTimeoutMs(this.idleTimeoutMs);
-    let idleTimer: NodeJS.Timeout | null = null;
-    let killGraceTimer: NodeJS.Timeout | null = null;
 
     const clearTimers = (): void => {
       if (idleTimer) {
@@ -377,231 +366,298 @@ export class ClaudeHarnessDriver implements HarnessDriver {
     };
 
     const scheduleKillGrace = (): void => {
-      if (killGraceTimer || exited) return;
+      const target = proc;
+      if (!target || killGraceTimer || exited) return;
       killGraceTimer = setTimeout(() => {
         if (!exited) {
-          proc.kill('SIGKILL');
+          target.kill('SIGKILL');
         }
       }, HARNESS_KILL_GRACE_MS);
       killGraceTimer.unref();
     };
 
-    const resetIdleTimer = (): void => {
-      if (effectiveIdleTimeoutMs <= 0 || exited || terminalEmitted || timedOut || aborted) {
-        return;
-      }
-      if (idleTimer) {
-        clearTimeout(idleTimer);
-      }
-      idleTimer = setTimeout(() => {
-        if (exited || terminalEmitted || aborted) return;
-        timedOut = true;
-        terminalEmitted = true;
-        queue.push({
-          type: 'error',
-          error: `Claude idle timeout: no output for ${formatIdleTimeoutDuration(effectiveIdleTimeoutMs)}`,
-        });
-        proc.kill('SIGTERM');
-        scheduleKillGrace();
-      }, effectiveIdleTimeoutMs);
-      idleTimer.unref();
-    };
+    try {
+      const spawned = this.spawnFn(this.resolvedCommand, args, {
+        cwd,
+        env: this.buildChildEnv(),
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      proc = spawned;
 
-    const onAbort = (): void => {
-      aborted = true;
-      clearTimers();
-      if (!exited) {
-        proc.kill('SIGTERM');
-        scheduleKillGrace();
-      }
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-    resetIdleTimer();
+      spawned.stdin.on('error', () => undefined);
 
-    proc.stderr.on('data', (chunk: Buffer) => {
+      rl = readline.createInterface({ input: spawned.stdout });
+      const stderrChunks: string[] = [];
+      let fullText = '';
+      let sawStreamEventText = false;
+      let sawTextInCurrentBlock = false;
+      let streamedBlockText = '';
+      const streamedTurnTexts = new Set<string>();
+      const seenToolUseIds = new Set<string>();
+      let emittedSessionId = false;
+      const effectiveIdleTimeoutMs = resolveIdleTimeoutMs(this.idleTimeoutMs);
+
+      const resetIdleTimer = (): void => {
+        if (effectiveIdleTimeoutMs <= 0 || exited || terminalEmitted || timedOut || aborted) {
+          return;
+        }
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+        }
+        idleTimer = setTimeout(() => {
+          if (exited || terminalEmitted || aborted) return;
+          timedOut = true;
+          terminalEmitted = true;
+          queue.push({
+            type: 'error',
+            error: `Claude idle timeout: no output for ${formatIdleTimeoutDuration(effectiveIdleTimeoutMs)}`,
+          });
+          spawned.kill('SIGTERM');
+          scheduleKillGrace();
+        }, effectiveIdleTimeoutMs);
+        idleTimer.unref();
+      };
+
+      onAbort = (): void => {
+        aborted = true;
+        clearTimers();
+        if (!exited) {
+          spawned.kill('SIGTERM');
+          scheduleKillGrace();
+        }
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
       resetIdleTimer();
-      stderrChunks.push(chunk.toString('utf8'));
-      if (stderrChunks.length > 40) {
-        stderrChunks.shift();
-      }
-    });
 
-    rl.on('line', (line) => {
-      resetIdleTimer();
-      const trimmed = line.trim();
-      if (!trimmed) {
-        return;
-      }
-      let ev: Record<string, unknown>;
-      try {
-        ev = JSON.parse(trimmed) as Record<string, unknown>;
-      } catch {
-        return;
-      }
+      spawned.stderr.setEncoding('utf8');
+      spawned.stderr.on('data', (chunk: string) => {
+        resetIdleTimer();
+        stderrChunks.push(chunk);
+        if (stderrChunks.length > 40) {
+          stderrChunks.shift();
+        }
+      });
 
-      if (
-        !emittedSessionId &&
-        typeof ev.session_id === 'string' &&
-        ev.session_id
-      ) {
-        emittedSessionId = true;
-        queue.push({ type: 'session_id', sessionId: ev.session_id });
-      }
+      rl.on('line', (line) => {
+        if (timedOut || aborted || terminalEmitted) {
+          return;
+        }
+        resetIdleTimer();
+        const trimmed = line.trim();
+        if (!trimmed) {
+          return;
+        }
+        let ev: Record<string, unknown>;
+        try {
+          ev = JSON.parse(trimmed) as Record<string, unknown>;
+        } catch {
+          return;
+        }
 
-      if (ev.type === 'stream_event') {
-        const inner = ev.event as Record<string, unknown> | undefined;
-        if (inner?.type === 'message_start') {
+        if (
+          !emittedSessionId &&
+          typeof ev.session_id === 'string' &&
+          ev.session_id
+        ) {
+          emittedSessionId = true;
+          queue.push({ type: 'session_id', sessionId: ev.session_id });
+        }
+
+        if (ev.type === 'stream_event') {
+          const inner = ev.event as Record<string, unknown> | undefined;
+          if (inner?.type === 'message_start') {
+            sawStreamEventText = false;
+            sawTextInCurrentBlock = false;
+            streamedBlockText = '';
+            streamedTurnTexts.clear();
+            return;
+          }
+          if (inner?.type === 'content_block_start') {
+            if (streamedBlockText) {
+              streamedTurnTexts.add(streamedBlockText);
+              streamedBlockText = '';
+            }
+            sawTextInCurrentBlock = false;
+            return;
+          }
+          const delta = inner?.delta as Record<string, unknown> | undefined;
+          if (
+            inner?.type === 'content_block_delta' &&
+            delta?.type === 'text_delta' &&
+            typeof delta.text === 'string'
+          ) {
+            const sep =
+              !sawTextInCurrentBlock && fullText.length > 0
+                ? fullText.endsWith('\n\n')
+                  ? ''
+                  : fullText.endsWith('\n')
+                    ? '\n'
+                    : '\n\n'
+                : '';
+            const chunk = sep + delta.text;
+            sawStreamEventText = true;
+            sawTextInCurrentBlock = true;
+            streamedBlockText += delta.text;
+            fullText += chunk;
+            queue.push({ type: 'text_delta', delta: chunk });
+          }
+          return;
+        }
+
+        if (ev.type === 'user') {
+          sawStreamEventText = false;
+          sawTextInCurrentBlock = false;
+          streamedBlockText = '';
+          streamedTurnTexts.clear();
+          return;
+        }
+
+        if (ev.type === 'assistant') {
+          if (ev.is_api_error_message === true) {
+            return;
+          }
+          const message = ev.message as
+            | { content?: Array<Record<string, unknown>> }
+            | undefined;
+          const blocks = Array.isArray(message?.content) ? message.content : [];
+          for (const block of blocks) {
+            if (block.type === 'text' && typeof block.text === 'string') {
+              // Avoid double-emitting if stream_event already streamed text deltas
+              if (
+                !sawStreamEventText &&
+                block.text !== streamedBlockText &&
+                !streamedTurnTexts.has(block.text)
+              ) {
+                const delta =
+                  fullText.length > 0 ? `\n\n${block.text}` : block.text;
+                fullText += delta;
+                queue.push({ type: 'text_delta', delta });
+              }
+            } else if (block.type === 'tool_use') {
+              const toolUseId = typeof block.id === 'string' ? block.id : '';
+              if (toolUseId) {
+                if (seenToolUseIds.has(toolUseId)) {
+                  continue;
+                }
+                seenToolUseIds.add(toolUseId);
+              }
+              const toolName =
+                typeof block.name === 'string' ? block.name : 'tool';
+              queue.push({
+                type: 'tool_call',
+                toolName,
+                inputSummary: summarizeToolInput(block.input, cwd),
+              });
+            }
+          }
+          sawStreamEventText = false;
           sawTextInCurrentBlock = false;
           return;
         }
-        if (inner?.type === 'content_block_start') {
-          const contentBlock = inner.content_block as
-            | { type?: unknown }
-            | undefined;
-          if (contentBlock?.type === 'tool_use') {
-            sawTextInCurrentBlock = false;
-          }
-          return;
-        }
-        const delta = inner?.delta as Record<string, unknown> | undefined;
-        if (
-          inner?.type === 'content_block_delta' &&
-          delta?.type === 'text_delta' &&
-          typeof delta.text === 'string'
-        ) {
-          const sep =
-            !sawTextInCurrentBlock && fullText.length > 0
-              ? fullText.endsWith('\n\n')
-                ? ''
-                : fullText.endsWith('\n')
-                  ? '\n'
-                  : '\n\n'
-              : '';
-          const chunk = sep + delta.text;
-          sawStreamEventText = true;
-          sawTextInCurrentBlock = true;
-          fullText += chunk;
-          queue.push({ type: 'text_delta', delta: chunk });
-        }
-        return;
-      }
 
-      if (ev.type === 'user') {
-        sawTextInCurrentBlock = false;
-        return;
-      }
-
-      if (ev.type === 'assistant') {
-        if (ev.is_api_error_message === true) {
-          return;
-        }
-        const message = ev.message as
-          | { content?: Array<Record<string, unknown>> }
-          | undefined;
-        const blocks = Array.isArray(message?.content) ? message.content : [];
-        for (const block of blocks) {
-          if (block.type === 'text' && typeof block.text === 'string') {
-            // Avoid double-emitting if stream_event already streamed text deltas
-            if (!sawStreamEventText) {
-              const delta =
-                fullText.length > 0 ? `\n\n${block.text}` : block.text;
-              fullText += delta;
-              queue.push({ type: 'text_delta', delta });
+        if (ev.type === 'result') {
+          if (ev.is_error === true) {
+            const errorsList = Array.isArray(ev.errors)
+              ? ev.errors
+                  .filter(
+                    (e): e is string =>
+                      typeof e === 'string' && e.trim().length > 0,
+                  )
+                  .map((e) => e.trim())
+              : [];
+            const msg =
+              typeof ev.result === 'string' && ev.result.trim()
+                ? ev.result
+                : errorsList.length > 0
+                  ? errorsList.join('; ')
+                  : 'Claude Code returned an error';
+            terminalEmitted = true;
+            queue.push({ type: 'error', error: msg });
+          } else {
+            if (
+              fullText.length === 0 &&
+              typeof ev.result === 'string' &&
+              ev.result
+            ) {
+              fullText = ev.result;
+              queue.push({ type: 'text_delta', delta: ev.result });
             }
-          } else if (block.type === 'tool_use') {
-            const toolUseId = typeof block.id === 'string' ? block.id : '';
-            if (toolUseId) {
-              if (seenToolUseIds.has(toolUseId)) {
-                continue;
-              }
-              seenToolUseIds.add(toolUseId);
-            }
-            const toolName =
-              typeof block.name === 'string' ? block.name : 'tool';
+            terminalEmitted = true;
             queue.push({
-              type: 'tool_call',
-              toolName,
-              inputSummary: summarizeToolInput(block.input, cwd),
+              type: 'done',
+              fullText,
+              stopReason:
+                typeof ev.subtype === 'string' ? ev.subtype : 'end_turn',
             });
           }
         }
-        sawTextInCurrentBlock = false;
-        return;
-      }
+      });
 
-      if (ev.type === 'result') {
-        if (ev.is_error === true) {
-          const msg =
-            typeof ev.result === 'string' && ev.result
-              ? ev.result
-              : 'Claude Code returned an error';
-          terminalEmitted = true;
-          queue.push({ type: 'error', error: msg });
-        } else {
-          if (
-            fullText.length === 0 &&
-            typeof ev.result === 'string' &&
-            ev.result
-          ) {
-            fullText = ev.result;
-            queue.push({ type: 'text_delta', delta: ev.result });
-          }
-          terminalEmitted = true;
-          queue.push({
-            type: 'done',
-            fullText,
-            stopReason:
-              typeof ev.subtype === 'string' ? ev.subtype : 'end_turn',
+      const exitPromise = new Promise<{ code: number | null; err?: Error }>(
+        (resolve) => {
+          spawned.on('error', (err) => {
+            exited = true;
+            resolve({ code: null, err });
           });
-        }
+          spawned.on('close', (code) => {
+            exited = true;
+            resolve({ code });
+          });
+        },
+      );
+
+      if (!spawned.stdin.destroyed) {
+        spawned.stdin.write(prompt);
+        spawned.stdin.end();
       }
-    });
 
-    const exitPromise = new Promise<{ code: number | null; err?: Error }>(
-      (resolve) => {
-        proc.on('error', (err) => {
-          exited = true;
-          resolve({ code: null, err });
-        });
-        proc.on('close', (code) => {
-          exited = true;
-          resolve({ code });
-        });
-      },
-    );
-
-    if (!proc.stdin.destroyed) {
-      proc.stdin.write(prompt);
-      proc.stdin.end();
-    }
-
-    try {
       const exit = await exitPromise;
       // Ensure readline flushes any buffered lines before finalizing
       await new Promise((r) => setImmediate(r));
 
       if (!terminalEmitted) {
         if (aborted) {
+          terminalEmitted = true;
           queue.push({
             type: 'error',
             error: 'Review session aborted by caller',
           });
         } else if (exit.err) {
+          terminalEmitted = true;
           queue.push({ type: 'error', error: exit.err.message });
         } else if (exit.code !== 0) {
+          terminalEmitted = true;
           const stderrTail = stderrChunks.join('').trim().slice(-400);
           queue.push({
             type: 'error',
             error: `Claude exited with code ${exit.code}${stderrTail ? `: ${stderrTail}` : ''}`,
           });
         } else {
+          terminalEmitted = true;
           queue.push({ type: 'done', fullText, stopReason: 'end_turn' });
         }
       }
+    } catch (err) {
+      if (!terminalEmitted) {
+        terminalEmitted = true;
+        queue.push({
+          type: 'error',
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     } finally {
       clearTimers();
-      signal?.removeEventListener('abort', onAbort);
-      rl.close();
+      if (onAbort) {
+        signal?.removeEventListener('abort', onAbort);
+      }
+      rl?.close();
+      if (proc && !proc.stdin.destroyed) {
+        proc.stdin.end();
+      }
+      if (proc && !exited) {
+        proc.kill('SIGTERM');
+        scheduleKillGrace();
+      }
       queue.close();
     }
   }

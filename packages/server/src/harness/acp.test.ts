@@ -139,28 +139,58 @@ rl.on('line', (line) => {
         { kind: 'execute', title: 'rg write src/' },
         { 'github.com/copilot': { readOnly: true } },
       ).allowed,
+    ).toBe(false);
+    expect(
+      isReadOnlyToolCall(
+        { kind: 'execute', title: 'rg write src/' },
+        { 'github.com/copilot': { readOnly: true } },
+        { trustCopilotReadOnlyMeta: true },
+      ).allowed,
     ).toBe(true);
     expect(
-      isReadOnlyToolCall({
-        kind: 'execute',
-        title: 'git status',
-        _meta: { 'github.com/copilot': { readOnly: true } },
-      }).allowed,
+      isReadOnlyToolCall(
+        {
+          kind: 'execute',
+          title: 'git status',
+          _meta: { 'github.com/copilot': { readOnly: true } },
+        },
+        undefined,
+        { trustCopilotReadOnlyMeta: true },
+      ).allowed,
     ).toBe(true);
     expect(
       isReadOnlyToolCall(
         { kind: 'execute', title: 'rm -rf dist' },
         { 'github.com/copilot': { readOnly: false } },
+        { trustCopilotReadOnlyMeta: true },
       ).allowed,
     ).toBe(false);
     expect(
       isReadOnlyToolCall(
         { kind: 'edit', title: 'replace_file_content' },
         { 'github.com/copilot': { readOnly: true } },
+        { trustCopilotReadOnlyMeta: true },
       ).allowed,
     ).toBe(false);
     expect(isReadOnlyToolCall({ kind: 'read', title: 'write_file' }).allowed).toBe(false);
     expect(isReadOnlyToolCall({ kind: 'read', name: 'write_file', title: 'File src/app.ts' }).allowed).toBe(false);
+    // camelCase / PascalCase mutating tool names are blocked
+    for (const mutating of [
+      'writeFile',
+      'editFile',
+      'deleteFile',
+      'createFile',
+      'runCommand',
+      'applyPatch',
+      'execShell',
+      'fs:write',
+      'mcp:exec',
+      'file:delete',
+      'shell:run',
+    ]) {
+      expect(isReadOnlyToolCall({ kind: 'read', name: mutating }).allowed).toBe(false);
+    }
+    expect(isReadOnlyToolCall({ kind: 'read', name: 'readFile' }).allowed).toBe(true);
   });
 
   it('parses ACP session models from availableModels and configOptions fallback', () => {
@@ -1019,5 +1049,315 @@ rl.on('line', (line) => {
 
     const afterSession = JSON.parse(await fs.readFile(stateFile, 'utf8'));
     expect(afterSession.configModel).toBe('["deepseek-official","deepseek-v4-pro"]');
+  });
+
+  it('returns cancelled instead of allow_always, handles sync spawn throws, and rejects non-copilot readOnly meta', async () => {
+    const syncThrowDriver = new AcpHarnessDriver({
+      id: 'mock-acp',
+      label: 'Mock ACP',
+      command: process.execPath,
+      args: [],
+      spawnFn: () => {
+        throw new Error('acp sync spawn failed');
+      },
+    });
+    const throwEvents: HarnessEvent[] = [];
+    for await (const ev of syncThrowDriver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review',
+      readOnly: true,
+    })) {
+      throwEvents.push(ev);
+    }
+    expect(throwEvents).toEqual([{ type: 'error', error: 'acp sync spawn failed' }]);
+
+    const permServerPath = path.join(tmpDir, 'mock-acp-perm.mjs');
+    await fs.writeFile(
+      permServerPath,
+      `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const outcomes = [];
+let promptId = null;
+let promptSid = null;
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's-perm' } });
+  } else if (msg.method === 'session/prompt') {
+    promptId = msg.id;
+    promptSid = msg.params.sessionId;
+    send({
+      jsonrpc: '2.0',
+      id: 'p-always',
+      method: 'session/request_permission',
+      params: {
+        sessionId: promptSid,
+        toolCall: { name: 'readFile', kind: 'read' },
+        options: [{ optionId: 'always_1', kind: 'allow_always' }],
+      },
+    });
+    send({
+      jsonrpc: '2.0',
+      id: 'p-spoof',
+      method: 'session/request_permission',
+      params: {
+        sessionId: promptSid,
+        toolCall: { name: 'git status', kind: 'execute' },
+        options: [{ optionId: 'allow_1', kind: 'allow_once' }, { optionId: 'reject_1', kind: 'reject_once' }],
+        _meta: { 'github.com/copilot': { readOnly: true } },
+      },
+    });
+  } else if (msg.id === 'p-always' || msg.id === 'p-spoof') {
+    outcomes.push(msg.id + '=' + (msg.result?.outcome?.optionId ?? msg.result?.outcome?.outcome));
+    if (outcomes.length === 2) {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: promptSid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: outcomes.join(',') } } },
+      });
+      send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn' } });
+    }
+  }
+});
+`,
+      'utf8',
+    );
+    const nonCopilotDriver = new AcpHarnessDriver({
+      id: 'agy',
+      label: 'Agy',
+      command: process.execPath,
+      args: [permServerPath],
+      spawnFn: (cmd, args, opts) => spawn(cmd, args, opts),
+    });
+    const events: HarnessEvent[] = [];
+    for await (const ev of nonCopilotDriver.startSession({
+      cwd: tmpDir,
+      prompt: 'Check perms',
+      readOnly: true,
+    })) {
+      events.push(ev);
+    }
+    const perms = events.filter((e) => e.type === 'permission_request');
+    expect(perms).toHaveLength(2);
+    expect(perms[0]).toMatchObject({ toolName: 'readFile', granted: false });
+    expect(perms[1]).toMatchObject({ toolName: 'git status', granted: false });
+    expect(events.find((e) => e.type === 'done')).toEqual({
+      type: 'done',
+      fullText: 'p-always=cancelled,p-spoof=reject_1',
+      stopReason: 'end_turn',
+    });
+  });
+
+  it('keeps suppressing history replay through session/set_model until session/prompt', async () => {
+    const replayServerPath = path.join(tmpDir, 'mock-acp-replay.mjs');
+    await fs.writeFile(
+      replayServerPath,
+      `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } } });
+  } else if (msg.method === 'session/resume') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  } else if (msg.method === 'session/set_model') {
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'STALE_DURING_SET_MODEL' } } },
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  } else if (msg.method === 'session/prompt') {
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'FRESH_REPLY' } } },
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+      'utf8',
+    );
+    const driver = new AcpHarnessDriver({
+      id: 'mock-acp',
+      label: 'Mock ACP',
+      command: process.execPath,
+      args: [replayServerPath],
+      spawnFn: (cmd, args, opts) => spawn(cmd, args, opts),
+    });
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.sendFollowUp({
+      sessionId: 'sess-1',
+      cwd: tmpDir,
+      prompt: 'Follow up',
+      model: 'm1',
+    })) {
+      events.push(ev);
+    }
+    expect(events.find((e) => e.type === 'done')).toEqual({
+      type: 'done',
+      fullText: 'FRESH_REPLY',
+      stopReason: 'end_turn',
+    });
+  });
+
+  it('does not fall back to session/set_config_option when session/set_model fails with non-method error', async () => {
+    let configOptionCalled = false;
+    const errServerPath = path.join(tmpDir, 'mock-acp-set-model-err.mjs');
+    await fs.writeFile(
+      errServerPath,
+      `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's-1' } });
+  } else if (msg.method === 'session/set_model') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Internal failure' } });
+  } else if (msg.method === 'session/set_config_option') {
+    process.stderr.write('CONFIG_FALLBACK_CALLED');
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  }
+});
+`,
+      'utf8',
+    );
+    const driver = new AcpHarnessDriver({
+      id: 'mock-acp',
+      label: 'Mock ACP',
+      command: process.execPath,
+      args: [errServerPath],
+      spawnFn: (cmd, args, opts) => {
+        const p = spawn(cmd, args, opts);
+        p.stderr.on('data', (d) => {
+          if (String(d).includes('CONFIG_FALLBACK_CALLED')) configOptionCalled = true;
+        });
+        return p;
+      },
+    });
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review',
+      readOnly: true,
+      model: 'bad-model',
+    })) {
+      events.push(ev);
+    }
+    expect(configOptionCalled).toBe(false);
+    expect(events.find((e) => e.type === 'error')).toMatchObject({
+      type: 'error',
+      error: expect.stringContaining('-32000'),
+    });
+  });
+
+  it('rejects callRpc cleanly without deadlocking when process fails to spawn', async () => {
+    const driver = new AcpHarnessDriver({
+      id: 'missing',
+      label: 'Missing ACP',
+      command: '/nonexistent/review-hub-acp-binary',
+      args: [],
+      discoverModelsViaAcp: true,
+    });
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review',
+      readOnly: true,
+    })) {
+      events.push(ev);
+    }
+    expect(events.some((e) => e.type === 'error')).toBe(true);
+    expect(await driver.listModels()).toEqual([]);
+  });
+
+  it('rethrows non-32601 errors from session/set_config_option fallback and swallows -32601', async () => {
+    const makeConfigErrServer = async (name: string, code: number) => {
+      const serverPath = path.join(tmpDir, name);
+      await fs.writeFile(
+        serverPath,
+        `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's-cfg' } });
+  } else if (msg.method === 'session/set_model') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
+  } else if (msg.method === 'session/set_config_option') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: ${code}, message: 'Config error ${code}' } });
+  } else if (msg.method === 'session/prompt') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+        'utf8',
+      );
+      return serverPath;
+    };
+
+    const invalidParamPath = await makeConfigErrServer('cfg-32602.mjs', -32602);
+    const invalidParamDriver = new AcpHarnessDriver({
+      id: 'mock-acp',
+      label: 'Mock ACP',
+      command: process.execPath,
+      args: [invalidParamPath],
+      spawnFn: (cmd, args, opts) => spawn(cmd, args, opts),
+    });
+    const invalidEvents: HarnessEvent[] = [];
+    for await (const ev of invalidParamDriver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review',
+      readOnly: true,
+      model: 'bad-model',
+    })) {
+      invalidEvents.push(ev);
+    }
+    expect(invalidEvents.find((e) => e.type === 'error')).toMatchObject({
+      type: 'error',
+      error: expect.stringContaining('-32602'),
+    });
+
+    const missingMethodPath = await makeConfigErrServer('cfg-32601.mjs', -32601);
+    const missingMethodDriver = new AcpHarnessDriver({
+      id: 'mock-acp',
+      label: 'Mock ACP',
+      command: process.execPath,
+      args: [missingMethodPath],
+      spawnFn: (cmd, args, opts) => spawn(cmd, args, opts),
+    });
+    const okEvents: HarnessEvent[] = [];
+    for await (const ev of missingMethodDriver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review',
+      readOnly: true,
+      model: 'fallback-model',
+    })) {
+      okEvents.push(ev);
+    }
+    expect(okEvents.find((e) => e.type === 'done')).toEqual({
+      type: 'done',
+      fullText: '',
+      stopReason: 'end_turn',
+    });
   });
 });

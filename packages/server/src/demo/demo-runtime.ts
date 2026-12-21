@@ -43,8 +43,21 @@ import {
 } from '../harness/driver.js';
 import { ReviewHubStore } from '../store/db.js';
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function reviewStateForPublishAction(
@@ -360,7 +373,12 @@ class DemoHarnessDriver implements HarnessDriver {
   private async *simulateStream(
     prompt: string,
     sessionId: string,
+    signal?: AbortSignal,
   ): AsyncIterable<HarnessEvent> {
+    if (signal?.aborted) {
+      yield { type: 'error', error: 'Review session aborted before start' };
+      return;
+    }
     yield { type: 'session_id', sessionId };
     yield {
       type: 'tool_call',
@@ -373,7 +391,11 @@ class DemoHarnessDriver implements HarnessDriver {
       granted: true,
       reason: "Allowed read-only 'read' tool",
     };
-    await delay(25);
+    await delay(25, signal);
+    if (signal?.aborted) {
+      yield { type: 'error', error: 'Review session aborted by caller' };
+      return;
+    }
 
     const isChat = this.isChatPrompt(prompt);
     const fullText = isChat
@@ -382,10 +404,18 @@ class DemoHarnessDriver implements HarnessDriver {
 
     const chunks = fullText.match(/[\s\S]{1,48}/g) ?? [fullText];
     for (const chunk of chunks) {
+      if (signal?.aborted) {
+        yield { type: 'error', error: 'Review session aborted by caller' };
+        return;
+      }
       yield { type: 'text_delta', delta: chunk };
-      await delay(10);
+      await delay(10, signal);
     }
 
+    if (signal?.aborted) {
+      yield { type: 'error', error: 'Review session aborted by caller' };
+      return;
+    }
     yield { type: 'done', fullText, stopReason: 'end_turn' };
   }
 
@@ -393,11 +423,12 @@ class DemoHarnessDriver implements HarnessDriver {
     return this.simulateStream(
       opts.prompt,
       `demo-${this.id}-${crypto.randomUUID().slice(0, 8)}`,
+      opts.signal,
     );
   }
 
   sendFollowUp(opts: HarnessFollowUpOptions): AsyncIterable<HarnessEvent> {
-    return this.simulateStream(opts.prompt, opts.sessionId);
+    return this.simulateStream(opts.prompt, opts.sessionId, opts.signal);
   }
 }
 
@@ -410,6 +441,7 @@ export function createDemoHarnessRegistry(dataset: DemoDataset): HarnessRegistry
 }
 
 export async function createDemoRuntime(): Promise<{
+  homeDir: string;
   forge: DemoForgeProvider;
   store: ReviewHubStore;
   worktrees: DemoWorktreeManager;
@@ -508,6 +540,7 @@ export async function createDemoRuntime(): Promise<{
   }
 
   return {
+    homeDir: tempHome,
     forge,
     store,
     worktrees,

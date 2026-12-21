@@ -1604,4 +1604,72 @@ describe('ReviewHubServer', () => {
     expect(html).toContain('acme/app#7');
     expect(html).not.toMatch(/<script[^>]+src=/i);
   });
+
+  it('rejects DNS-rebinding Host headers on static and API routes and sets anti-framing headers on index.html', async () => {
+    const http = await import('node:http');
+    const port = new URL(baseUrl).port;
+
+    const sendRawHost = (pathName: string, hostHeader: string | undefined) =>
+      new Promise<number>((resolve, reject) => {
+        const headers: Record<string, string> = {
+          Authorization: `Bearer ${token}`,
+        };
+        if (hostHeader !== undefined) {
+          headers.Host = hostHeader;
+        }
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: Number(port),
+            path: pathName,
+            method: 'GET',
+            headers,
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+
+    expect(await sendRawHost('/api/health', 'evil.example:4317')).toBe(403);
+    expect(await sendRawHost('/', 'evil.example:4317')).toBe(403);
+    expect(await sendRawHost('/api/health', `localhost:${port}`)).toBe(200);
+    expect(await sendRawHost('/api/health', `127.0.0.1:${port}`)).toBe(200);
+    expect(await sendRawHost('/api/health', `[::1]:${port}`)).toBe(200);
+
+    const indexRes = await fetch(`${baseUrl}/`);
+    expect(indexRes.status).toBe(200);
+    expect(indexRes.headers.get('x-frame-options')).toBe('DENY');
+    expect(indexRes.headers.get('content-security-policy')).toBe(
+      "frame-ancestors 'none'",
+    );
+  });
+
+  it('aborts shutdownSignal on server.close() and allows bare loopback Host headers on port 80', async () => {
+    const internal = server as unknown as {
+      routeContext: { shutdownSignal?: AbortSignal };
+      boundPort: number;
+      assertHostHeader(req: { headers: Record<string, string | undefined> }): void;
+    };
+    const signal = internal.routeContext.shutdownSignal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+
+    const prevPort = internal.boundPort;
+    internal.boundPort = 80;
+    try {
+      expect(() => internal.assertHostHeader({ headers: { host: '127.0.0.1' } })).not.toThrow();
+      expect(() => internal.assertHostHeader({ headers: { host: 'localhost' } })).not.toThrow();
+      expect(() => internal.assertHostHeader({ headers: { host: '[::1]' } })).not.toThrow();
+      expect(() => internal.assertHostHeader({ headers: { host: 'evil.example' } })).toThrow();
+    } finally {
+      internal.boundPort = prevPort;
+    }
+
+    await server.close();
+    expect(signal?.aborted).toBe(true);
+  });
 });

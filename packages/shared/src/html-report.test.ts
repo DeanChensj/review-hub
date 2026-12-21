@@ -428,4 +428,211 @@ describe('html-report', () => {
       '.rh-mermaid-canvas svg foreignObject,\n.rh-modal-body svg foreignObject { overflow: visible; }',
     );
   });
+
+  it('sanitizes SVG tags/attributes/URIs strictly without false positives on text nodes', () => {
+    const safeTextSvg = 'flowchart LR\n  A["onClick = handler"] --> B["ok"]';
+    const entityJsSvg = 'flowchart LR\n  E["1"] --> F["2"]';
+    const extUseSvg = 'flowchart LR\n  U["1"] --> V["2"]';
+    const styleImportSvg = 'flowchart LR\n  S["1"] --> T["2"]';
+    const multiRootSvg = 'flowchart LR\n  M["1"] --> N["2"]';
+    const safeUseSvg = 'flowchart LR\n  L["1"] --> R["2"]';
+
+    const html = renderHtmlReviewReport({
+      targetKind: 'pr',
+      title: 'SVG sanitizer test',
+      baseRef: 'main',
+      headRef: 'feat/svg',
+      headSha: 'abc1234',
+      additions: 1,
+      deletions: 0,
+      changedFiles: 1,
+      verdict: 'LGTM',
+      risk: 'Low',
+      summary: 'Checks SVG sanitization.',
+      walkthroughMarkdown: [
+        safeTextSvg,
+        entityJsSvg,
+        extUseSvg,
+        styleImportSvg,
+        multiRootSvg,
+        safeUseSvg,
+      ]
+        .map((c) => `\`\`\`mermaid\n${c}\n\`\`\``)
+        .join('\n\n'),
+      drafts: [],
+      mermaidSvgs: {
+        [normalizeMermaidSource(safeTextSvg)]:
+          '<svg viewBox="0 0 100 30"><text x="5" y="15">onClick = submitForm</text></svg>',
+        [normalizeMermaidSource(entityJsSvg)]:
+          '<svg><a href="&#106;avascript:alert(1)">click</a></svg>',
+        [normalizeMermaidSource(extUseSvg)]:
+          '<svg><use href="https://evil.example/sprite.svg#icon"/></svg>',
+        [normalizeMermaidSource(styleImportSvg)]:
+          '<svg><style>@import url("https://evil.example/x.css");</style></svg>',
+        [normalizeMermaidSource(multiRootSvg)]:
+          '<svg viewBox="0 0 1 1"></svg><svg viewBox="0 0 1 1"></svg>',
+        [normalizeMermaidSource(safeUseSvg)]:
+          '<svg viewBox="0 0 10 10"><defs><rect id="r" width="5" height="5"/></defs><use href="#r"/></svg>',
+      },
+    });
+
+    expect(html).toContain('<text x="5" y="15">onClick = submitForm</text>');
+    expect(html).toContain('<use href="#r"/>');
+    expect(html).not.toContain('&#106;avascript:');
+    expect(html).not.toContain('evil.example/sprite.svg');
+    expect(html).not.toContain('evil.example/x.css');
+    const fallbacks = html.match(/rh-mermaid-fallback/g) ?? [];
+    expect(fallbacks).toHaveLength(4);
+  });
+
+  it('rejects parser-differential, RAWTEXT, CDATA, CSS bypass, feImage, and blocked SVG element payloads while keeping legitimate Mermaid SVGs', () => {
+    const blockedCases: Array<[string, string]> = [
+      [
+        'flowchart LR\n  A1["unquoted-quote"] --> B1["x"]',
+        '<svg><g title=x"><svg/onload=alert(4)><b/x="></g></svg>',
+      ],
+      [
+        'flowchart LR\n  A2["fo-style-comment"] --> B2["x"]',
+        '<svg><foreignObject><div><style><!-- </style><img src=x onerror=alert(1)> --></style></div></foreignObject></svg>',
+      ],
+      [
+        'flowchart LR\n  A3["fo-style-nested-attr"] --> B3["x"]',
+        '<svg><foreignObject><style><a title="</style><img src=x onerror=alert(3)>"></a></style></foreignObject></svg>',
+      ],
+      [
+        'flowchart LR\n  A4["fo-cdata"] --> B4["x"]',
+        '<svg><foreignObject><![CDATA[><img src=x onerror=alert(2)>]]></foreignObject></svg>',
+      ],
+      [
+        'flowchart LR\n  A5["style-comment-import"] --> B5["x"]',
+        '<svg><style><!-- @import url("https://evil.example/x.css"); --></style></svg>',
+      ],
+      [
+        'flowchart LR\n  A6["style-backslash-escape"] --> B6["x"]',
+        '<svg><style>@\\69mport \\75rl("https://evil.example/x.css");</style></svg>',
+      ],
+      [
+        'flowchart LR\n  A7["style-image-set"] --> B7["x"]',
+        '<svg><style>.a { background: image-set(url("https://evil.example/x.png") 1x); }</style></svg>',
+      ],
+      [
+        'flowchart LR\n  A8["feimage-external-href"] --> B8["x"]',
+        '<svg><filter id="f"><feImage href="https://evil.example/track.png"/></filter></svg>',
+      ],
+      [
+        'flowchart LR\n  A9["animate-href"] --> B9["x"]',
+        '<svg><animate attributeName="href" to="javascript:alert(1)"/></svg>',
+      ],
+      [
+        'flowchart LR\n  A10["fo-title"] --> B10["x"]',
+        '<svg><foreignObject><title>bad</title></foreignObject></svg>',
+      ],
+      [
+        'flowchart LR\n  A11["title-html"] --> B11["x"]',
+        '<svg><title><img src=x onerror=alert(5)></title></svg>',
+      ],
+      [
+        'flowchart LR\n  A12["blocked-xmp"] --> B12["x"]',
+        '<svg><xmp>bad</xmp></svg>',
+      ],
+      [
+        'flowchart LR\n  A13["blocked-template"] --> B13["x"]',
+        '<svg><template><script>alert(6)</script></template></svg>',
+      ],
+      [
+        'flowchart LR\n  A14["blocked-animate-transform"] --> B14["x"]',
+        '<svg><animateTransform attributeName="transform"/></svg>',
+      ],
+    ];
+
+    const validCases: Array<[string, string]> = [
+      [
+        'flowchart LR\n  V1["text"] --> W1["ok"]',
+        '<svg viewBox="0 0 100 30"><text x="5" y="15">onClick = foo</text></svg>',
+      ],
+      [
+        'flowchart LR\n  V2["fo"] --> W2["ok"]',
+        '<svg viewBox="0 0 100 30"><foreignObject width="100" height="30"><div>onClick = foo</div></foreignObject></svg>',
+      ],
+      [
+        'flowchart LR\n  V3["style"] --> W3["ok"]',
+        '<svg viewBox="0 0 10 10"><style>.node { fill: #fff; }</style><rect class="node" width="10" height="10"/></svg>',
+      ],
+    ];
+
+    const allCases = [...blockedCases, ...validCases];
+    const mermaidSvgs: Record<string, string> = {};
+    for (const [src, svg] of allCases) {
+      mermaidSvgs[normalizeMermaidSource(src)] = svg;
+    }
+
+    const html = renderHtmlReviewReport({
+      targetKind: 'pr',
+      title: 'Strict SVG tokenizer test',
+      baseRef: 'main',
+      headRef: 'feat/svg-strict',
+      headSha: 'abc1234',
+      additions: 1,
+      deletions: 0,
+      changedFiles: 1,
+      verdict: 'LGTM',
+      risk: 'Low',
+      summary: 'Checks strict SVG sanitization.',
+      walkthroughMarkdown: allCases
+        .map(([src]) => `\`\`\`mermaid\n${src}\n\`\`\``)
+        .join('\n\n'),
+      drafts: [],
+      mermaidSvgs,
+    });
+
+    const fallbacks = html.match(/rh-mermaid-fallback/g) ?? [];
+    expect(fallbacks).toHaveLength(blockedCases.length);
+    expect(html).not.toContain('onload=alert(4)');
+    expect(html).not.toContain('onerror=alert(1)');
+    expect(html).not.toContain('onerror=alert(2)');
+    expect(html).not.toContain('onerror=alert(3)');
+    expect(html).not.toContain('onerror=alert(5)');
+    expect(html).not.toContain('evil.example/x.css');
+    expect(html).not.toContain('evil.example/x.png');
+    expect(html).not.toContain('evil.example/track.png');
+    expect(html).not.toContain('javascript:alert(1)');
+
+    for (const [, svg] of validCases) {
+      expect(html).toContain(svg);
+    }
+  });
+
+  it('preserves hunk boundaries, ignores trailing newline empty lines, and matches oldPath in extractDiffSnippet', () => {
+    const files: DiffFile[] = [
+      {
+        path: 'src/new-name.ts',
+        oldPath: 'src/old-name.ts',
+        status: 'renamed',
+        additions: 2,
+        deletions: 1,
+        isBinary: false,
+        patch: [
+          '@@ -10,2 +10,2 @@',
+          ' line10',
+          '-line11-old',
+          '+line11-new',
+          '@@ -100,2 +100,2 @@',
+          ' line100',
+          '+line101',
+          '',
+        ].join('\n'),
+      },
+    ];
+
+    const snippet = extractDiffSnippet(files, 'src/old-name.ts', 11, 'RIGHT', 3);
+    expect(snippet.map((l) => l.text)).toEqual([
+      'line10',
+      'line11-old',
+      'line11-new',
+    ]);
+    expect(snippet.some((l) => l.text === 'line100')).toBe(false);
+
+    const endSnippet = extractDiffSnippet(files, 'src/new-name.ts', 101, 'RIGHT', 3);
+    expect(endSnippet.map((l) => l.text)).toEqual(['line100', 'line101']);
+  });
 });

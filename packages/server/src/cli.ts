@@ -805,6 +805,8 @@ async function runServe(
       worktrees: demo.worktrees,
       harnesses: demo.harnesses,
       config: demo.config,
+      configHomeDir: demo.homeDir,
+      userHomeDir: demo.homeDir,
       port,
       demoMode: true,
     });
@@ -843,7 +845,19 @@ async function runServe(
     };
   }
 
-  const info = await server.start();
+  let info: { port: number; url: string; token: string };
+  try {
+    info = await server.start();
+  } catch (err) {
+    try {
+      await cleanupResources();
+    } catch (cleanupErr) {
+      console.error(
+        `Error cleaning up after failed server start: ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`,
+      );
+    }
+    throw err;
+  }
   const launchUrl = `${info.url}${opts.openUrlSuffix ?? ''}`;
   console.log(`Review Hub Cockpit running at ${launchUrl}`);
   if (demoMode) {
@@ -858,13 +872,35 @@ async function runServe(
   }
 
   await new Promise<void>((resolve) => {
+    let shuttingDown = false;
+    const onSignal = (): void => {
+      void shutdown();
+    };
     const shutdown = async (): Promise<void> => {
-      await server.close();
-      await cleanupResources();
+      if (shuttingDown) {
+        return;
+      }
+      shuttingDown = true;
+      process.removeListener('SIGINT', onSignal);
+      process.removeListener('SIGTERM', onSignal);
+      try {
+        await server.close();
+      } catch (err) {
+        console.error(
+          `Error closing server: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      try {
+        await cleanupResources();
+      } catch (err) {
+        console.error(
+          `Error cleaning up resources: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
       resolve();
     };
-    process.once('SIGINT', () => void shutdown());
-    process.once('SIGTERM', () => void shutdown());
+    process.on('SIGINT', onSignal);
+    process.on('SIGTERM', onSignal);
   });
 
   return 0;
