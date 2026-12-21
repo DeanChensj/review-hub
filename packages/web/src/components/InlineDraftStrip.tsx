@@ -162,7 +162,7 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
   return (
     <div
       id={`diff-draft-${draft.id}`}
-      className={`my-1.5 rounded-lg border border-l-[3px] px-3 py-2.5 font-sans text-xs transition ${leftAccentClass(draft.severity)} ${
+      className={`my-1.5 scroll-mt-14 rounded-lg border border-l-[3px] px-3 py-2.5 font-sans text-xs transition ${leftAccentClass(draft.severity)} ${
         highlighted
           ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] ring-2 ring-[var(--rh-accent)]'
           : draft.enabled
@@ -292,7 +292,7 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
-            rows={3}
+            rows={Math.min(12, Math.max(3, text.split('\n').length + 1))}
             autoFocus
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {

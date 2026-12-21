@@ -676,7 +676,7 @@ export function createDemoDataset(): DemoDataset {
                   path: 'src/webhooks/stripe.ts',
                   startLine: 39,
                   annotationLevel: 'failure',
-                  message: 'AssertionError: expected spy "applyPaymentEvent" to be called 1 times, but got 2',
+                  message: 'AssertionError: expected spy "applyPaymentEvent" to be called 1 time, but got 2',
                 },
               ],
               hasJobLog: true,

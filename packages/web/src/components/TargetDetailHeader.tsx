@@ -601,7 +601,7 @@ export const TargetDetailHeader: React.FC<TargetDetailHeaderProps> = ({
       </div>
 
       {checksOpen && failedChecks.length > 0 && (
-        <div className="mt-2 space-y-2 rounded-lg border border-rose-500/25 bg-rose-500/5 px-2.5 py-2 text-[11px]">
+        <div className="mt-2 max-h-72 space-y-2 overflow-y-auto rounded-lg border border-rose-500/25 bg-rose-500/5 px-2.5 py-2 text-[11px]">
           {failedChecks.map((check, idx) => {
             const safeUrl = sanitizeUrl(check.detailsUrl);
             const checkId = check.id;
