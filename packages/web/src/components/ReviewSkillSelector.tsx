@@ -65,6 +65,7 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
   const normalized = useMemo(() => normalizeReviewSkill(value), [value]);
   const [open, setOpen] = useState(false);
   const [otherExpanded, setOtherExpanded] = useState(false);
+  const [savingDefault, setSavingDefault] = useState(false);
   const [customSource, setCustomSource] = useState<'repo' | 'local' | null>(null);
   const [draftPath, setDraftPath] = useState('');
   const dropdownRef = useRef<HTMLDivElement | null>(null);
@@ -161,6 +162,16 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open]);
+
+  const handleSaveGlobalDefault = async () => {
+    if (!onSetGlobalDefault || savingDefault) return;
+    setSavingDefault(true);
+    try {
+      await onSetGlobalDefault(normalized);
+    } finally {
+      setSavingDefault(false);
+    }
+  };
 
   const selectOption = (next: ReviewSkillSelection) => {
     if (!reviewSkillEquals(next, normalized)) {
@@ -281,8 +292,8 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
           {canSetGlobalDefault && onSetGlobalDefault && (
             <button
               type="button"
-              disabled={disabled}
-              onClick={() => void onSetGlobalDefault(normalized)}
+              disabled={disabled || savingDefault}
+              onClick={() => void handleSaveGlobalDefault()}
               title="Save as global default review skill"
               className="rounded px-1 text-[10px] font-medium text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-40"
             >

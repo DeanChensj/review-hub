@@ -95,6 +95,17 @@ export const ReviewSkillsModal: React.FC<ReviewSkillsModalProps> = ({
     }
   };
 
+  const handleRefresh = async () => {
+    setError(null);
+    try {
+      await onRefresh();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to refresh review skills.',
+      );
+    }
+  };
+
   const handleAddDir = async () => {
     const trimmed = newPath.trim();
     if (!trimmed) return;
@@ -220,7 +231,10 @@ export const ReviewSkillsModal: React.FC<ReviewSkillsModalProps> = ({
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => void runSave({ defaultReviewSkill: { mode: 'auto' } })}
+                onClick={() => {
+                  if (defaultSkill.mode === 'auto') return;
+                  void runSave({ defaultReviewSkill: { mode: 'auto' } });
+                }}
                 className={`flex items-start gap-2 rounded-lg border px-3 py-2.5 text-left transition disabled:opacity-50 ${
                   defaultSkill.mode === 'auto'
                     ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-text)]'
@@ -250,7 +264,10 @@ export const ReviewSkillsModal: React.FC<ReviewSkillsModalProps> = ({
               <button
                 type="button"
                 disabled={saving}
-                onClick={() => void runSave({ defaultReviewSkill: { mode: 'builtin' } })}
+                onClick={() => {
+                  if (defaultSkill.mode === 'builtin') return;
+                  void runSave({ defaultReviewSkill: { mode: 'builtin' } });
+                }}
                 className={`flex items-start gap-2 rounded-lg border px-3 py-2.5 text-left transition disabled:opacity-50 ${
                   defaultSkill.mode === 'builtin'
                     ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-text)]'
@@ -334,7 +351,7 @@ export const ReviewSkillsModal: React.FC<ReviewSkillsModalProps> = ({
               <button
                 type="button"
                 disabled={loading || saving}
-                onClick={() => void onRefresh()}
+                onClick={() => void handleRefresh()}
                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-40"
               >
                 <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />

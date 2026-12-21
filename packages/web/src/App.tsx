@@ -594,9 +594,7 @@ export function App() {
               reviewSkill={hub.activeReviewSkill}
               globalDefaultReviewSkill={hub.globalDefaultReviewSkill}
               onChangeReviewSkill={hub.handleChangeReviewSkill}
-              onSetGlobalDefaultSkill={async (next) => {
-                await hub.handleUpdateSkillsConfig({ defaultReviewSkill: next });
-              }}
+              onSetGlobalDefaultSkill={hub.handleSetGlobalDefaultSkill}
               skills={hub.activeSkills}
               skillsLoading={hub.skillsLoading}
               onEnsureTargetSkills={hub.ensureTargetSkillsLoaded}

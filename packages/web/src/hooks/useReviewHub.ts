@@ -1748,6 +1748,21 @@ export function useReviewHub() {
     [ensureTargetSkillsLoaded, showToast],
   );
 
+  const handleSetGlobalDefaultSkill = useCallback(
+    async (next: ReviewSkillSelection) => {
+      try {
+        await handleUpdateSkillsConfig({ defaultReviewSkill: next });
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : 'Failed to save default review skill',
+        );
+      }
+    },
+    [handleUpdateSkillsConfig, showToast],
+  );
+
   const handleRefreshTargetSkills = useCallback(() => {
     void ensureTargetSkillsLoaded({ refresh: true });
   }, [ensureTargetSkillsLoaded]);
@@ -2744,6 +2759,7 @@ export function useReviewHub() {
     skillsLoading,
     loadSkillsConfig,
     handleUpdateSkillsConfig,
+    handleSetGlobalDefaultSkill,
     globalDefaultReviewSkill,
     defaultSkillLabel,
     activeReviewSkill,

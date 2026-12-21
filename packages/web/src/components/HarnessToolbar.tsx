@@ -157,6 +157,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const htmlPopoverRef = useRef<HTMLDivElement | null>(null);
   const reportCopiedTimerRef = useRef<number | null>(null);
+  const prevOpenConfigSignalRef = useRef(openConfigSignal);
 
   useEffect(
     () => () => {
@@ -186,8 +187,14 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   );
 
   useEffect(() => {
-    if (openConfigSignal && openConfigSignal > 0) {
-      setMenuOpen(true);
+    if (
+      openConfigSignal !== undefined &&
+      openConfigSignal !== prevOpenConfigSignalRef.current
+    ) {
+      prevOpenConfigSignalRef.current = openConfigSignal;
+      if (openConfigSignal > 0) {
+        setMenuOpen(true);
+      }
     }
   }, [openConfigSignal]);
 
