@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   containsCjk,
   countCjkItems,
+  countUnpublishedAiDrafts,
   getStaleReportInfo,
   parsePublishConflict,
   requiresReviewNote,
@@ -25,6 +26,25 @@ describe('publish-guardrails', () => {
       draftCjkCount: 1,
       total: 2,
     });
+  });
+
+  it('counts only unchecked AI and consensus drafts for partial publish retention', () => {
+    expect(
+      countUnpublishedAiDrafts([
+        { source: 'ai', enabled: true },
+        { source: 'ai', enabled: false },
+        { source: 'consensus', enabled: false },
+        { source: 'human', enabled: false },
+        { source: 'human', enabled: true },
+      ]),
+    ).toBe(2);
+
+    expect(
+      countUnpublishedAiDrafts([
+        { source: 'ai', enabled: true },
+        { source: 'human', enabled: false },
+      ]),
+    ).toBe(0);
   });
 
   it('requires a review note only when publishing COMMENT or REQUEST_CHANGES without inline comments', () => {

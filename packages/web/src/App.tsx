@@ -592,6 +592,10 @@ export function App() {
               runningModelLabel={hub.runningModelLabel}
               crossCheckRunning={hub.crossCheckRunning}
               crossCheckProgress={hub.crossCheckProgress}
+              crossCheckMessages={hub.crossCheckMessages}
+              savedDefaultHarness={hub.savedDefaultHarness}
+              savedDefaultModels={hub.savedDefaultModels}
+              onSaveConfigDefaults={hub.handleSaveConfigDefaults}
               deltaAvailable={Boolean(hub.bundle.deltaInfo?.available)}
               lastReviewedSha={hub.bundle.deltaInfo?.lastReviewedSha ?? null}
               onVerifyFixes={hub.handleVerifyFixes}
@@ -639,6 +643,8 @@ export function App() {
                   drafts={hub.drafts}
                   isRunning={hub.isReviewRunning}
                   crossCheckRunning={hub.crossCheckRunning}
+                  crossCheckProgress={hub.crossCheckProgress}
+                  crossCheckMessages={hub.crossCheckMessages}
                   showEngineBadges={hub.showEngineBadges}
                   harnesses={hub.harnesses}
                   selectedHarnessId={hub.selectedHarnessId}
@@ -658,6 +664,7 @@ export function App() {
                   onRetryWithHarness={hub.handleRetryWithHarness}
                   streamingText={hub.streamingText}
                   traceItems={hub.combinedTraceItems}
+                  liveActivity={hub.liveActivity}
                   crossCheckResult={hub.crossCheckResult}
                   onJumpToDraft={hub.handleJumpToDraftFromReport}
                   onJumpToFiles={() => hub.switchTab('files')}
@@ -840,6 +847,7 @@ export function App() {
 
       {hub.publishMode && prBundle && (
         <PublishModal
+          key={`${prBundle.pr.id}:${hub.publishMode}`}
           mode={hub.publishMode}
           prTitle={`${prBundle.pr.owner}/${prBundle.pr.repo}#${prBundle.pr.number} — ${prBundle.pr.title}`}
           headSha={prBundle.pr.headSha}

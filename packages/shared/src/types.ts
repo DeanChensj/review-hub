@@ -316,6 +316,9 @@ export const ReviewSessionSchema = z.object({
   contextSources: z.array(ReviewContextSourceSchema).optional(),
   errorMessage: z.string().nullable().optional(),
   errorKind: ReviewErrorKindSchema.nullable().optional(),
+  warnings: z.array(z.string()).optional(),
+  filteredLowConfidenceCount: z.number().int().nonnegative().optional(),
+  fallbackToFullDiff: z.boolean().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -368,6 +371,7 @@ export const PrLocalStateSchema = z.object({
   latestVerdict: ReviewVerdictSchema.nullable(),
   latestRisk: RiskLevelSchema.nullable(),
   latestSummary: z.string().nullable(),
+  crossCheckResult: CrossCheckResultSchema.nullable().optional(),
   updatedAt: z.string(),
 });
 export type PrLocalState = z.infer<typeof PrLocalStateSchema>;
@@ -418,6 +422,7 @@ export const PublishReviewRequestSchema = z.object({
     .regex(HEX_SHA_REGEX, 'expectedHeadSha must be a 7-64 char hex commit SHA')
     .optional(),
   replaceExistingPending: z.boolean().optional(),
+  keepUnpublishedDrafts: z.boolean().optional(),
 });
 export type PublishReviewRequest = z.infer<typeof PublishReviewRequestSchema>;
 

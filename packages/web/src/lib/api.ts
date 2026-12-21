@@ -682,6 +682,7 @@ export function publishReview(
     resolveThreadIds?: string[];
     expectedHeadSha?: string;
     replaceExistingPending?: boolean;
+    keepUnpublishedDrafts?: boolean;
   },
 ): Promise<{ result: PublishReviewResult; drafts: DraftComment[] }> {
   if (isStaticDemoMode()) return demoApi.demoPublishReview(owner, repo, number, input);

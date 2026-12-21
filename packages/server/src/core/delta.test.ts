@@ -1365,5 +1365,192 @@ describe('Delta Verify Fixes', () => {
     expect(
       warningsEmitted.some((m) => m.includes('missing-local-repo-skill.md')),
     ).toBe(true);
+    expect(
+      fallbackLocalRes.session.warnings?.some((w) =>
+        w.includes('missing-local-repo-skill.md'),
+      ),
+    ).toBe(true);
+    expect(fallbackLocalRes.session.fallbackToFullDiff).toBeUndefined();
+  });
+
+  it('persists fallbackToFullDiff, warnings, and filteredLowConfidenceCount on delta sessions and reuses localRepos via origin remote', async () => {
+    await execFile('git', [
+      '-C',
+      localRepo,
+      'remote',
+      'add',
+      'origin',
+      'https://github.com/acme/delta-local-reuse.git',
+    ]);
+
+    const forge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'tester', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Delta diagnostics PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/delta-diag',
+          baseSha: sha1,
+          headSha: sha2,
+          additions: 1,
+          deletions: 1,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'CHANGES_REQUESTED',
+          createdAt: '2026-12-20T00:00:00Z',
+          updatedAt: '2026-12-20T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_DIAG',
+          commitsCount: 2,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: sha1,
+          headSha: sha2,
+          rawDiff: 'diff --git a/a.ts b/a.ts\n+export const a = 2;',
+          files: [
+            {
+              path: 'a.ts',
+              status: 'modified',
+              additions: 1,
+              deletions: 1,
+              isBinary: false,
+              patch: '',
+            },
+          ],
+        };
+      },
+      async getCommitRangeDiff() {
+        throw new Error('404 commit range unavailable after force-push');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('unused');
+      },
+      async publishReview() {
+        throw new Error('unused');
+      },
+      async resolveReviewThread() {},
+      parsePrUrl() {
+        return null;
+      },
+    };
+
+    const driver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.0.0' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: 'ext-diag-fresh' };
+        yield {
+          type: 'text_delta',
+          delta: [
+            'Verified after force-push.',
+            '```json:review_action_plan',
+            JSON.stringify({
+              verdict: 'LGTM',
+              risk: 'Low',
+              summary: 'Fixes verified.',
+              draft_comments: [
+                {
+                  file: 'a.ts',
+                  line: 1,
+                  side: 'RIGHT',
+                  severity: 'nit',
+                  confidence: 35,
+                  message: 'Low confidence remark to filter.',
+                },
+              ],
+              resolve_thread_ids: [],
+            }),
+            '```',
+          ].join('\n'),
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        throw new Error('resume session expired');
+      },
+    };
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(driver);
+
+    const prId = 'github:acme/delta-local-reuse#15';
+    store.upsertPrState(prId, { lastReviewedSha: sha1 });
+    store.createSession({
+      prId,
+      headSha: sha1,
+      harnessId: 'agy',
+      externalSessionId: 'ext-stale',
+      mode: 'full',
+      status: 'completed',
+    });
+
+    const verifier = new DeltaVerifier({
+      forge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-diag') }),
+      harnesses,
+      config: {
+        linkedRepos: {},
+        localRepos: [localRepo],
+        watchedRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: [],
+        discoverLocalContext: false,
+      },
+    });
+
+    let completedSession: ReturnType<typeof store.getSession> = null;
+    const res = await verifier.verifyFixes({
+      owner: 'acme',
+      repo: 'delta-local-reuse',
+      number: 15,
+      harnessId: 'agy',
+      onEvent: (ev) => {
+        if (ev.type === 'session_completed') {
+          completedSession = ev.session;
+        }
+      },
+    });
+
+    expect(res.fallbackToFullDiff).toBe(true);
+    expect(res.session.fallbackToFullDiff).toBe(true);
+    expect(res.session.filteredLowConfidenceCount).toBe(1);
+    expect(
+      res.session.warnings?.some((w) => w.includes('Prior session resume failed')),
+    ).toBe(true);
+    expect(completedSession?.fallbackToFullDiff).toBe(true);
+    expect(completedSession?.filteredLowConfidenceCount).toBe(1);
+    expect(completedSession?.warnings).toEqual(res.session.warnings);
+
+    const stored = store.getSession(res.session.id);
+    expect(stored?.fallbackToFullDiff).toBe(true);
+    expect(stored?.filteredLowConfidenceCount).toBe(1);
+    expect(stored?.warnings).toEqual(res.session.warnings);
   });
 });

@@ -36,6 +36,22 @@ export function countCjkItems(
 }
 
 /**
+ * Counts unchecked AI/consensus working drafts (excluding human drafts) that
+ * would be dropped on final publish unless kept locally.
+ */
+export function countUnpublishedAiDrafts(
+  drafts: readonly Pick<DraftComment, 'source' | 'enabled'>[],
+): number {
+  let count = 0;
+  for (const d of drafts) {
+    if (d.source !== 'human' && !d.enabled) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
  * Returns true when GitHub requires a non-empty review body because the user is
  * publishing a COMMENT or REQUEST_CHANGES review with no inline comments.
  */

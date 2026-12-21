@@ -18,6 +18,7 @@ export interface PrJobState {
   isChatRunning: boolean;
   crossCheckRunning: boolean;
   crossCheckProgress: Record<string, 'started' | 'completed' | 'failed'>;
+  crossCheckMessages: Record<string, string>;
   crossCheckResult: CrossCheckResult | null;
   streamingText: string;
   liveActivity: LiveActivityItem[];
@@ -53,6 +54,7 @@ export function createEmptyPrJobState(prId: string): PrJobState {
     isChatRunning: false,
     crossCheckRunning: false,
     crossCheckProgress: {},
+    crossCheckMessages: {},
     crossCheckResult: null,
     streamingText: '',
     liveActivity: [],
@@ -115,6 +117,7 @@ export function hydrateJobsFromActiveList(
       pendingChatQuestion: sameJob ? prev.pendingChatQuestion : null,
       pendingChatAnswer: sameJob ? prev.pendingChatAnswer : null,
       crossCheckProgress: sameJob ? prev.crossCheckProgress : {},
+      crossCheckMessages: sameJob ? prev.crossCheckMessages : {},
       streamingText: sameJob ? prev.streamingText : '',
       liveActivity: sameJob ? prev.liveActivity : [],
       lastError: null,
@@ -318,4 +321,118 @@ export function deriveJobStatusByPrId(
   }
 
   return out;
+}
+
+export function applyCrossCheckProgressEvent(
+  prev: PrJobState,
+  ev: {
+    harnessId: string;
+    status: 'started' | 'completed' | 'failed';
+    message?: string;
+  },
+): PrJobState {
+  const nextMessages = { ...prev.crossCheckMessages };
+  const trimmedMsg = ev.message?.trim();
+  if (ev.status === 'started') {
+    delete nextMessages[ev.harnessId];
+  } else if (trimmedMsg) {
+    nextMessages[ev.harnessId] = trimmedMsg;
+  } else {
+    delete nextMessages[ev.harnessId];
+  }
+  return {
+    ...prev,
+    crossCheckProgress: {
+      ...prev.crossCheckProgress,
+      [ev.harnessId]: ev.status,
+    },
+    crossCheckMessages: nextMessages,
+  };
+}
+
+/**
+ * Records concise streaming activity for a harness during multi-agent CrossCheck
+ * without interleaving raw markdown chunks from multiple harnesses.
+ */
+export function appendCrossCheckStreamingActivity(
+  prev: PrJobState,
+  harnessId?: string | null,
+): PrJobState {
+  const cleanHarness = harnessId?.trim() || '';
+  const writingLabel = cleanHarness ? `${cleanHarness} · writing` : 'writing';
+  const harnessPrefix = cleanHarness ? `${cleanHarness} · ` : '';
+
+  for (let i = prev.liveActivity.length - 1; i >= 0; i -= 1) {
+    const item = prev.liveActivity[i]!;
+    if (!harnessPrefix) {
+      if (item.label === writingLabel) {
+        return prev;
+      }
+      break;
+    }
+    if (
+      item.label.startsWith(harnessPrefix) ||
+      item.label.startsWith(`ALLOW ${harnessPrefix}`) ||
+      item.label.startsWith(`DENY ${harnessPrefix}`)
+    ) {
+      if (item.label === writingLabel) {
+        return prev;
+      }
+      break;
+    }
+  }
+
+  return {
+    ...prev,
+    liveActivity: [
+      ...prev.liveActivity.slice(-80),
+      {
+        id: `${Date.now()}-${Math.random()}`,
+        kind: 'tool',
+        label: writingLabel,
+        detail: 'Drafting review findings…',
+      },
+    ],
+  };
+}
+
+/**
+ * Resolves the effective CrossCheckResult for a target, falling back to the
+ * persisted SQLite `localState.crossCheckResult` when idle, and hiding stale
+ * persisted results while a new CrossCheck or full review is actively running.
+ */
+export function resolveEffectiveCrossCheckResult(input: {
+  currentJob?: PrJobState;
+  persistedResult?: CrossCheckResult | null;
+}): CrossCheckResult | null {
+  if (input.currentJob?.crossCheckResult) {
+    return input.currentJob.crossCheckResult;
+  }
+  if (
+    input.currentJob?.crossCheckRunning ||
+    (input.currentJob?.isReviewRunning && input.currentJob.kind === 'review')
+  ) {
+    return null;
+  }
+  return input.persistedResult ?? null;
+}
+
+/**
+ * Returns true when the currently selected (harnessId, model) matches the
+ * saved global default engine & model from `~/.review-hub/config.json`.
+ */
+export function isMatchingSavedEngineDefault(input: {
+  harnessId: string;
+  model: string;
+  savedDefaultHarness: string | null;
+  savedDefaultModels: Record<string, string>;
+}): boolean {
+  const currentHarness = input.harnessId.trim();
+  const savedHarness = input.savedDefaultHarness?.trim() ?? '';
+  if (!currentHarness || !savedHarness || currentHarness !== savedHarness) {
+    return false;
+  }
+  const currentModel = input.model.trim();
+  const savedModel = (input.savedDefaultModels[currentHarness] ?? '').trim();
+  return currentModel === savedModel;
 }

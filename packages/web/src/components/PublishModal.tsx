@@ -23,6 +23,7 @@ import { analyzeDraftPlacements, MAX_SNAP_DISTANCE } from '../lib/diff.js';
 import { sanitizeUrl } from '../lib/markdown.js';
 import {
   countCjkItems,
+  countUnpublishedAiDrafts,
   parsePublishConflict,
   requiresReviewNote,
 } from '../lib/publish-guardrails.js';
@@ -59,6 +60,7 @@ interface PublishModalProps {
     draftIds: string[];
     resolveThreadIds: string[];
     replaceExistingPending?: boolean;
+    keepUnpublishedDrafts?: boolean;
   }) => Promise<void>;
   onClose: () => void;
 }
@@ -110,6 +112,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   const [detectedPendingReview, setDetectedPendingReview] =
     useState<ViewerPendingReviewInfo | null>(existingPendingReview);
   const [ackReplacePending, setAckReplacePending] = useState(false);
+  const [keepUnpublishedDrafts, setKeepUnpublishedDrafts] = useState(false);
   const [headMismatch, setHeadMismatch] = useState<{
     expectedHeadSha: string;
     currentHeadSha: string;
@@ -163,6 +166,15 @@ export const PublishModal: React.FC<PublishModalProps> = ({
       ),
     [outOfHunkDrafts, placements],
   );
+
+  const unpublishedAiDraftCount = useMemo(
+    () => countUnpublishedAiDrafts(drafts),
+    [drafts],
+  );
+
+  useEffect(() => {
+    setKeepUnpublishedDrafts(false);
+  }, [mode, prTitle]);
 
   const blockingDrafts = useMemo(
     () => enabledDrafts.filter((d) => d.severity === 'blocking'),
@@ -299,6 +311,9 @@ export const PublishModal: React.FC<PublishModalProps> = ({
           draftIds,
           resolveThreadIds: resolveIds,
           replaceExistingPending,
+          ...(keepUnpublishedDrafts && unpublishedAiDraftCount > 0
+            ? { keepUnpublishedDrafts: true }
+            : {}),
         });
       }
       onClose();
@@ -684,6 +699,24 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                 })
               )}
             </div>
+            {mode === 'publish' && unpublishedAiDraftCount > 0 && (
+              <label
+                title="Keep unchecked AI drafts in local SQLite for a later pass instead of dropping them as rejected."
+                className="mt-2 flex cursor-pointer items-center gap-2 text-[11px] text-[var(--rh-text-secondary)]"
+              >
+                <input
+                  type="checkbox"
+                  checked={keepUnpublishedDrafts}
+                  onChange={(e) => setKeepUnpublishedDrafts(e.target.checked)}
+                  className="shrink-0 cursor-pointer accent-[var(--rh-accent)]"
+                />
+                <span>
+                  Keep{' '}
+                  <span className="tabular-nums">{unpublishedAiDraftCount}</span>{' '}
+                  unchecked AI draft(s) locally
+                </span>
+              </label>
+            )}
           </div>
 
           {mode === 'publish' && unresolvedThreads.length > 0 && (

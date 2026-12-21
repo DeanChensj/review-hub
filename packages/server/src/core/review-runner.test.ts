@@ -2304,4 +2304,295 @@ describe('ReviewRunner', () => {
       ).rejects.toThrow();
     }
   });
+
+  it('reuses localRepos by origin remote, persists session diagnostics, and persists/clears crossCheckResult', async () => {
+    await execFile('git', [
+      '-C',
+      localRepo,
+      'remote',
+      'add',
+      'origin',
+      'git@github.com:acme/local-reuse.git',
+    ]);
+
+    const driverA: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.0.0' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: 'ext-a' };
+        yield {
+          type: 'text_delta',
+          delta: [
+            'Walkthrough from Agy.',
+            '```json',
+            JSON.stringify({
+              verdict: 'Needs Work',
+              risk: 'High',
+              summary: 'Null deref on line 1.',
+              draft_comments: [
+                {
+                  file: 'index.ts',
+                  line: 1,
+                  side: 'RIGHT',
+                  severity: 'blocking',
+                  confidence: 95,
+                  message: 'Null deref when x is undefined.',
+                },
+                {
+                  file: 'index.ts',
+                  line: 2,
+                  side: 'RIGHT',
+                  severity: 'nit',
+                  confidence: 40,
+                  message: 'Speculative low-confidence nit.',
+                },
+              ],
+              resolve_thread_ids: [],
+            }),
+            '```',
+          ].join('\n'),
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        yield { type: 'done', fullText: '' };
+      },
+    };
+    const driverB: HarnessDriver = {
+      id: 'codex',
+      label: 'Mock Codex',
+      kind: 'codex',
+      async detect() {
+        return { available: true, version: '1.0.0' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: 'ext-b' };
+        yield {
+          type: 'text_delta',
+          delta: [
+            'Walkthrough from Codex.',
+            '```json:review_action_plan',
+            JSON.stringify({
+              verdict: 'LGTM with Nits',
+              risk: 'Medium',
+              summary: 'Minor issue.',
+              draft_comments: [
+                {
+                  file: 'index.ts',
+                  line: 1,
+                  side: 'RIGHT',
+                  severity: 'blocking',
+                  confidence: 90,
+                  message: 'Null deref when x is undefined.',
+                },
+              ],
+              resolve_thread_ids: [],
+            }),
+            '```',
+          ].join('\n'),
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        yield { type: 'done', fullText: '' };
+      },
+    };
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(driverA);
+    harnesses.register(driverB);
+
+    const mockForge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'dev', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Local reuse & diagnostics PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/p3',
+          baseSha: headSha,
+          headSha,
+          additions: 1,
+          deletions: 0,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'NONE',
+          createdAt: '2026-12-20T00:00:00Z',
+          updatedAt: '2026-12-20T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_P3',
+          commitsCount: 1,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: headSha,
+          headSha,
+          rawDiff: 'diff --git a/index.ts b/index.ts\n+export const x = 1;',
+          files: [
+            {
+              path: 'index.ts',
+              status: 'modified',
+              additions: 1,
+              deletions: 0,
+              patch: '',
+              isBinary: false,
+            },
+          ],
+        };
+      },
+      async getCommitRangeDiff() {
+        throw new Error('not needed');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('not needed');
+      },
+      async publishReview() {
+        throw new Error('not needed');
+      },
+      async resolveReviewThread() {
+        throw new Error('not needed');
+      },
+      parsePrUrl() {
+        return null;
+      },
+    };
+
+    const runner = new ReviewRunner({
+      forge: mockForge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-p3') }),
+      harnesses,
+      config: {
+        linkedRepos: {},
+        localRepos: [localRepo],
+        watchedRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: ['AGENTS.md'],
+        discoverLocalContext: false,
+      },
+    });
+
+    const prId = 'github:acme/local-reuse#12';
+    let persistedBeforeCrossCheckEvent = false;
+    const ccResult = await runner.crossCheckPullRequest({
+      owner: 'acme',
+      repo: 'local-reuse',
+      number: 12,
+      harnessIds: ['agy', 'codex'],
+      onEvent: (ev) => {
+        if (ev.type === 'crosscheck_completed') {
+          persistedBeforeCrossCheckEvent =
+            store.getPrState(prId)?.crossCheckResult?.headSha === headSha;
+        }
+      },
+    });
+    expect(persistedBeforeCrossCheckEvent).toBe(true);
+    expect(store.getPrState(prId)?.crossCheckResult).toEqual(ccResult);
+
+    // Single-harness full review persists warnings & filteredLowConfidenceCount
+    // and clears stale crossCheckResult BEFORE session_completed fires.
+    let completedEventSession: ReturnType<typeof store.getSession> = null;
+    let clearedBeforeSessionCompleted = false;
+    const single = await runner.reviewPullRequest({
+      owner: 'acme',
+      repo: 'local-reuse',
+      number: 12,
+      harnessId: 'agy',
+      onEvent: (ev) => {
+        if (ev.type === 'session_completed') {
+          completedEventSession = ev.session;
+          clearedBeforeSessionCompleted =
+            store.getPrState(prId)?.crossCheckResult === null;
+        }
+      },
+    });
+
+    expect(clearedBeforeSessionCompleted).toBe(true);
+    expect(store.getPrState(prId)?.crossCheckResult).toBeNull();
+    expect(single.session.filteredLowConfidenceCount).toBe(1);
+    expect(
+      single.session.warnings?.some((w) => w.includes('fallback ```json block')),
+    ).toBe(true);
+    expect(completedEventSession?.filteredLowConfidenceCount).toBe(1);
+    expect(completedEventSession?.warnings).toEqual(single.session.warnings);
+    expect(store.getSession(single.session.id)?.filteredLowConfidenceCount).toBe(1);
+
+    // Local target cross-check persists crossCheckResult and single-harness local review clears it
+    const localTarget = {
+      id: 'local:abcdef012345:branch',
+      workspaceId: 'abcdef012345',
+      repoName: 'local-reuse',
+      repoPath: localRepo,
+      isWorktree: false,
+      branch: 'feat/local',
+      baseRef: 'main',
+      baseSha: headSha,
+      headSha,
+      snapshotId: headSha,
+      diffMode: 'branch' as const,
+      availableDiffModes: ['branch' as const],
+      aheadCount: 1,
+      dirtyFileCount: 0,
+      untrackedFileCount: 0,
+      additions: 1,
+      deletions: 0,
+      changedFiles: 1,
+      isDefaultBranch: false,
+      updatedAt: '2026-12-20T00:00:00Z',
+    };
+    const localDiff = {
+      prId: localTarget.id,
+      baseSha: headSha,
+      headSha,
+      rawDiff: 'diff --git a/index.ts b/index.ts\n+export const x = 1;',
+      files: [
+        {
+          path: 'index.ts',
+          status: 'modified' as const,
+          additions: 1,
+          deletions: 0,
+          patch: '',
+          isBinary: false,
+        },
+      ],
+    };
+
+    const localCc = await runner.crossCheckLocalTarget({
+      target: localTarget,
+      diff: localDiff,
+      harnessIds: ['agy', 'codex'],
+    });
+    expect(store.getPrState(localTarget.id)?.crossCheckResult).toEqual(localCc);
+
+    await runner.reviewLocalTarget({
+      target: localTarget,
+      diff: localDiff,
+      harnessId: 'codex',
+    });
+    expect(store.getPrState(localTarget.id)?.crossCheckResult).toBeNull();
+  });
 });

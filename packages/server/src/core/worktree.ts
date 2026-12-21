@@ -13,6 +13,188 @@ import {
 
 const execFileAsync = promisify(nodeExecFile);
 const GIT_FETCH_TIMEOUT_MS = 120_000;
+const GIT_REMOTE_INSPECT_TIMEOUT_MS = 3_000;
+const LOCAL_REPO_REMOTE_CACHE_TTL_MS = 60_000;
+const LOCAL_REPO_REMOTE_CACHE_MAX_SIZE = 500;
+const SLUG_SEGMENT_REGEX = /^[A-Za-z0-9._-]+$/;
+
+interface LocalRepoRemoteCacheEntry {
+  slug: string | null;
+  expiresAt: number;
+}
+
+const localRepoRemoteSlugCache = new Map<string, LocalRepoRemoteCacheEntry>();
+
+export function clearLocalRepoRemoteSlugCache(): void {
+  localRepoRemoteSlugCache.clear();
+}
+
+export function parseGitHubRemoteSlug(
+  remoteUrl: string,
+  host = 'github.com',
+): string | null {
+  const trimmed = remoteUrl.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const expectedHost = host.trim().toLowerCase();
+  if (!expectedHost) {
+    return null;
+  }
+
+  let rawPath: string | null = null;
+
+  // SCP-like SSH syntax: git@github.com:owner/repo(.git)
+  const scpMatch = /^[A-Za-z0-9._-]+@([^:/\s]+):(.+)$/.exec(trimmed);
+  if (scpMatch && !trimmed.includes('://')) {
+    const scpHost = scpMatch[1]?.toLowerCase();
+    if (scpHost !== expectedHost) {
+      return null;
+    }
+    rawPath = scpMatch[2] ?? null;
+  } else {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'ssh:') {
+        return null;
+      }
+      if (parsed.hostname.toLowerCase() !== expectedHost) {
+        return null;
+      }
+      if (parsed.search || parsed.hash) {
+        return null;
+      }
+      rawPath = parsed.pathname;
+    } catch {
+      return null;
+    }
+  }
+
+  if (!rawPath) {
+    return null;
+  }
+
+  const cleaned = rawPath.replace(/^\/+/, '').replace(/\/+$/, '');
+  const parts = cleaned.split('/');
+  if (parts.length !== 2) {
+    return null;
+  }
+
+  const owner = parts[0] ?? '';
+  const repo = (parts[1] ?? '').replace(/\.git$/i, '');
+  if (
+    !owner ||
+    !repo ||
+    owner === '.' ||
+    owner === '..' ||
+    repo === '.' ||
+    repo === '..' ||
+    !SLUG_SEGMENT_REGEX.test(owner) ||
+    !SLUG_SEGMENT_REGEX.test(repo)
+  ) {
+    return null;
+  }
+
+  return `${owner}/${repo}`;
+}
+
+export interface ResolveLocalRepoPathOptions {
+  execFileFn?: ExecFileFn;
+  cacheTtlMs?: number;
+  nowMs?: number;
+  host?: string;
+}
+
+export async function resolveLocalRepoPathForPr(
+  linkedRepos: Record<string, string>,
+  localRepos: readonly string[] | undefined,
+  owner: string,
+  repo: string,
+  homeDir = os.homedir(),
+  options: ResolveLocalRepoPathOptions = {},
+): Promise<string | undefined> {
+  const explicit = findLinkedRepoPath(linkedRepos, owner, repo, homeDir);
+  if (explicit) {
+    return explicit;
+  }
+
+  if (!localRepos || localRepos.length === 0) {
+    return undefined;
+  }
+
+  const target = `${owner}/${repo}`.toLowerCase();
+  const ttlMs = options.cacheTtlMs ?? LOCAL_REPO_REMOTE_CACHE_TTL_MS;
+  const nowMs = options.nowMs ?? Date.now();
+  const host = options.host ?? 'github.com';
+  const execFn: ExecFileFn =
+    options.execFileFn ??
+    (async (file, args, execOpts) => {
+      const res = await execFileAsync(file, args, {
+        env: execOpts?.env,
+        maxBuffer: execOpts?.maxBuffer ?? 1024 * 1024,
+        timeout: execOpts?.timeout,
+      });
+      return { stdout: res.stdout, stderr: res.stderr };
+    });
+
+  const seenDirs = new Set<string>();
+  for (const rawDir of localRepos) {
+    const trimmed = rawDir.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const expanded = expandHomePath(trimmed, homeDir);
+    const resolvedDir = path.resolve(expanded);
+    if (seenDirs.has(resolvedDir)) {
+      continue;
+    }
+    seenDirs.add(resolvedDir);
+
+    const cacheKey = `${host.toLowerCase()}::${resolvedDir}`;
+    const cached = localRepoRemoteSlugCache.get(cacheKey);
+    let remoteSlug: string | null;
+
+    if (cached && cached.expiresAt > nowMs) {
+      remoteSlug = cached.slug;
+    } else {
+      try {
+        const { stdout } = await execFn(
+          'git',
+          ['-C', resolvedDir, 'remote', 'get-url', 'origin'],
+          {
+            timeout: GIT_REMOTE_INSPECT_TIMEOUT_MS,
+            env: {
+              ...process.env,
+              GIT_TERMINAL_PROMPT: '0',
+            },
+          },
+        );
+        const parsed = parseGitHubRemoteSlug(stdout.trim(), host);
+        remoteSlug = parsed ? parsed.toLowerCase() : null;
+        if (localRepoRemoteSlugCache.size >= LOCAL_REPO_REMOTE_CACHE_MAX_SIZE) {
+          const oldestKey = localRepoRemoteSlugCache.keys().next().value;
+          if (oldestKey !== undefined) {
+            localRepoRemoteSlugCache.delete(oldestKey);
+          }
+        }
+        localRepoRemoteSlugCache.set(cacheKey, {
+          slug: remoteSlug,
+          expiresAt: nowMs + ttlMs,
+        });
+      } catch {
+        localRepoRemoteSlugCache.delete(cacheKey);
+        continue;
+      }
+    }
+
+    if (remoteSlug === target) {
+      return expanded;
+    }
+  }
+
+  return undefined;
+}
 
 export function expandHomePath(
   filePath: string,

@@ -742,4 +742,515 @@ describe('ReviewHubStore', () => {
     expect(store.getSession(completed.id)?.status).toBe('completed');
     expect(store.getSession(cancelled.id)?.status).toBe('cancelled');
   });
+
+  it('reconciles shifted findings within ±5 lines without duplicating or losing reviewer edits', () => {
+    const prId = 'github:acme/api#60';
+    const session1 = store.createSession({
+      prId,
+      headSha: 'aaaa111',
+      harnessId: 'codex',
+      mode: 'full',
+    });
+    const session2 = store.createSession({
+      prId,
+      headSha: 'bbbb222',
+      harnessId: 'codex',
+      mode: 'delta',
+    });
+
+    const initial = store.syncActionPlanDrafts(prId, session1.id, ['codex'], [
+      {
+        file: 'src/auth.ts',
+        line: 20,
+        side: 'RIGHT',
+        severity: 'blocking',
+        confidence: 88,
+        message: 'Guard against null session before dereferencing userId.',
+      },
+      {
+        file: 'src/auth.ts',
+        line: 50,
+        side: 'RIGHT',
+        severity: 'blocking',
+        confidence: 90,
+        message: 'Missing await on async token revocation causes race condition.',
+      },
+      {
+        file: 'src/auth.ts',
+        line: 80,
+        side: 'RIGHT',
+        severity: 'nit',
+        confidence: 85,
+        message: 'Avoid allocating compiled regex inside webhook request loop.',
+      },
+      {
+        file: 'src/auth.ts',
+        line: 120,
+        side: 'RIGHT',
+        severity: 'blocking',
+        confidence: 92,
+        message: 'Validate webhook signature digest with timingSafeEqual.',
+      },
+      {
+        file: 'src/auth.ts',
+        line: 150,
+        side: 'RIGHT',
+        severity: 'blocking',
+        confidence: 86,
+        message: 'Handle error when parsing JSON payload from upstream response.',
+      },
+    ]);
+    expect(initial).toHaveLength(5);
+
+    const uneditedDraft = initial.find((d) => d.line === 20)!;
+    const editedDraft = initial.find((d) => d.line === 50)!;
+    const disabledDraft = initial.find((d) => d.line === 80)!;
+    const farDraft = initial.find((d) => d.line === 120)!;
+    const dissimilarDraft = initial.find((d) => d.line === 150)!;
+
+    // Reviewer edits line 50 draft and disables line 80 draft
+    store.updateDraft(editedDraft.id, {
+      body: 'Reviewer note: please await revokeToken() before returning 200.',
+      severity: 'nit',
+      isNit: true,
+    });
+    store.updateDraft(disabledDraft.id, { enabled: false });
+
+    // Rebase shifts findings:
+    // - line 20 -> line 23 (unedited, ±3 shift): should move & update in-place
+    // - line 50 -> line 53 (edited, ±3 shift): should preserve edited body/severity & move to line 53
+    // - line 80 -> line 77 (disabled, ±3 shift): should NOT duplicate & stay disabled
+    // - line 120 -> line 126 (>5 lines): should NOT match (old dropped, new created)
+    // - line 150 -> line 152 (dissimilar message within ±5): should NOT falsely merge
+    const refreshed = store.syncActionPlanDrafts(prId, session2.id, ['codex'], [
+      {
+        file: 'src/auth.ts',
+        line: 23,
+        side: 'RIGHT',
+        severity: 'blocking',
+        confidence: 95,
+        message: 'Guard against null session before dereferencing userId in handler.',
+      },
+      {
+        file: 'src/auth.ts',
+        line: 53,
+        side: 'RIGHT',
+        severity: 'blocking',
+        confidence: 91,
+        message: 'Await async token revocation to prevent race condition.',
+      },
+      {
+        file: 'src/auth.ts',
+        line: 77,
+        side: 'RIGHT',
+        severity: 'nit',
+        confidence: 85,
+        message: 'Avoid allocating compiled regex inside webhook request loop.',
+      },
+      {
+        file: 'src/auth.ts',
+        line: 126,
+        side: 'RIGHT',
+        severity: 'blocking',
+        confidence: 92,
+        message: 'Validate webhook signature digest with timingSafeEqual.',
+      },
+      {
+        file: 'src/auth.ts',
+        line: 152,
+        side: 'RIGHT',
+        severity: 'nit',
+        confidence: 84,
+        message: 'Log error with structured request correlation identifier.',
+      },
+    ]);
+
+    // 1. Unedited shifted draft keeps ID, updates line & body
+    const movedUnedited = refreshed.find((d) => d.id === uneditedDraft.id);
+    expect(movedUnedited).toBeDefined();
+    expect(movedUnedited?.line).toBe(23);
+    expect(movedUnedited?.sessionId).toBe(session2.id);
+    expect(movedUnedited?.confidence).toBe(95);
+    expect(movedUnedited?.body).toContain('in handler');
+
+    // 2. Edited shifted draft keeps ID, preserves edits, updates line to 53
+    const movedEdited = refreshed.find((d) => d.id === editedDraft.id);
+    expect(movedEdited).toBeDefined();
+    expect(movedEdited?.line).toBe(53);
+    expect(movedEdited?.body).toBe(
+      'Reviewer note: please await revokeToken() before returning 200.',
+    );
+    expect(movedEdited?.severity).toBe('nit');
+    expect(movedEdited?.isNit).toBe(true);
+    expect(movedEdited?.enabled).toBe(true);
+
+    // 3. Disabled shifted draft is NOT re-enabled and NOT duplicated at line 77
+    const keptDisabled = refreshed.find((d) => d.id === disabledDraft.id);
+    expect(keptDisabled).toBeDefined();
+    expect(keptDisabled?.enabled).toBe(false);
+    expect(keptDisabled?.status).toBe('disabled');
+    expect(refreshed.filter((d) => d.line === 77)).toHaveLength(0);
+
+    // 4. >5 line shift does NOT match: old draft dropped, new draft created with new ID
+    expect(refreshed.find((d) => d.id === farDraft.id)).toBeUndefined();
+    expect(store.getDraft(farDraft.id)?.status).toBe('dropped');
+    const newFarDraft = refreshed.find((d) => d.line === 126);
+    expect(newFarDraft).toBeDefined();
+    expect(newFarDraft?.id).not.toBe(farDraft.id);
+
+    // 5. Dissimilar message within ±5 lines does NOT falsely merge
+    expect(refreshed.find((d) => d.id === dissimilarDraft.id)).toBeUndefined();
+    expect(store.getDraft(dissimilarDraft.id)?.status).toBe('dropped');
+    const newDissimilar = refreshed.find((d) => d.line === 152);
+    expect(newDissimilar).toBeDefined();
+    expect(newDissimilar?.id).not.toBe(dissimilarDraft.id);
+  });
+
+  it('prefers exact matches over fuzzy matches and tie-breaks fuzzy matches by closest line distance', () => {
+    const prId = 'github:acme/api#61';
+    const session = store.createSession({
+      prId,
+      headSha: 'cccc333',
+      harnessId: 'agy',
+      mode: 'full',
+    });
+
+    const d1 = store.createDraft({
+      prId,
+      sessionId: session.id,
+      file: 'src/dup.ts',
+      line: 10,
+      source: 'ai',
+      harnessIds: ['agy'],
+      body: 'Null pointer dereference when reading cached session token.',
+    });
+    const d2 = store.createDraft({
+      prId,
+      sessionId: session.id,
+      file: 'src/dup.ts',
+      line: 14,
+      source: 'ai',
+      harnessIds: ['agy'],
+      body: 'Null pointer dereference when reading cached session token.',
+    });
+
+    // Item at line 12 comes BEFORE item at line 14; Pass 1 must let line 14 keep d2,
+    // and Pass 2 matches line 12 to d1 (line 10).
+    const after = store.syncActionPlanDrafts(prId, session.id, ['agy'], [
+      {
+        file: 'src/dup.ts',
+        line: 12,
+        side: 'RIGHT',
+        severity: 'blocking',
+        message: 'Null pointer dereference when reading cached session token.',
+      },
+      {
+        file: 'src/dup.ts',
+        line: 14,
+        side: 'RIGHT',
+        severity: 'blocking',
+        message: 'Null pointer dereference when reading cached session token.',
+      },
+    ]);
+
+    expect(after.find((d) => d.id === d2.id)?.line).toBe(14);
+    expect(after.find((d) => d.id === d1.id)?.line).toBe(12);
+  });
+
+  it('does not falsely merge unrelated findings within ±5 lines that only share generic review verbs', () => {
+    const prId = 'github:acme/api#61b';
+    const session1 = store.createSession({
+      prId,
+      headSha: 'cccc334',
+      harnessId: 'codex',
+      mode: 'full',
+    });
+    const session2 = store.createSession({
+      prId,
+      headSha: 'cccc335',
+      harnessId: 'codex',
+      mode: 'delta',
+    });
+
+    const original = store.createDraft({
+      prId,
+      sessionId: session1.id,
+      file: 'src/worker.ts',
+      line: 40,
+      source: 'ai',
+      harnessIds: ['codex'],
+      body: 'Ensure fix avoids race condition.',
+    });
+    // Mark as edited so if it falsely merged, the reviewer body would stay and line would move to 42.
+    store.updateDraft(original.id, {
+      body: 'Ensure fix avoids race condition (edited by reviewer).',
+    });
+
+    const after = store.syncActionPlanDrafts(prId, session2.id, ['codex'], [
+      {
+        file: 'src/worker.ts',
+        line: 42,
+        side: 'RIGHT',
+        severity: 'blocking',
+        message: 'Ensure fix for memory leak.',
+      },
+    ]);
+
+    expect(after).toHaveLength(2);
+    expect(after.find((d) => d.id === original.id)?.line).toBe(40);
+    const created = after.find((d) => d.id !== original.id);
+    expect(created?.line).toBe(42);
+    expect(created?.body).toBe('Ensure fix for memory leak.');
+  });
+
+  it('supports keepUnpublishedDrafts in markDraftsPublishedAndRecordPrecision without dropping remaining drafts', () => {
+    const prId = 'github:acme/api#62';
+    const session = store.createSession({
+      prId,
+      headSha: 'dddd444',
+      harnessId: 'codex',
+      mode: 'full',
+    });
+
+    const publishedDraft = store.createDraft({
+      prId,
+      sessionId: session.id,
+      file: 'src/a.ts',
+      line: 1,
+      source: 'ai',
+      harnessIds: ['codex'],
+      body: 'Blocking issue to publish now',
+    });
+    const keptEnabledAi = store.createDraft({
+      prId,
+      sessionId: session.id,
+      file: 'src/b.ts',
+      line: 2,
+      source: 'ai',
+      harnessIds: ['codex'],
+      body: 'Keep for later pass',
+      enabled: true,
+    });
+    const keptDisabledAi = store.createDraft({
+      prId,
+      sessionId: session.id,
+      file: 'src/c.ts',
+      line: 3,
+      source: 'ai',
+      harnessIds: ['codex'],
+      body: 'Unchecked draft to keep locally',
+      enabled: false,
+    });
+    const humanDraft = store.createDraft({
+      prId,
+      file: 'src/d.ts',
+      line: 4,
+      source: 'human',
+      body: 'Human note',
+    });
+
+    store.markDraftsPublishedAndRecordPrecision(prId, [publishedDraft.id], {
+      keepUnpublishedDrafts: true,
+    });
+
+    expect(store.getDraft(publishedDraft.id)?.status).toBe('published');
+    expect(store.getDraft(keptEnabledAi.id)?.status).toBe('active');
+    expect(store.getDraft(keptEnabledAi.id)?.enabled).toBe(true);
+    expect(store.getDraft(keptDisabledAi.id)?.status).toBe('disabled');
+    expect(store.getDraft(keptDisabledAi.id)?.enabled).toBe(false);
+    expect(store.getDraft(humanDraft.id)?.status).toBe('active');
+
+    expect(store.getHarnessPrecisionStats()).toEqual([
+      {
+        harnessId: 'codex',
+        totalDrafts: 1,
+        keptVerbatim: 1,
+        edited: 0,
+        dropped: 0,
+        acceptanceRate: 1,
+      },
+    ]);
+
+    // Default / false behavior still drops remaining non-human drafts and records dropped telemetry
+    store.markDraftsPublishedAndRecordPrecision(prId, [], {
+      keepUnpublishedDrafts: false,
+    });
+    expect(store.getDraft(keptEnabledAi.id)?.status).toBe('dropped');
+    expect(store.getDraft(keptDisabledAi.id)?.status).toBe('dropped');
+    expect(store.getDraft(humanDraft.id)?.status).toBe('active');
+
+    expect(store.getHarnessPrecisionStats()).toEqual([
+      {
+        harnessId: 'codex',
+        totalDrafts: 3,
+        keptVerbatim: 1,
+        edited: 0,
+        dropped: 2,
+        acceptanceRate: 1 / 3,
+      },
+    ]);
+  });
+
+  it('persists session warnings, filteredLowConfidenceCount, fallbackToFullDiff, and pr_state crossCheckResult with legacy migrations', async () => {
+    const prId = 'github:acme/api#63';
+    const session = store.createSession({
+      prId,
+      headSha: 'eeee555',
+      harnessId: 'codex',
+      mode: 'delta',
+    });
+
+    const updated = store.updateSession(session.id, {
+      status: 'completed',
+      verdict: 'LGTM with Nits',
+      risk: 'Low',
+      warnings: ['Prior session resume failed; ran fresh session.'],
+      filteredLowConfidenceCount: 3,
+      fallbackToFullDiff: true,
+    });
+    expect(updated?.warnings).toEqual([
+      'Prior session resume failed; ran fresh session.',
+    ]);
+    expect(updated?.filteredLowConfidenceCount).toBe(3);
+    expect(updated?.fallbackToFullDiff).toBe(true);
+
+    // Subsequent partial update preserves diagnostic metadata
+    const afterPartial = store.updateSession(session.id, {
+      summary: 'Updated summary',
+    });
+    expect(afterPartial?.warnings).toEqual([
+      'Prior session resume failed; ran fresh session.',
+    ]);
+    expect(afterPartial?.filteredLowConfidenceCount).toBe(3);
+    expect(afterPartial?.fallbackToFullDiff).toBe(true);
+
+    // Clearing crossCheckResult when no pr_state row exists is a safe no-op
+    store.saveCrossCheckResult(prId, null);
+    expect(store.getPrState(prId)).toBeNull();
+
+    // Seed starred + lastReviewedSha, then save crossCheckResult without clobbering them
+    store.upsertPrState(prId, {
+      starred: true,
+      lastReviewedSha: 'eeee555',
+      lastReviewedAt: '2026-12-20T00:00:00.000Z',
+      latestVerdict: 'Needs Work',
+      latestRisk: 'High',
+      latestSummary: 'Initial review',
+    });
+
+    const crossCheck = {
+      prId,
+      headSha: 'eeee555',
+      harnessIds: ['codex', 'claude'],
+      sessionIds: { codex: session.id, claude: 'sess-claude' },
+      consensusFindings: [],
+      singleHarnessFindings: [],
+      combinedVerdict: 'Needs Work' as const,
+      combinedRisk: 'High' as const,
+      createdAt: '2026-12-20T00:01:00.000Z',
+    };
+    store.saveCrossCheckResult(prId, crossCheck);
+
+    const stateAfterSave = store.getPrState(prId);
+    expect(stateAfterSave?.starred).toBe(true);
+    expect(stateAfterSave?.lastReviewedSha).toBe('eeee555');
+    expect(stateAfterSave?.latestVerdict).toBe('Needs Work');
+    expect(stateAfterSave?.crossCheckResult).toEqual(crossCheck);
+
+    // setStarred preserves crossCheckResult
+    const afterStarToggle = store.setStarred(prId, false);
+    expect(afterStarToggle.starred).toBe(false);
+    expect(afterStarToggle.crossCheckResult).toEqual(crossCheck);
+
+    // Clearing crossCheckResult resets only crossCheckResult
+    store.saveCrossCheckResult(prId, null);
+    const stateAfterClear = store.getPrState(prId);
+    expect(stateAfterClear?.lastReviewedSha).toBe('eeee555');
+    expect(stateAfterClear?.latestSummary).toBe('Initial review');
+    expect(stateAfterClear?.crossCheckResult).toBeNull();
+
+    // Corrupt cross_check_json and warnings_json degrade gracefully
+    const rawDb = (
+      store as unknown as {
+        db: { prepare: (sql: string) => { run: (...args: unknown[]) => unknown } };
+      }
+    ).db;
+    rawDb
+      .prepare('UPDATE pr_state SET cross_check_json = ? WHERE pr_id = ?')
+      .run('{broken-json', prId);
+    expect(store.getPrState(prId)?.crossCheckResult).toBeNull();
+    rawDb
+      .prepare('UPDATE review_sessions SET warnings_json = ? WHERE id = ?')
+      .run('{broken-json', session.id);
+    expect(store.getSession(session.id)?.warnings).toBeUndefined();
+
+    // Legacy DB migration adds new columns idempotently
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rh-db-p3-mig-'));
+    try {
+      const legacyPath = path.join(tmpDir, 'legacy-p3.db');
+      const legacyDb = new DatabaseSync(legacyPath);
+      legacyDb.exec(`
+        CREATE TABLE pr_state (
+          pr_id TEXT PRIMARY KEY,
+          starred INTEGER NOT NULL DEFAULT 0,
+          last_reviewed_sha TEXT,
+          last_reviewed_at TEXT,
+          latest_verdict TEXT,
+          latest_risk TEXT,
+          latest_summary TEXT,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE review_sessions (
+          id TEXT PRIMARY KEY,
+          pr_id TEXT NOT NULL,
+          head_sha TEXT NOT NULL,
+          harness_id TEXT NOT NULL,
+          external_session_id TEXT,
+          mode TEXT NOT NULL,
+          status TEXT NOT NULL,
+          verdict TEXT,
+          risk TEXT,
+          summary TEXT,
+          walkthrough_markdown TEXT NOT NULL DEFAULT '',
+          action_plan_json TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
+      legacyDb.close();
+
+      const migrated1 = new ReviewHubStore(legacyPath);
+      try {
+        migrated1.saveCrossCheckResult(prId, crossCheck);
+        expect(migrated1.getPrState(prId)?.crossCheckResult).toEqual(crossCheck);
+        const s = migrated1.createSession({
+          prId,
+          headSha: 'ffff666',
+          harnessId: 'codex',
+          mode: 'delta',
+        });
+        const u = migrated1.updateSession(s.id, {
+          status: 'completed',
+          warnings: ['Migrated warning'],
+          filteredLowConfidenceCount: 2,
+          fallbackToFullDiff: true,
+        });
+        expect(u?.warnings).toEqual(['Migrated warning']);
+        expect(u?.filteredLowConfidenceCount).toBe(2);
+        expect(u?.fallbackToFullDiff).toBe(true);
+      } finally {
+        migrated1.close();
+      }
+
+      // Opening a second time proves ensureColumn is idempotent
+      const migrated2 = new ReviewHubStore(legacyPath);
+      try {
+        expect(migrated2.getPrState(prId)?.crossCheckResult).toEqual(crossCheck);
+      } finally {
+        migrated2.close();
+      }
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
