@@ -36,18 +36,19 @@ export function countCjkItems(
 }
 
 /**
- * Clears the default AI summary body when publishing an `APPROVE` review so
- * approvals do not inadvertently post boilerplate AI prose.
+ * Returns true when GitHub requires a non-empty review body because the user is
+ * publishing a COMMENT or REQUEST_CHANGES review with no inline comments.
  */
-export function initialPublishBody(
+export function requiresReviewNote(
   mode: 'pending' | 'publish',
   action: Exclude<PublishReviewAction, 'PENDING'>,
-  defaultBody: string,
-): string {
-  if (mode === 'publish' && action === 'APPROVE') {
-    return '';
-  }
-  return defaultBody;
+  enabledDraftCount: number,
+): boolean {
+  return (
+    mode === 'publish' &&
+    (action === 'COMMENT' || action === 'REQUEST_CHANGES') &&
+    enabledDraftCount === 0
+  );
 }
 
 export type PublishConflict =
