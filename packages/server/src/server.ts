@@ -217,6 +217,7 @@ export class ReviewHubServer {
     }
     this.server = server;
     this.boundPort = address.port;
+    this.store.recoverStaleRunningSessions();
 
     this.heartbeatTimer = setInterval(() => {
       for (const client of this.sseClients) {

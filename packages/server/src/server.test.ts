@@ -2138,4 +2138,65 @@ describe('ReviewHubServer', () => {
     };
     expect(cleared.config.defaultModels).toEqual({ codex: 'o4-mini' });
   });
+
+  it('does not mark active running sessions failed when a second server hits EADDRINUSE', async () => {
+    const active = store.createSession({
+      prId: 'github:acme/app#77',
+      headSha,
+      harnessId: 'agy',
+      mode: 'full',
+      status: 'running',
+    });
+
+    const duplicate = new ReviewHubServer({
+      forge: {
+        name: 'github',
+        async checkAuth() {
+          return { authenticated: true, username: 'reviewer1', host: 'github.com' };
+        },
+        async listReviewRequests() {
+          return [];
+        },
+        async getPullRequest() {
+          throw new Error('unused');
+        },
+        async getPullRequestDiff() {
+          throw new Error('unused');
+        },
+        async getCommitRangeDiff() {
+          throw new Error('unused');
+        },
+        async listReviewThreads() {
+          return [];
+        },
+        async savePendingReview() {
+          throw new Error('unused');
+        },
+        async publishReview() {
+          throw new Error('unused');
+        },
+        async resolveReviewThread() {
+          throw new Error('unused');
+        },
+        parsePrUrl() {
+          return null;
+        },
+      },
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'dup-home') }),
+      harnesses: new HarnessRegistry(),
+      config: {
+        linkedRepos: {},
+        watchedRepos: [],
+        localRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: [],
+      },
+      port: server.port,
+      worktreeGcIntervalMs: 0,
+    });
+
+    await expect(duplicate.start()).rejects.toMatchObject({ code: 'EADDRINUSE' });
+    expect(store.getSession(active.id)?.status).toBe('running');
+  });
 });

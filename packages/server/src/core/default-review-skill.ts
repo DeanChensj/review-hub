@@ -1,4 +1,13 @@
+import { DEFAULT_MIN_CONFIDENCE } from '@review-hub/shared';
 import type { DiscoverRepoRulesResult } from './rules.js';
+
+function normalizeMinConfidenceThreshold(minConfidence?: number): number {
+  const value = minConfidence ?? DEFAULT_MIN_CONFIDENCE;
+  if (!Number.isFinite(value)) {
+    return DEFAULT_MIN_CONFIDENCE;
+  }
+  return Math.min(100, Math.max(0, Math.round(value)));
+}
 
 export const DEFAULT_REVIEW_SKILL_NAME = 'review-hub-default';
 
@@ -84,7 +93,30 @@ Review Hub automatically classifies each PR into one of three tiers:
 - **Deep** (large diff or touches sensitive paths like auth/security/billing/migrations/locks): adds \`## Suggested Reading Order\` (3–6 key files in best human review order), \`Before\` vs \`After\` flowchart, compatibility table, blast-radius verification checklist, and conditional \`## Open Questions & Assumptions\`.
 `;
 
-export const DEFAULT_REVIEW_RUBRIC_PROMPT = `## Default Review Rubric (Karpathy Principles & Evidence Gate)
+export function buildDefaultReviewRubricPrompt(
+  minConfidence = DEFAULT_MIN_CONFIDENCE,
+): string {
+  const threshold = normalizeMinConfidenceThreshold(minConfidence);
+  const confidenceBullets =
+    threshold === 100
+      ? [
+          '- **100**: Provable bug, security flaw, crash, or broken invariant verified directly in code.',
+          '- **< 100**: Do NOT emit in `draft_comments`. Put genuine uncertainties concisely under `## Open Questions & Assumptions` in the walkthrough.',
+        ]
+      : threshold >= 90
+        ? [
+            `- **${threshold}–100**: Provable bug, security flaw, crash, or broken invariant verified directly in code.`,
+            `- **< ${threshold}**: Do NOT emit in \`draft_comments\`. Put genuine uncertainties concisely under \`## Open Questions & Assumptions\` in the walkthrough.`,
+          ]
+        : [
+            '- **90–100**: Provable bug, security flaw, crash, or broken invariant verified directly in code.',
+            `- **${threshold}–89**: Concrete defect, regression, edge case, or missing safeguard with a clear traced failure path.`,
+            threshold > 0
+              ? `- **< ${threshold}**: Do NOT emit in \`draft_comments\`. Put genuine uncertainties concisely under \`## Open Questions & Assumptions\` in the walkthrough.`
+              : '- **0+**: Only emit grounded, verified findings; put genuine uncertainties concisely under `## Open Questions & Assumptions` in the walkthrough.',
+          ];
+
+  return `## Default Review Rubric (Karpathy Principles & Evidence Gate)
 Repository rules, discovered skills, and \`~/.review-hub/REVIEW.md\` override any conflicting guidance below.
 
 ### Principles
@@ -98,15 +130,23 @@ Repository rules, discovered skills, and \`~/.review-hub/REVIEW.md\` override an
 - **Skip**: formatting/linter concerns, subjective naming tweaks, untouched pre-existing code, speculative "what-if" claims without a reachable path, and praise/restatement noise.
 
 ### Confidence Gate (0–100)
-- **90–100**: Provable bug, security flaw, crash, or broken invariant verified directly in code.
-- **80–89**: Concrete defect, regression, edge case, or missing safeguard with a clear traced failure path.
-- **< 80**: Do NOT emit in \`draft_comments\`. Put genuine uncertainties concisely under \`## Open Questions & Assumptions\` in the walkthrough.`;
+${confidenceBullets.join('\n')}`;
+}
 
-export const DEFAULT_DELTA_RUBRIC_PROMPT = `## Delta Verification Rubric (Surgical Scope & Evidence Gate)
+export const DEFAULT_REVIEW_RUBRIC_PROMPT = buildDefaultReviewRubricPrompt();
+
+export function buildDefaultDeltaRubricPrompt(
+  minConfidence = DEFAULT_MIN_CONFIDENCE,
+): string {
+  const threshold = normalizeMinConfidenceThreshold(minConfidence);
+  return `## Delta Verification Rubric (Surgical Scope & Evidence Gate)
 - Verify each prior finding/thread directly in the checked-out files — never assume a fix works from commit messages alone.
 - Keep scope surgical: check the new commits and their direct callers/edge cases; ignore unrelated untouched code and style nits.
-- Assign integer \`confidence\` (\`0–100\`) to every remaining or newly introduced issue in \`draft_comments\`, and emit ONLY findings with \`confidence >= 80\`.
+- Assign integer \`confidence\` (\`0–100\`) to every remaining or newly introduced issue in \`draft_comments\`, and emit ONLY findings with \`confidence >= ${threshold}\`.
 - Report status per prior thread/finding concisely as \`Verified Fixed\`, \`Partially Fixed\`, or \`Still Unresolved\`.`;
+}
+
+export const DEFAULT_DELTA_RUBRIC_PROMPT = buildDefaultDeltaRubricPrompt();
 
 export type ReviewProfileTier = 'compact' | 'standard' | 'deep';
 
@@ -120,7 +160,7 @@ const HIGH_RISK_PATH_RE =
 const HIGH_RISK_DIR_RE =
   /(?:^|\/)(?:auth|security|crypto|payments?|billing|migrations?|db|database)\//i;
 const NON_CODE_FILE_RE =
-  /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|cargo\.lock|go\.sum)$|\.(?:md|mdx|txt|rst|snap)$/i;
+  /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|cargo\.lock|go\.sum|uv\.lock|poetry\.lock)$|\.(?:md|mdx|txt|rst|snap|pb\.go|min\.js|min\.css)$|\.generated\.[^/]+$/i;
 
 function normalizePathForRiskMatch(p: string): string {
   return p.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
@@ -171,12 +211,24 @@ export function classifyReviewProfile(input: {
     };
   }
 
+  if (highRiskFiles.length > 0) {
+    const sample = highRiskFiles.slice(0, 3).join(', ');
+    return {
+      tier: 'standard',
+      reasons: [
+        `touches sensitive path${highRiskFiles.length === 1 ? '' : 's'}: ${sample}`,
+      ],
+    };
+  }
+
   return { tier: 'standard', reasons: ['standard code change'] };
 }
 
 export function buildWalkthroughStructureInstructions(
   profile: ReviewProfile,
+  minConfidence = DEFAULT_MIN_CONFIDENCE,
 ): string {
+  const threshold = normalizeMinConfidenceThreshold(minConfidence);
   if (profile.tier === 'compact') {
     const reason = profile.reasons[0] ?? 'small low-risk diff';
     return [
@@ -195,7 +247,7 @@ export function buildWalkthroughStructureInstructions(
       '   - Include a fenced ```mermaid flowchart comparing `Before` vs `After` subgraphs (always quote node labels, e.g. `A["Label (info)"]`, to avoid syntax errors).',
       '   - Include a compact Markdown **Before vs. After** comparison table (`Scenario | Before | After | Compatibility / Risk`).',
       '   - `## Verification & Edge Cases Checked`: compact checklist (`- [x] ...`) covering callers, blast radius, error/concurrency/security paths, and tests.',
-      '   - `## Open Questions & Assumptions`: include ONLY if genuine assumptions or confidence `< 80` questions remain.',
+      `   - \`## Open Questions & Assumptions\`: include ONLY if genuine assumptions or confidence \`< ${threshold}\` questions remain.`,
     ].join('\n');
   }
 
@@ -204,7 +256,7 @@ export function buildWalkthroughStructureInstructions(
     '   - `## Mental Model & Change Map`: 2–4 concise bullets on what changed, why, and key symbols.',
     '   - `## Verification & Edge Cases Checked`: short checklist (`- [x] ...`) citing actual files/symbols verified.',
     '   - Include a fenced ```mermaid flowchart comparing `Before` vs `After` subgraphs (always quote node labels, e.g. `A["Label (info)"]`) or a compact **Before vs. After** comparison table ONLY if control-flow or multi-path semantics actually changed.',
-    '   - `## Open Questions & Assumptions`: include ONLY if genuine assumptions or confidence `< 80` questions remain.',
+    `   - \`## Open Questions & Assumptions\`: include ONLY if genuine assumptions or confidence \`< ${threshold}\` questions remain.`,
   ].join('\n');
 }
 

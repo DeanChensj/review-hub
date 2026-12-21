@@ -845,4 +845,256 @@ describe('Delta Verify Fixes', () => {
     expect(res.fromSha).toBe(sha1);
     expect(seenFollowUpSession).toBe('ext-good');
   });
+
+  it('interpolates minConfidence, applies reviewSkill, and matches linkedRepos case-insensitively', async () => {
+    const skillDir = path.join(localRepo, '.claude', 'skills', 'strict-delta');
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(skillDir, 'SKILL.md'),
+      '---\nname: strict-delta\ndescription: Delta skill\n---\nSTRICT_DELTA_SENTINEL',
+    );
+    await execFile('git', ['-C', localRepo, 'add', '.']);
+    await execFile('git', ['-C', localRepo, 'commit', '-m', 'add strict-delta skill']);
+    const sha3 = (await execFile('git', ['-C', localRepo, 'rev-parse', 'HEAD'])).stdout.trim();
+
+    let capturedPrompt = '';
+    const forge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'tester', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Delta config test',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/delta',
+          baseSha: sha1,
+          headSha: sha3,
+          additions: 1,
+          deletions: 1,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'CHANGES_REQUESTED',
+          createdAt: '2026-12-18T00:00:00Z',
+          updatedAt: '2026-12-18T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_10',
+          commitsCount: 3,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: sha1,
+          headSha: sha3,
+          rawDiff: 'diff --git a/a.ts b/a.ts\n+2',
+          files: [],
+        };
+      },
+      async getCommitRangeDiff(owner, repo, base, head) {
+        return {
+          prId: `github:${owner}/${repo}#10`,
+          baseSha: base,
+          headSha: head,
+          rawDiff: 'diff --git a/a.ts b/a.ts\n+2',
+          files: [],
+        };
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('not needed');
+      },
+      async publishReview() {
+        throw new Error('not needed');
+      },
+      async resolveReviewThread() {
+        throw new Error('not needed');
+      },
+      parsePrUrl() {
+        return null;
+      },
+    };
+
+    const driver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.0.0' };
+      },
+      async *startSession(opts): AsyncIterable<HarnessEvent> {
+        capturedPrompt = opts.prompt;
+        yield {
+          type: 'text_delta',
+          delta:
+            'Ok.\n```json:review_action_plan\n{"verdict":"LGTM","risk":"Low","summary":"ok","draft_comments":[],"resolve_thread_ids":[]}\n```',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        yield { type: 'done', fullText: '' };
+      },
+    };
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(driver);
+    store.upsertPrState('github:acme/app#10', { lastReviewedSha: sha1 });
+
+    const verifier = new DeltaVerifier({
+      forge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-home-4') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'ACME/APP': localRepo },
+        watchedRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: [],
+        discoverLocalContext: false,
+        minConfidence: 92,
+        defaultReviewSkill: {
+          mode: 'skill',
+          source: 'repo',
+          path: '.claude/skills/strict-delta/SKILL.md',
+        },
+      },
+    });
+
+    const validDeltaEvents: Array<{ type: string }> = [];
+    await verifier.verifyFixes({
+      owner: 'acme',
+      repo: 'app',
+      number: 10,
+      harnessId: 'agy',
+      onEvent: (ev) => {
+        if (ev.type === 'session_started' || ev.type === 'session_warning') {
+          validDeltaEvents.push({ type: ev.type });
+        }
+      },
+    });
+    expect(validDeltaEvents.map((e) => e.type)).toEqual(['session_started']);
+    expect(capturedPrompt).toContain('confidence >= 92');
+    expect(capturedPrompt).toContain('"confidence": 92');
+    expect(capturedPrompt).not.toContain('confidence >= 80');
+    expect(capturedPrompt).toContain('STRICT_DELTA_SENTINEL');
+
+    const fallbackVerifier = new DeltaVerifier({
+      forge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-home-5') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'ACME/APP': localRepo },
+        watchedRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: [],
+        discoverLocalContext: false,
+        defaultReviewSkill: {
+          mode: 'skill',
+          source: 'repo',
+          path: 'missing-delta.md',
+        },
+      },
+    });
+    store.upsertPrState('github:acme/app#10', { lastReviewedSha: sha1 });
+    const fallbackDeltaEvents: Array<{
+      type: string;
+      sessionId?: string;
+      prId?: string;
+      message?: string;
+    }> = [];
+    const fallbackRes = await fallbackVerifier.verifyFixes({
+      owner: 'acme',
+      repo: 'app',
+      number: 10,
+      harnessId: 'agy',
+      onEvent: (ev) => {
+        if (ev.type === 'session_started' || ev.type === 'session_warning') {
+          fallbackDeltaEvents.push({
+            type: ev.type,
+            sessionId: ev.sessionId,
+            prId: ev.prId,
+            ...(ev.type === 'session_warning' ? { message: ev.message } : {}),
+          });
+        }
+      },
+    });
+    expect(fallbackRes.warnings.some((w) => w.includes('missing-delta.md'))).toBe(true);
+    expect(fallbackDeltaEvents.map((e) => e.type)).toEqual([
+      'session_started',
+      'session_warning',
+    ]);
+    expect(fallbackDeltaEvents[1]).toMatchObject({
+      type: 'session_warning',
+      sessionId: fallbackRes.session.id,
+      prId: 'github:acme/app#10',
+    });
+    expect(fallbackDeltaEvents[1]?.message).toContain('missing-delta.md');
+    store.upsertPrState('github:acme/app#10', { lastReviewedSha: sha1 });
+    await expect(
+      fallbackVerifier.verifyFixes({
+        owner: 'acme',
+        repo: 'app',
+        number: 10,
+        harnessId: 'agy',
+        reviewSkill: { mode: 'skill', source: 'repo', path: 'missing-delta.md' },
+      }),
+    ).rejects.toThrow();
+
+    // Non-missing security/validation errors in defaultReviewSkill MUST NOT fall back
+    const outsideDeltaSkill = path.join(tmpRoot, 'outside-delta.md');
+    await fs.writeFile(outsideDeltaSkill, 'OUTSIDE_DELTA_SECRET');
+    await fs.symlink(outsideDeltaSkill, path.join(localRepo, 'escape-delta.md'));
+    await execFile('git', ['-C', localRepo, 'add', 'escape-delta.md']);
+    await execFile('git', ['-C', localRepo, 'commit', '-m', 'add escaping delta symlink']);
+    const escapeSha = (await execFile('git', ['-C', localRepo, 'rev-parse', 'HEAD'])).stdout.trim();
+    const escapeForge: ForgeProvider = {
+      ...forge,
+      async getPullRequest(owner, repo, number) {
+        const pr = await forge.getPullRequest(owner, repo, number);
+        return { ...pr, headSha: escapeSha };
+      },
+    };
+    for (const badPath of ['../../etc/passwd', 'bad-script.sh', 'escape-delta.md']) {
+      store.upsertPrState('github:acme/app#10', { lastReviewedSha: sha1 });
+      const badVerifier = new DeltaVerifier({
+        forge: escapeForge,
+        store,
+        worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-delta-bad') }),
+        harnesses,
+        config: {
+          linkedRepos: { 'ACME/APP': localRepo },
+          watchedRepos: [],
+          customAcpHarnesses: [],
+          rubricGlobs: [],
+          discoverLocalContext: false,
+          defaultReviewSkill: { mode: 'skill', source: 'repo', path: badPath },
+        },
+      });
+      await expect(
+        badVerifier.verifyFixes({
+          owner: 'acme',
+          repo: 'app',
+          number: 10,
+          harnessId: 'agy',
+        }),
+        badPath,
+      ).rejects.toThrow();
+    }
+  });
 });

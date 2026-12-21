@@ -5,6 +5,7 @@ import type { PrSizeTier } from '../lib/format-meta.js';
 import {
   buildVisibleNavTargets,
   classifyPrTurnStatus,
+  collectExpandedOrderedPrs,
   computePrStackMap,
   filterInboxPrs,
   groupInboxPrs,
@@ -12,6 +13,7 @@ import {
   type InboxGroupBy,
   type InboxSortBy,
   type InboxStatusFilter,
+  isBotPr,
   listRepoOptions,
   sortInboxPrs,
 } from '../lib/inbox-view.js';
@@ -97,6 +99,7 @@ export interface UseInboxTriageOptions {
   localTargets: InboxLocalTarget[];
   scope: InboxScope;
   watchedRepos: string[];
+  viewerLogin?: string | null;
   onChangeScope: (scope: InboxScope) => void;
   onOpenPrRef: (ref: string) => Promise<void>;
   onAddWatchedRepo: (ref: string) => Promise<void>;
@@ -108,13 +111,20 @@ export function useInboxTriage({
   localTargets,
   scope,
   watchedRepos,
+  viewerLogin,
   onChangeScope,
   onOpenPrRef,
   onAddWatchedRepo,
   onAddLocalRepo,
 }: UseInboxTriageOptions) {
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<InboxFilter>('All');
+  const [filter, setFilter] = useState<InboxFilter>(() =>
+    readStoredValue(
+      'rh-inbox-status-filter',
+      ['All', 'Needs Review', 'Waiting', 'Approved', 'Starred'],
+      'All',
+    ),
+  );
   const [groupBy, setGroupBy] = useState<InboxGroupBy>(() =>
     readStoredValue('rh-inbox-group-by', ['repo', 'status', 'none'], 'repo'),
   );
@@ -127,6 +137,9 @@ export function useInboxTriage({
   );
   const [hideDrafts, setHideDrafts] = useState<boolean>(() =>
     readStoredBool('rh-inbox-hide-drafts', false),
+  );
+  const [hideBots, setHideBots] = useState<boolean>(() =>
+    readStoredBool('rh-inbox-hide-bots', false),
   );
   const [sizeFilter, setSizeFilter] = useState<PrSizeTier | null>(null);
   const [aiVerdictFilter, setAiVerdictFilter] =
@@ -143,11 +156,19 @@ export function useInboxTriage({
   useEffect(() => {
     setRepoFilter(null);
   }, [scope]);
+  useEffect(
+    () => writeStored('rh-inbox-status-filter', filter),
+    [filter],
+  );
   useEffect(() => writeStored('rh-inbox-group-by', groupBy), [groupBy]);
   useEffect(() => writeStored('rh-inbox-sort-by', sortBy), [sortBy]);
   useEffect(
     () => writeStored('rh-inbox-hide-drafts', String(hideDrafts)),
     [hideDrafts],
+  );
+  useEffect(
+    () => writeStored('rh-inbox-hide-bots', String(hideBots)),
+    [hideBots],
   );
   useEffect(
     () =>
@@ -189,6 +210,16 @@ export function useInboxTriage({
     }, 0);
   }, [prs, effectiveRepoFilter]);
 
+  const botCount = useMemo(() => {
+    const repoLower = effectiveRepoFilter?.toLowerCase() ?? null;
+    return prs.reduce((acc, pr) => {
+      if (repoLower && `${pr.owner}/${pr.repo}`.toLowerCase() !== repoLower) {
+        return acc;
+      }
+      return acc + (isBotPr(pr) ? 1 : 0);
+    }, 0);
+  }, [prs, effectiveRepoFilter]);
+
   const stackMap = useMemo(() => computePrStackMap(prs), [prs]);
 
   const basePrsForStatusCounts = useMemo(
@@ -198,10 +229,12 @@ export function useInboxTriage({
         statusFilter: 'All',
         repoFilter: effectiveRepoFilter,
         hideDrafts,
+        hideBots,
         sizeFilter,
         aiVerdictFilter,
+        viewerLogin,
       }),
-    [prs, effectiveRepoFilter, hideDrafts, sizeFilter, aiVerdictFilter],
+    [prs, effectiveRepoFilter, hideDrafts, hideBots, sizeFilter, aiVerdictFilter, viewerLogin],
   );
 
   const filterCounts = useMemo(() => {
@@ -213,12 +246,12 @@ export function useInboxTriage({
       Starred: 0,
     };
     for (const pr of basePrsForStatusCounts) {
-      const turnStatus = classifyPrTurnStatus(pr);
+      const turnStatus = classifyPrTurnStatus(pr, viewerLogin);
       counts[turnStatus] += 1;
       if (pr.localState?.starred) counts.Starred += 1;
     }
     return counts;
-  }, [basePrsForStatusCounts]);
+  }, [basePrsForStatusCounts, viewerLogin]);
 
   const availableFilters = useMemo(
     () =>
@@ -240,19 +273,23 @@ export function useInboxTriage({
       statusFilter: filter,
       repoFilter: effectiveRepoFilter,
       hideDrafts,
+      hideBots,
       sizeFilter,
       aiVerdictFilter,
+      viewerLogin,
     });
-    return sortInboxPrs(matched, sortBy);
+    return sortInboxPrs(matched, sortBy, viewerLogin);
   }, [
     prs,
     search,
     filter,
     effectiveRepoFilter,
     hideDrafts,
+    hideBots,
     sizeFilter,
     aiVerdictFilter,
     sortBy,
+    viewerLogin,
   ]);
 
   const filteredLocalTargets = useMemo(() => {
@@ -290,8 +327,8 @@ export function useInboxTriage({
   }, [localTargets, search, filter, aiVerdictFilter]);
 
   const groups = useMemo(
-    () => groupInboxPrs(filteredSorted, groupBy),
-    [filteredSorted, groupBy],
+    () => groupInboxPrs(filteredSorted, groupBy, viewerLogin),
+    [filteredSorted, groupBy, viewerLogin],
   );
   const visibleNavTargets = useMemo(
     () =>
@@ -302,18 +339,10 @@ export function useInboxTriage({
       }),
     [filteredLocalTargets, groups, collapsedGroups],
   );
-  const visibleOrderedPrs = useMemo(() => {
-    const expanded: InboxPullRequest[] = [];
-    const collapsed: InboxPullRequest[] = [];
-    for (const group of groups) {
-      if (group.key !== '__flat__' && collapsedGroups.has(group.key)) {
-        collapsed.push(...group.prs);
-      } else {
-        expanded.push(...group.prs);
-      }
-    }
-    return [...expanded, ...collapsed];
-  }, [groups, collapsedGroups]);
+  const autoAdvanceOrderedPrs = useMemo(
+    () => collectExpandedOrderedPrs(groups, collapsedGroups),
+    [groups, collapsedGroups],
+  );
 
   const isRepoGrouped =
     groupBy === 'repo' && groups.length > 0 && groups[0]?.key !== '__flat__';
@@ -333,6 +362,7 @@ export function useInboxTriage({
     groupBy !== 'repo' ||
     sortBy !== 'updated' ||
     hideDrafts ||
+    hideBots ||
     effectiveRepoFilter !== null;
 
   const hasAnyFilter =
@@ -340,6 +370,7 @@ export function useInboxTriage({
     Boolean(search.trim()) ||
     filter !== 'All' ||
     hideDrafts ||
+    hideBots ||
     sizeFilter !== null ||
     aiVerdictFilter !== null ||
     effectiveRepoFilter !== null;
@@ -349,6 +380,7 @@ export function useInboxTriage({
     setGroupBy('repo');
     setSortBy('updated');
     setHideDrafts(false);
+    setHideBots(false);
     setRepoFilter(null);
   }, [onChangeScope]);
 
@@ -357,6 +389,7 @@ export function useInboxTriage({
     setSearch('');
     setFilter('All');
     setHideDrafts(false);
+    setHideBots(false);
     setSizeFilter(null);
     setAiVerdictFilter(null);
     setRepoFilter(null);
@@ -425,6 +458,8 @@ export function useInboxTriage({
     setSortBy,
     hideDrafts,
     setHideDrafts,
+    hideBots,
+    setHideBots,
     sizeFilter,
     setSizeFilter,
     aiVerdictFilter,
@@ -436,6 +471,7 @@ export function useInboxTriage({
     repoLabelBySlug,
     effectiveRepoFilter,
     draftCount,
+    botCount,
     stackMap,
     filterCounts,
     availableFilters,
@@ -445,7 +481,8 @@ export function useInboxTriage({
     collapsedGroups,
     toggleGroupCollapsed,
     visibleNavTargets,
-    visibleOrderedPrs,
+    autoAdvanceOrderedPrs,
+    visibleOrderedPrs: autoAdvanceOrderedPrs,
     isRepoGrouped,
     showRepoEyebrow,
     unreviewedFiltered,

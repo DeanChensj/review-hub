@@ -9,6 +9,7 @@ import {
   ReviewActionPlan,
   ReviewHubConfig,
   ReviewSession,
+  ReviewSkillSelection,
   ReviewThread,
   StreamEvent,
   ToolTraceEntry,
@@ -25,7 +26,7 @@ import {
   prToPromptTarget,
   ReviewPromptTarget,
 } from './action-plan.js';
-import { DEFAULT_DELTA_RUBRIC_PROMPT } from './default-review-skill.js';
+import { buildDefaultDeltaRubricPrompt } from './default-review-skill.js';
 import {
   sanitizeUntrustedText,
   UNTRUSTED_INPUT_POLICY,
@@ -33,15 +34,15 @@ import {
 } from './prompt-security.js';
 import {
   consumeHarnessEventStream,
+  discoverRepoRulesWithDefaultFallback,
   resolveEffectiveModel,
   resolveHarnessDriver,
 } from './review-runner.js';
 import {
-  discoverRepoRules,
   DiscoverRepoRulesResult,
   toReviewContextSources,
 } from './rules.js';
-import { WorktreeManager } from './worktree.js';
+import { findLinkedRepoPath, WorktreeManager } from './worktree.js';
 
 export interface DeltaStatus {
   available: boolean;
@@ -128,6 +129,7 @@ export interface BuildDeltaVerifyPromptInput {
   threads: ReviewThread[];
   rules: DiscoverRepoRulesResult;
   maxDiffChars?: number;
+  minConfidence?: number;
 }
 
 const DEFAULT_MAX_DIFF_CHARS = 60_000;
@@ -203,12 +205,17 @@ export function buildDeltaVerifyPrompt(
     ? `${diffHeader}\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``
     : `${diffHeader}\n<untrusted_input source="pr_diff">\n\`\`\`diff\n${sanitizeUntrustedText(`${diffText}${diffNotice}`)}\n\`\`\`\n</untrusted_input>`;
 
+  const rawMinConf = input.minConfidence ?? DEFAULT_MIN_CONFIDENCE;
+  const minConfidence = Number.isFinite(rawMinConf)
+    ? Math.min(100, Math.max(0, Math.round(rawMinConf)))
+    : DEFAULT_MIN_CONFIDENCE;
+  const exampleConfidence = Math.max(minConfidence, 90);
   const parts = [
     `You are performing a strict, read-only **Delta Verify Fixes** re-review ${isLocal ? `on the local workspace (snapshot \`${target.headSha}\`)` : `in an isolated worktree checked out at the new HEAD \`${target.headSha}\``}.`,
     'Do NOT modify any files and do NOT run shell/terminal commands or tests (execution permissions are disabled; only read-only file/search tools are allowed).',
     isLocal ? '' : UNTRUSTED_INPUT_POLICY,
     metadataSection,
-    DEFAULT_DELTA_RUBRIC_PROMPT,
+    buildDefaultDeltaRubricPrompt(minConfidence),
     formatLinkedIssuesSection(target.linkedIssues, {
       maxTotalChars: 6_000,
       maxBodyChars: 1_500,
@@ -234,8 +241,8 @@ export function buildDeltaVerifyPrompt(
       '      "line": 42,',
       '      "side": "RIGHT",',
       '      "severity": "blocking | nit | style",',
-      '      "confidence": 90,',
-      '      "message": "Only remaining unfixed or newly introduced verified issues (confidence >= 80)."',
+      `      "confidence": ${exampleConfidence},`,
+      `      "message": "Only remaining unfixed or newly introduced verified issues (confidence >= ${minConfidence})."`,
       '    }',
       '  ],',
       '  "resolve_thread_ids": ["THREAD_ID_THAT_IS_VERIFIED_FIXED"]',
@@ -264,6 +271,7 @@ export interface VerifyFixesOptions {
   baseSha?: string;
   harnessId?: string;
   model?: string;
+  reviewSkill?: ReviewSkillSelection;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
 }
@@ -287,6 +295,7 @@ export interface VerifyLocalFixesOptions {
   diff: PullRequestDiff;
   harnessId?: string;
   model?: string;
+  reviewSkill?: ReviewSkillSelection;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
 }
@@ -387,24 +396,33 @@ export class DeltaVerifier {
       );
     }
 
-    const repoSlug = `${opts.owner}/${opts.repo}`;
     const wt = await this.worktrees.ensurePrWorktree({
       owner: opts.owner,
       repo: opts.repo,
       prNumber: opts.number,
       headSha: pr.headSha,
-      localRepoPath: this.config.linkedRepos[repoSlug],
+      localRepoPath: findLinkedRepoPath(
+        this.config.linkedRepos,
+        opts.owner,
+        opts.repo,
+        this.userHomeDir,
+      ),
     });
 
-    const rules = await discoverRepoRules({
-      worktreePath: wt.worktreePath,
-      changedFiles: deltaDiff.files.map((f) => f.path),
-      rubricGlobs: this.config.rubricGlobs,
-      includeUserLocal: this.config.discoverLocalContext ?? true,
-      userHomeDir: this.userHomeDir,
-      reviewHubHomeDir: this.reviewHubHomeDir,
-      extraSkillDirs: this.config.extraSkillDirs,
-    });
+    const { rules, warning: skillWarning } =
+      await discoverRepoRulesWithDefaultFallback(
+        {
+          worktreePath: wt.worktreePath,
+          changedFiles: deltaDiff.files.map((f) => f.path),
+          rubricGlobs: this.config.rubricGlobs,
+          includeUserLocal: this.config.discoverLocalContext ?? true,
+          userHomeDir: this.userHomeDir,
+          reviewHubHomeDir: this.reviewHubHomeDir,
+          extraSkillDirs: this.config.extraSkillDirs,
+        },
+        opts.reviewSkill,
+        this.config.defaultReviewSkill,
+      );
     const contextSources = toReviewContextSources(rules.files);
 
     const prompt = buildDeltaVerifyPrompt({
@@ -414,6 +432,7 @@ export class DeltaVerifier {
       fallbackToFullDiff,
       threads,
       rules,
+      minConfidence: this.config.minConfidence ?? DEFAULT_MIN_CONFIDENCE,
     });
 
     const priorSessions = this.store.listSessionsByPr(pr.id);
@@ -443,6 +462,14 @@ export class DeltaVerifier {
       harnessId: driver.id,
       ...(effectiveModel ? { model: effectiveModel } : {}),
     });
+    if (skillWarning) {
+      opts.onEvent?.({
+        type: 'session_warning',
+        sessionId: session.id,
+        prId: pr.id,
+        message: skillWarning,
+      });
+    }
 
     let externalSessionId: string | null =
       resumableSession?.externalSessionId ?? null;
@@ -450,7 +477,7 @@ export class DeltaVerifier {
     let fullText = '';
     let errorMessage: string | null = null;
     let toolTrace: ToolTraceEntry[] = [];
-    const warnings: string[] = [];
+    const warnings: string[] = skillWarning ? [skillWarning] : [];
     const forwardEvent = (ev: StreamEvent): void => {
       if (ev.type === 'session_model') {
         resolvedModel = ev.model;
@@ -665,15 +692,20 @@ export class DeltaVerifier {
     const activeDrafts = this.store
       .listDraftsByPr(target.id)
       .filter((d) => d.enabled);
-    const rules = await discoverRepoRules({
-      worktreePath: target.repoPath,
-      changedFiles: diff.files.map((f) => f.path),
-      rubricGlobs: this.config.rubricGlobs,
-      includeUserLocal: this.config.discoverLocalContext ?? true,
-      userHomeDir: this.userHomeDir,
-      reviewHubHomeDir: this.reviewHubHomeDir,
-      extraSkillDirs: this.config.extraSkillDirs,
-    });
+    const { rules, warning: skillWarning } =
+      await discoverRepoRulesWithDefaultFallback(
+        {
+          worktreePath: target.repoPath,
+          changedFiles: diff.files.map((f) => f.path),
+          rubricGlobs: this.config.rubricGlobs,
+          includeUserLocal: this.config.discoverLocalContext ?? true,
+          userHomeDir: this.userHomeDir,
+          reviewHubHomeDir: this.reviewHubHomeDir,
+          extraSkillDirs: this.config.extraSkillDirs,
+        },
+        opts.reviewSkill,
+        this.config.defaultReviewSkill,
+      );
     const contextSources = toReviewContextSources(rules.files);
 
     const prompt = buildDeltaVerifyPrompt({
@@ -684,6 +716,7 @@ export class DeltaVerifier {
       fallbackToFullDiff: true,
       threads: [],
       rules,
+      minConfidence: this.config.minConfidence ?? DEFAULT_MIN_CONFIDENCE,
     });
 
     const priorSessions = this.store.listSessionsByPr(target.id);
@@ -713,6 +746,14 @@ export class DeltaVerifier {
       harnessId: driver.id,
       ...(effectiveModel ? { model: effectiveModel } : {}),
     });
+    if (skillWarning) {
+      opts.onEvent?.({
+        type: 'session_warning',
+        sessionId: session.id,
+        prId: target.id,
+        message: skillWarning,
+      });
+    }
 
     let externalSessionId: string | null =
       resumableSession?.externalSessionId ?? null;
@@ -720,7 +761,7 @@ export class DeltaVerifier {
     let fullText = '';
     let errorMessage: string | null = null;
     let toolTrace: ToolTraceEntry[] = [];
-    const warnings: string[] = [];
+    const warnings: string[] = skillWarning ? [skillWarning] : [];
     const forwardEvent = (ev: StreamEvent): void => {
       if (ev.type === 'session_model') {
         resolvedModel = ev.model;

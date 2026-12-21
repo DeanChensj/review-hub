@@ -42,9 +42,10 @@ import {
 import {
   discoverRepoRules,
   DiscoverRepoRulesResult,
+  MissingReviewSkillError,
   toReviewContextSources,
 } from './rules.js';
-import { WorktreeManager } from './worktree.js';
+import { findLinkedRepoPath, WorktreeManager } from './worktree.js';
 
 export interface ReviewRunnerDependencies {
   forge: ForgeProvider;
@@ -65,6 +66,7 @@ export interface PreparedReviewContext {
   worktreePath: string;
   rules: DiscoverRepoRulesResult;
   perspective: ReviewPerspective;
+  warnings?: string[];
 }
 
 export interface PreparedPrContext {
@@ -73,6 +75,7 @@ export interface PreparedPrContext {
   threads: ReviewThread[];
   worktreePath: string;
   rules: DiscoverRepoRulesResult;
+  warnings?: string[];
 }
 
 export interface RunPrReviewOptions {
@@ -185,6 +188,7 @@ export interface ChatPullRequestOptions {
   harnessId?: string;
   model?: string;
   perspective?: ReviewPerspective;
+  reviewSkill?: ReviewSkillSelection;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
 }
@@ -195,6 +199,7 @@ export interface ChatLocalTargetOptions {
   question: string;
   harnessId?: string;
   model?: string;
+  reviewSkill?: ReviewSkillSelection;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
 }
@@ -258,6 +263,38 @@ export async function resolveHarnessDriver(
     );
   }
   return driver;
+}
+
+export async function discoverRepoRulesWithDefaultFallback(
+  opts: Omit<Parameters<typeof discoverRepoRules>[0], 'reviewSkill'>,
+  explicitReviewSkill: ReviewSkillSelection | undefined,
+  defaultReviewSkill: ReviewSkillSelection | undefined,
+): Promise<{ rules: DiscoverRepoRulesResult; warning?: string }> {
+  const effectiveSkill = explicitReviewSkill ?? defaultReviewSkill;
+  try {
+    const rules = await discoverRepoRules({
+      ...opts,
+      reviewSkill: effectiveSkill,
+    });
+    return { rules };
+  } catch (err) {
+    if (
+      err instanceof MissingReviewSkillError &&
+      !explicitReviewSkill &&
+      defaultReviewSkill?.mode === 'skill'
+    ) {
+      const reason = err.message;
+      const rules = await discoverRepoRules({
+        ...opts,
+        reviewSkill: { mode: 'auto' },
+      });
+      return {
+        rules,
+        warning: `Default review skill '${defaultReviewSkill.path}' could not be loaded (${reason}); fell back to auto discovery.`,
+      };
+    }
+    throw err;
+  }
 }
 
 export async function consumeHarnessEventStream(
@@ -376,6 +413,7 @@ export class ReviewRunner {
     repo: string;
     number: number;
     reviewSkill?: ReviewSkillSelection;
+    fallbackDefaultSkill?: boolean;
   }): Promise<PreparedPrContext> {
     const pr = await this.forge.getPullRequest(
       opts.owner,
@@ -393,8 +431,12 @@ export class ReviewRunner {
       this.forge.listReviewThreads(opts.owner, opts.repo, opts.number),
     ]);
 
-    const repoSlug = `${opts.owner}/${opts.repo}`;
-    const localRepoPath = this.config.linkedRepos[repoSlug];
+    const localRepoPath = findLinkedRepoPath(
+      this.config.linkedRepos,
+      opts.owner,
+      opts.repo,
+      this.userHomeDir,
+    );
     const wt = await this.worktrees.ensurePrWorktree({
       owner: opts.owner,
       repo: opts.repo,
@@ -403,7 +445,7 @@ export class ReviewRunner {
       localRepoPath,
     });
 
-    const rules = await discoverRepoRules({
+    const ruleOpts = {
       worktreePath: wt.worktreePath,
       changedFiles: diff.files.map((f) => f.path),
       rubricGlobs: this.config.rubricGlobs,
@@ -411,13 +453,24 @@ export class ReviewRunner {
       userHomeDir: this.userHomeDir,
       reviewHubHomeDir: this.reviewHubHomeDir,
       extraSkillDirs: this.config.extraSkillDirs,
-      reviewSkill:
-        opts.reviewSkill ??
-        resolveConfiguredReviewSkill(
-          this.config,
-          makePrRepoSkillKey(opts.owner, opts.repo),
-        ),
-    });
+    };
+    const configuredReviewSkill = resolveConfiguredReviewSkill(
+      this.config,
+      makePrRepoSkillKey(opts.owner, opts.repo),
+    );
+    const { rules, warning } = opts.fallbackDefaultSkill
+      ? await discoverRepoRulesWithDefaultFallback(
+          ruleOpts,
+          opts.reviewSkill,
+          configuredReviewSkill,
+        )
+      : {
+          rules: await discoverRepoRules({
+            ...ruleOpts,
+            reviewSkill: opts.reviewSkill ?? configuredReviewSkill,
+          }),
+          warning: undefined,
+        };
 
     return {
       pr,
@@ -425,19 +478,24 @@ export class ReviewRunner {
       threads,
       worktreePath: wt.worktreePath,
       rules,
+      ...(warning ? { warnings: [warning] } : {}),
     };
   }
 
   private async prepareLocalContext(
     target: LocalWorkspaceTarget,
     diff: PullRequestDiff,
-    opts: { allowEmptyDiff?: boolean; reviewSkill?: ReviewSkillSelection } = {},
+    opts: {
+      allowEmptyDiff?: boolean;
+      reviewSkill?: ReviewSkillSelection;
+      fallbackDefaultSkill?: boolean;
+    } = {},
   ): Promise<PreparedReviewContext> {
     if (!opts.allowEmptyDiff && diff.files.length === 0) {
       throw new Error('No local changes to review');
     }
 
-    const rules = await discoverRepoRules({
+    const ruleOpts = {
       worktreePath: target.repoPath,
       changedFiles: diff.files.map((f) => f.path),
       rubricGlobs: this.config.rubricGlobs,
@@ -445,13 +503,24 @@ export class ReviewRunner {
       userHomeDir: this.userHomeDir,
       reviewHubHomeDir: this.reviewHubHomeDir,
       extraSkillDirs: this.config.extraSkillDirs,
-      reviewSkill:
-        opts.reviewSkill ??
-        resolveConfiguredReviewSkill(
-          this.config,
-          makeLocalRepoSkillKey(target.workspaceId),
-        ),
-    });
+    };
+    const configuredReviewSkill = resolveConfiguredReviewSkill(
+      this.config,
+      makeLocalRepoSkillKey(target.workspaceId),
+    );
+    const { rules, warning } = opts.fallbackDefaultSkill
+      ? await discoverRepoRulesWithDefaultFallback(
+          ruleOpts,
+          opts.reviewSkill,
+          configuredReviewSkill,
+        )
+      : {
+          rules: await discoverRepoRules({
+            ...ruleOpts,
+            reviewSkill: opts.reviewSkill ?? configuredReviewSkill,
+          }),
+          warning: undefined,
+        };
 
     return {
       target: localToPromptTarget(target),
@@ -461,6 +530,7 @@ export class ReviewRunner {
       worktreePath: target.repoPath,
       rules,
       perspective: 'self',
+      ...(warning ? { warnings: [warning] } : {}),
     };
   }
 
@@ -492,6 +562,7 @@ export class ReviewRunner {
       diff,
       threads,
       rules,
+      minConfidence: this.config.minConfidence ?? DEFAULT_MIN_CONFIDENCE,
     });
 
     const session = this.store.createSession({
@@ -742,13 +813,17 @@ export class ReviewRunner {
           `Workspace directory unavailable for session '${opts.sessionId}' (${existing.prId})`,
         );
       }
-      const repoSlug = `${prRef.owner}/${prRef.repo}`;
       const wt = await this.worktrees.ensurePrWorktree({
         owner: prRef.owner,
         repo: prRef.repo,
         prNumber: prRef.number,
         headSha: existing.headSha,
-        localRepoPath: this.config.linkedRepos[repoSlug],
+        localRepoPath: findLinkedRepoPath(
+          this.config.linkedRepos,
+          prRef.owner,
+          prRef.repo,
+          this.userHomeDir,
+        ),
       });
       cwd = wt.worktreePath;
     }
@@ -757,6 +832,7 @@ export class ReviewRunner {
     const prompt = buildFollowUpPrompt({
       question: opts.question,
       currentDrafts,
+      minConfidence: this.config.minConfidence ?? DEFAULT_MIN_CONFIDENCE,
     });
 
     if (this.store.getSession(existing.id)?.status === 'running') {
@@ -1169,6 +1245,7 @@ export class ReviewRunner {
       rules,
       currentDrafts,
       question: cleanQuestion,
+      minConfidence: this.config.minConfidence ?? DEFAULT_MIN_CONFIDENCE,
     });
 
     const session = this.store.createSession({
@@ -1188,6 +1265,14 @@ export class ReviewRunner {
       harnessId: driver.id,
       ...(effectiveModel ? { model: effectiveModel } : {}),
     });
+    for (const message of ctx.warnings ?? []) {
+      opts.onEvent?.({
+        type: 'session_warning',
+        sessionId: session.id,
+        prId: target.id,
+        message,
+      });
+    }
 
     let externalSessionId: string | null = null;
     let resolvedModel: string | null = null;
@@ -1313,7 +1398,7 @@ export class ReviewRunner {
       answerMarkdown,
       actionPlan: parsed.actionPlan,
       drafts,
-      warnings: parsed.warnings,
+      warnings: [...(ctx.warnings ?? []), ...parsed.warnings],
     };
   }
 
@@ -1325,7 +1410,8 @@ export class ReviewRunner {
       owner: opts.owner,
       repo: opts.repo,
       number: opts.number,
-      reviewSkill: { mode: 'auto' },
+      reviewSkill: opts.reviewSkill,
+      fallbackDefaultSkill: true,
     });
     const ctx: PreparedReviewContext = {
       target: prToPromptTarget(prCtx.pr),
@@ -1335,6 +1421,7 @@ export class ReviewRunner {
       worktreePath: prCtx.worktreePath,
       rules: prCtx.rules,
       perspective: opts.perspective ?? 'peer',
+      ...(prCtx.warnings ? { warnings: prCtx.warnings } : {}),
     };
     const res = await this.chatContext(ctx, opts);
     return {
@@ -1354,7 +1441,8 @@ export class ReviewRunner {
     await this.resolveDriver(opts.harnessId);
     const ctx = await this.prepareLocalContext(opts.target, opts.diff, {
       allowEmptyDiff: true,
-      reviewSkill: { mode: 'auto' },
+      reviewSkill: opts.reviewSkill,
+      fallbackDefaultSkill: true,
     });
     return this.chatContext(ctx, opts);
   }

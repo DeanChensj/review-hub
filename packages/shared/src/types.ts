@@ -473,6 +473,12 @@ export const StreamEventSchema = z.discriminatedUnion('type', [
     session: ReviewSessionSchema,
   }),
   z.object({
+    type: z.literal('session_warning'),
+    sessionId: z.string(),
+    prId: z.string().optional(),
+    message: z.string(),
+  }),
+  z.object({
     type: z.literal('session_error'),
     sessionId: z.string(),
     error: z.string(),
@@ -491,6 +497,33 @@ export const StreamEventSchema = z.discriminatedUnion('type', [
   }),
 ]);
 export type StreamEvent = z.infer<typeof StreamEventSchema>;
+
+export const BatchProgressStatusSchema = z.enum([
+  'started',
+  'completed',
+  'failed',
+  'skipped',
+]);
+export type BatchProgressStatus = z.infer<typeof BatchProgressStatusSchema>;
+
+export const BatchProgressEventSchema = z.object({
+  type: z.literal('batch_progress'),
+  batchId: z.string(),
+  prId: z.string(),
+  status: BatchProgressStatusSchema,
+});
+export type BatchProgressEvent = z.infer<typeof BatchProgressEventSchema>;
+
+export const ResolvePrResponseSchema = z.object({
+  owner: z.string(),
+  repo: z.string(),
+  number: z.number().int().positive(),
+  pr: PullRequestDetailSchema,
+  localState: PrLocalStateSchema.nullable().optional(),
+  activeDraftCount: z.number().int().nonnegative().optional(),
+  hasNewCommits: z.boolean().optional(),
+});
+export type ResolvePrResponse = z.infer<typeof ResolvePrResponseSchema>;
 
 export const CustomAcpHarnessConfigSchema = z.object({
   id: z.string().min(1),

@@ -72,6 +72,25 @@ describe('shared schemas & PR ID helpers', () => {
     });
     expect(ev.type).toBe('text_delta');
 
+    const warningEv = StreamEventSchema.parse({
+      type: 'session_warning',
+      sessionId: 'sess-1',
+      prId: 'github:acme/app#1',
+      message: 'Default review skill missing; fell back to auto.',
+    });
+    expect(warningEv).toEqual({
+      type: 'session_warning',
+      sessionId: 'sess-1',
+      prId: 'github:acme/app#1',
+      message: 'Default review skill missing; fell back to auto.',
+    });
+    const warningNoPr = StreamEventSchema.parse({
+      type: 'session_warning',
+      sessionId: 'sess-2',
+      message: 'Fallback active.',
+    });
+    expect(warningNoPr.type).toBe('session_warning');
+
     const harness = HarnessInfoSchema.parse({
       id: 'codex',
       label: 'OpenAI Codex CLI',

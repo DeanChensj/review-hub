@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { LocalWorkspaceTarget, PullRequestDiff, ReviewHubConfig, StreamEvent } from '@review-hub/shared';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../config.js';
 import type { DeltaVerifier } from '../core/delta.js';
 import type { ReviewRunner } from '../core/review-runner.js';
@@ -548,7 +548,7 @@ describe('route concurrency, locking, and cancellation', () => {
       ),
     ).rejects.toMatchObject({ status: 409 });
 
-    // Batch review skips PR #10 (marked failed) and proceeds with PR #11
+    // Batch review skips PR #10 (emits status: 'skipped') and proceeds with PR #11
     const batchRes = makeRes();
     await handleInboxRoutes(
       ctx,
@@ -571,7 +571,7 @@ describe('route concurrency, locking, and cancellation', () => {
       type: 'batch_progress',
       batchId: (batchRes.body as { batchId: string }).batchId,
       prId: 'github:acme/app#10',
-      status: 'failed',
+      status: 'skipped',
     });
     expect(events).toContainEqual({
       type: 'batch_progress',
@@ -681,5 +681,276 @@ describe('route concurrency, locking, and cancellation', () => {
         makeRes().res,
       ),
     ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('hydrates POST /api/inbox/resolve-pr and batches active draft counts in inbox and local routes', async () => {
+    const prId1 = 'github:acme/app#42';
+    const prId2 = 'github:acme/app#43';
+    const localId1 = 'local:abcdef012345:11111111';
+    const localId2 = 'local:fedcba987654:22222222';
+
+    store.upsertPrState(prId1, {
+      lastReviewedSha: '1111111',
+      lastReviewedAt: '2026-12-20T00:00:00.000Z',
+      latestVerdict: 'Needs Work',
+    });
+    store.createDraft({
+      prId: prId1,
+      file: 'a.ts',
+      line: 1,
+      body: 'active draft',
+      source: 'human',
+      enabled: true,
+    });
+    store.createDraft({
+      prId: prId1,
+      file: 'a.ts',
+      line: 2,
+      body: 'disabled draft',
+      source: 'human',
+      enabled: false,
+    });
+    store.createDraft({
+      prId: localId1,
+      file: 'b.ts',
+      line: 3,
+      body: 'local draft',
+      source: 'human',
+      enabled: true,
+    });
+    store.upsertPrState(localId1, {
+      lastReviewedSha: 'snap-old',
+      lastReviewedAt: '2026-12-20T10:00:00.000Z',
+    });
+    store.upsertPrState(localId2, {
+      lastReviewedSha: 'snap-same',
+      lastReviewedAt: '2026-12-20T12:00:00.000Z',
+    });
+
+    const baseCtx = makeBaseContext(tmpHome, store);
+    const prSummary = async (number: number, headSha: string) => ({
+      ...(await baseCtx.forge.getPullRequest('acme', 'app', number)),
+      headSha,
+    });
+    const ctx = makeBaseContext(tmpHome, store, {
+      forge: {
+        ...baseCtx.forge,
+        parsePrUrl() {
+          return { owner: 'acme', repo: 'app', number: 42 };
+        },
+        async getPullRequest(owner, repo, number) {
+          const pr = await baseCtx.forge.getPullRequest(owner, repo, number);
+          return { ...pr, headSha: '9999999' };
+        },
+        async listReviewRequests() {
+          return [await prSummary(42, '9999999'), await prSummary(43, '2222222')];
+        },
+      },
+      localGit: {
+        ...baseCtx.localGit,
+        async discoverTargets(): Promise<LocalWorkspaceTarget[]> {
+          return [
+            {
+              id: localId1,
+              workspaceId: 'abcdef012345',
+              repoName: 'demo-a',
+              repoPath: '/tmp/demo-a',
+              isWorktree: false,
+              branch: 'feat/a',
+              baseRef: 'main',
+              baseSha: '1111111',
+              headSha: '2222222',
+              snapshotId: '',
+              diffMode: 'uncommitted',
+              availableDiffModes: ['uncommitted'],
+              aheadCount: 0,
+              dirtyFileCount: 1,
+              untrackedFileCount: 0,
+              additions: 1,
+              deletions: 0,
+              changedFiles: 1,
+              isDefaultBranch: false,
+              updatedAt: '2026-12-20T11:00:00.000Z',
+            },
+            {
+              id: localId2,
+              workspaceId: 'fedcba987654',
+              repoName: 'demo-b',
+              repoPath: '/tmp/demo-b',
+              isWorktree: false,
+              branch: 'feat/b',
+              baseRef: 'main',
+              baseSha: '1111111',
+              headSha: '2222222',
+              snapshotId: '',
+              diffMode: 'uncommitted',
+              availableDiffModes: ['uncommitted'],
+              aheadCount: 0,
+              dirtyFileCount: 1,
+              untrackedFileCount: 0,
+              additions: 1,
+              deletions: 0,
+              changedFiles: 1,
+              isDefaultBranch: false,
+              updatedAt: '2026-12-20T12:00:00.000Z',
+            },
+          ];
+        },
+      } as unknown as LocalGitSource,
+    });
+
+    const listDraftsSpy = vi.spyOn(store, 'listDraftsByPr');
+    const batchCountsSpy = vi.spyOn(store, 'getActiveDraftCountsByPrIds');
+
+    // GET /api/inbox uses batch draft count lookup instead of per-PR listDraftsByPr
+    const inboxRes = makeRes();
+    await handleInboxRoutes(
+      ctx,
+      'GET',
+      '/api/inbox',
+      new URL('http://127.0.0.1/api/inbox'),
+      makeReq(),
+      inboxRes.res,
+    );
+    expect(inboxRes.status).toBe(200);
+    expect(listDraftsSpy).not.toHaveBeenCalled();
+    expect(batchCountsSpy).toHaveBeenCalledWith([prId1, prId2]);
+    const inboxBody = inboxRes.body as {
+      prs: Array<{ id: string; activeDraftCount: number; hasNewCommits: boolean }>;
+    };
+    expect(inboxBody.prs[0]).toMatchObject({
+      id: prId1,
+      activeDraftCount: 1,
+      hasNewCommits: true,
+    });
+    expect(inboxBody.prs[1]).toMatchObject({
+      id: prId2,
+      activeDraftCount: 0,
+      hasNewCommits: false,
+    });
+
+    // POST /api/inbox/resolve-pr returns hydrated SQLite fields alongside pr
+    listDraftsSpy.mockClear();
+    batchCountsSpy.mockClear();
+    const resolveRes = makeRes();
+    await handleInboxRoutes(
+      ctx,
+      'POST',
+      '/api/inbox/resolve-pr',
+      new URL('http://127.0.0.1/api/inbox/resolve-pr'),
+      makeReq({ ref: 'https://github.com/acme/app/pull/42' }),
+      resolveRes.res,
+    );
+    expect(resolveRes.status).toBe(200);
+    expect(listDraftsSpy).not.toHaveBeenCalled();
+    expect(batchCountsSpy).toHaveBeenCalledWith([prId1]);
+    expect(resolveRes.body).toMatchObject({
+      owner: 'acme',
+      repo: 'app',
+      number: 42,
+      pr: { id: prId1, headSha: '9999999' },
+      localState: { prId: prId1, latestVerdict: 'Needs Work' },
+      activeDraftCount: 1,
+      hasNewCommits: true,
+    });
+
+    // GET /api/local/targets uses batch draft count lookup and computes L1 hasNewChanges via updatedAt > lastReviewedAt
+    listDraftsSpy.mockClear();
+    batchCountsSpy.mockClear();
+    const localRes = makeRes();
+    await handleLocalRoutes(
+      ctx,
+      'GET',
+      '/api/local/targets',
+      new URL('http://127.0.0.1/api/local/targets'),
+      makeReq(),
+      localRes.res,
+    );
+    expect(localRes.status).toBe(200);
+    expect(listDraftsSpy).not.toHaveBeenCalled();
+    expect(batchCountsSpy).toHaveBeenCalledWith([localId1, localId2]);
+    const localBody = localRes.body as {
+      targets: Array<{ id: string; activeDraftCount: number; hasNewChanges: boolean }>;
+    };
+    expect(localBody.targets[0]).toMatchObject({
+      id: localId1,
+      activeDraftCount: 1,
+      hasNewChanges: true,
+    });
+    expect(localBody.targets[1]).toMatchObject({
+      id: localId2,
+      activeDraftCount: 0,
+      hasNewChanges: false,
+    });
+  });
+
+  it('reuses getCachedViewerLogin() in PR routes and falls back to checkAuth() when missing or null', async () => {
+    const baseCtx = makeBaseContext(tmpHome, store);
+    let cachedLogin: string | null = null;
+    const checkAuthSpy = vi.fn(async () => ({
+      authenticated: true,
+      username: 'alice',
+      host: 'github.com',
+    }));
+    const seenPerspectives: Array<string | undefined> = [];
+
+    const cachedForge = {
+      ...baseCtx.forge,
+      checkAuth: checkAuthSpy,
+      getCachedViewerLogin() {
+        return cachedLogin;
+      },
+      async getPullRequest(owner: string, repo: string, number: number) {
+        const pr = await baseCtx.forge.getPullRequest(owner, repo, number);
+        cachedLogin = 'bob';
+        return pr;
+      },
+    } as ForgeProvider;
+
+    const ctx = makeBaseContext(tmpHome, store, {
+      forge: cachedForge,
+      runner: {
+        ...baseCtx.runner,
+        async reviewPullRequest(opts) {
+          seenPerspectives.push(opts.perspective);
+          return {} as never;
+        },
+      } as unknown as ReviewRunner,
+    });
+
+    const getRes = makeRes();
+    await handlePrRoutes(ctx, 'GET', '/api/prs/acme/app/9', makeReq(), getRes.res);
+    expect(getRes.status).toBe(200);
+    expect(checkAuthSpy).not.toHaveBeenCalled();
+    expect((getRes.body as { capabilities: { canApprove: boolean; defaultPerspective: string } }).capabilities).toMatchObject({
+      canApprove: false,
+      defaultPerspective: 'self',
+    });
+
+    const reviewRes = makeRes();
+    await handlePrRoutes(ctx, 'POST', '/api/prs/acme/app/9/review', makeReq({}), reviewRes.res);
+    expect(reviewRes.status).toBe(202);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(checkAuthSpy).not.toHaveBeenCalled();
+    expect(seenPerspectives).toEqual(['self']);
+
+    // Falls back to checkAuth() when getCachedViewerLogin() returns null
+    const nullCachedCtx = makeBaseContext(tmpHome, store, {
+      forge: {
+        ...baseCtx.forge,
+        checkAuth: checkAuthSpy,
+        getCachedViewerLogin() {
+          return null;
+        },
+      } as ForgeProvider,
+    });
+    const fallbackRes = makeRes();
+    await handlePrRoutes(nullCachedCtx, 'GET', '/api/prs/acme/app/9', makeReq(), fallbackRes.res);
+    expect(fallbackRes.status).toBe(200);
+    expect(checkAuthSpy).toHaveBeenCalledTimes(1);
+    expect((fallbackRes.body as { capabilities: { canApprove: boolean; defaultPerspective: string } }).capabilities).toMatchObject({
+      canApprove: true,
+      defaultPerspective: 'peer',
+    });
   });
 });

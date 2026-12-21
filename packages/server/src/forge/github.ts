@@ -851,6 +851,7 @@ export class GitHubForgeProvider implements ForgeProvider {
   private readonly fetchFn: typeof fetch;
   private readonly execFileFn: ExecFileFn;
   private cachedToken: string | null;
+  private cachedViewerLogin: string | null = null;
 
   constructor(opts: GitHubForgeProviderOptions = {}) {
     this.host = opts.host ?? 'github.com';
@@ -883,6 +884,9 @@ export class GitHubForgeProvider implements ForgeProvider {
   async getToken(forceRefresh = false): Promise<string> {
     if (this.cachedToken && !forceRefresh) {
       return this.cachedToken;
+    }
+    if (forceRefresh) {
+      this.cachedViewerLogin = null;
     }
 
     const args = ['auth', 'token'];
@@ -980,18 +984,24 @@ export class GitHubForgeProvider implements ForgeProvider {
     return response.text();
   }
 
+  getCachedViewerLogin(): string | null {
+    return this.cachedViewerLogin;
+  }
+
   async checkAuth(): Promise<ForgeAuthStatus> {
     try {
       await this.getToken(false);
       const data = await this.graphql<{ viewer: { login: string } }>(
         'query ViewerLogin { viewer { login } }',
       );
+      this.cachedViewerLogin = data.viewer.login || null;
       return {
         authenticated: true,
         username: data.viewer.login,
         host: this.host,
       };
     } catch (err) {
+      this.cachedViewerLogin = null;
       return {
         authenticated: false,
         host: this.host,
@@ -1036,6 +1046,7 @@ export class GitHubForgeProvider implements ForgeProvider {
     });
 
     const viewerLogin = data.viewer.login;
+    this.cachedViewerLogin = viewerLogin || null;
     const results: PullRequestSummary[] = [];
 
     for (const node of data.search.nodes) {
@@ -1229,6 +1240,7 @@ export class GitHubForgeProvider implements ForgeProvider {
     }>(GET_PR_DETAIL_QUERY, { owner, repo, number });
 
     const pr = data.repository?.pullRequest;
+    this.cachedViewerLogin = data.viewer.login || null;
     if (!pr) {
       throw new Error(`Pull request ${owner}/${repo}#${number} not found`);
     }
@@ -1440,6 +1452,7 @@ export class GitHubForgeProvider implements ForgeProvider {
     }>(GET_VIEWER_PENDING_REVIEWS_QUERY, { owner, repo, number });
 
     const pr = data.repository?.pullRequest;
+    this.cachedViewerLogin = data.viewer.login || null;
     if (!pr) {
       throw new Error(`Pull request ${owner}/${repo}#${number} not found`);
     }

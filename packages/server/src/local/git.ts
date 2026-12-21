@@ -19,6 +19,8 @@ const UNBORN_SHA = '0000000000000000000000000000000000000000';
 const EMPTY_TREE_SHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const MAX_UNTRACKED_BYTES = 512 * 1024;
 const BINARY_SNIFF_BYTES = 8 * 1024;
+const MAX_MTIME_STAT_FILES = 200;
+const MTIME_STAT_CONCURRENCY = 16;
 const VALID_GIT_REF_REGEX = /^[A-Za-z0-9._/@-]+$/;
 
 export interface LocalGitSourceOptions {
@@ -132,16 +134,28 @@ export function computeLocalTargetId(
   return `local:${workspaceId}:${sha256Hex(branch).slice(0, 8)}`;
 }
 
-export function parseGitStatusPorcelainZ(stdout: string): ParsedGitStatus {
+interface DetailedParsedGitStatus {
+  status: ParsedGitStatus;
+  dirtyPaths: string[];
+  stagedPaths: string[];
+}
+
+function parseGitStatusPorcelainZDetailed(
+  stdout: string,
+): DetailedParsedGitStatus {
   const tokens = stdout.split('\0');
   let dirtyFileCount = 0;
   const untrackedFiles: string[] = [];
+  const dirtyPaths: string[] = [];
+  const stagedPaths: string[] = [];
 
   for (let i = 0; i < tokens.length; i++) {
     const entry = tokens[i];
     if (!entry || entry.length < 3) {
       continue;
     }
+    const x = entry[0] ?? ' ';
+    const y = entry[1] ?? ' ';
     const xy = entry.slice(0, 2);
     const filePath = entry.slice(3);
 
@@ -157,14 +171,28 @@ export function parseGitStatusPorcelainZ(stdout: string): ParsedGitStatus {
     }
 
     dirtyFileCount += 1;
+    if (filePath) {
+      dirtyPaths.push(filePath);
+      if (x !== ' ' && x !== '?') {
+        stagedPaths.push(filePath);
+      }
+    }
 
     // Renamed / copied entries emit a second NUL-terminated path token (original path).
-    if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') {
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
       i += 1;
     }
   }
 
-  return { dirtyFileCount, untrackedFiles };
+  return {
+    status: { dirtyFileCount, untrackedFiles },
+    dirtyPaths,
+    stagedPaths,
+  };
+}
+
+export function parseGitStatusPorcelainZ(stdout: string): ParsedGitStatus {
+  return parseGitStatusPorcelainZDetailed(stdout).status;
 }
 
 export function parseWorktreeListPorcelain(stdout: string): string[] {
@@ -479,11 +507,108 @@ export class LocalGitSource {
     ].join('\n');
   }
 
+  private async resolveWorktreeUpdatedAt(
+    canonicalPath: string,
+    gitDir: string,
+    unborn: boolean,
+    relPaths: string[],
+  ): Promise<string> {
+    const rootWithSep = canonicalPath.endsWith(path.sep)
+      ? canonicalPath
+      : `${canonicalPath}${path.sep}`;
+    const uniquePaths = Array.from(new Set(relPaths)).slice(
+      0,
+      MAX_MTIME_STAT_FILES,
+    );
+
+    const statMaxPromise = (async (): Promise<number | null> => {
+      let maxMs: number | null = null;
+      for (let i = 0; i < uniquePaths.length; i += MTIME_STAT_CONCURRENCY) {
+        const batch = uniquePaths.slice(i, i + MTIME_STAT_CONCURRENCY);
+        const results = await Promise.all(
+          batch.map(async (relPath) => {
+            const fullPath = path.resolve(canonicalPath, relPath);
+            if (!fullPath.startsWith(rootWithSep)) {
+              return null;
+            }
+            try {
+              const stat = await fs.lstat(fullPath);
+              return Number.isFinite(stat.mtimeMs) ? stat.mtimeMs : null;
+            } catch (err) {
+              if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+                return null;
+              }
+              const dirPath = path.dirname(fullPath);
+              if (dirPath !== canonicalPath && !dirPath.startsWith(rootWithSep)) {
+                return null;
+              }
+              try {
+                const dirStat = await fs.lstat(dirPath);
+                return Number.isFinite(dirStat.mtimeMs)
+                  ? dirStat.mtimeMs
+                  : null;
+              } catch {
+                return null;
+              }
+            }
+          }),
+        );
+        for (const ms of results) {
+          if (ms !== null && (maxMs === null || ms > maxMs)) {
+            maxMs = ms;
+          }
+        }
+      }
+      return maxMs;
+    })();
+
+    const commitMsPromise = unborn
+      ? Promise.resolve<number | null>(null)
+      : this.gitTry(canonicalPath, ['log', '-1', '--format=%cI']).then((raw) => {
+          const trimmed = raw?.trim();
+          if (!trimmed) return null;
+          const parsed = Date.parse(trimmed);
+          return Number.isFinite(parsed) ? parsed : null;
+        });
+
+    const [maxMtimeMs, commitMs] = await Promise.all([
+      statMaxPromise,
+      commitMsPromise,
+    ]);
+
+    let bestMs: number | null = null;
+    if (maxMtimeMs !== null) {
+      bestMs = maxMtimeMs;
+    }
+    if (commitMs !== null && (bestMs === null || commitMs > bestMs)) {
+      bestMs = commitMs;
+    }
+
+    if (bestMs !== null) {
+      return new Date(bestMs).toISOString();
+    }
+
+    // Avoid fluctuating timestamps on empty unborn repos (prevents sticky hasNewChanges).
+    for (const fallbackPath of [path.join(gitDir, 'HEAD'), canonicalPath]) {
+      try {
+        const stat = await fs.lstat(fallbackPath);
+        if (Number.isFinite(stat.mtimeMs)) {
+          return new Date(stat.mtimeMs).toISOString();
+        }
+      } catch {
+        // Try next fallback
+      }
+    }
+
+    return new Date().toISOString();
+  }
+
   private async inspectWorktreeMeta(
     repoPath: string,
     opts: InspectWorktreeOptions = {},
   ): Promise<{
     canonicalPath: string;
+    gitDir: string;
     repoName: string;
     isWorktree: boolean;
     branch: string;
@@ -494,6 +619,8 @@ export class LocalGitSource {
     baseSha: string;
     aheadCount: number;
     status: ParsedGitStatus;
+    dirtyPaths: string[];
+    stagedPaths: string[];
     availableDiffModes: LocalDiffMode[];
     effectiveMode: LocalDiffMode;
     workspaceId: string;
@@ -566,7 +693,8 @@ export class LocalGitSource {
       aheadCount = Number.isFinite(parsedCount) && parsedCount > 0 ? parsedCount : 0;
     }
 
-    const status = parseGitStatusPorcelainZ(statusOut);
+    const { status, dirtyPaths, stagedPaths } =
+      parseGitStatusPorcelainZDetailed(statusOut);
     const availableDiffModes: LocalDiffMode[] =
       !isDefaultBranch && aheadCount > 0
         ? ['branch', 'uncommitted']
@@ -586,6 +714,7 @@ export class LocalGitSource {
 
     return {
       canonicalPath,
+      gitDir,
       repoName,
       isWorktree,
       branch,
@@ -596,6 +725,8 @@ export class LocalGitSource {
       baseSha,
       aheadCount,
       status,
+      dirtyPaths,
+      stagedPaths,
       availableDiffModes,
       effectiveMode,
       workspaceId,
@@ -623,7 +754,20 @@ export class LocalGitSource {
       numstatArgs = ['diff', '--no-color', '--no-ext-diff', '--numstat', '-M', '--cached', '--'];
     }
 
-    const numstatRaw = (await this.gitTry(meta.canonicalPath, numstatArgs)) ?? '';
+    const mtimeCandidates =
+      meta.effectiveMode === 'staged'
+        ? meta.stagedPaths
+        : [...meta.dirtyPaths, ...meta.status.untrackedFiles];
+    const [numstatRawRaw, updatedAt] = await Promise.all([
+      this.gitTry(meta.canonicalPath, numstatArgs),
+      this.resolveWorktreeUpdatedAt(
+        meta.canonicalPath,
+        meta.gitDir,
+        meta.unborn,
+        mtimeCandidates,
+      ),
+    ]);
+    const numstatRaw = numstatRawRaw ?? '';
     const numstat = parseGitNumstat(numstatRaw);
     const untrackedInScope =
       meta.effectiveMode === 'staged' ? 0 : meta.status.untrackedFiles.length;
@@ -648,7 +792,7 @@ export class LocalGitSource {
       deletions: numstat.deletions,
       changedFiles: numstat.trackedFiles + untrackedInScope,
       isDefaultBranch: meta.isDefaultBranch,
-      updatedAt: new Date().toISOString(),
+      updatedAt,
     };
   }
 
@@ -709,6 +853,7 @@ export class LocalGitSource {
     const meta = await this.inspectWorktreeMeta(repoPath, opts);
     const {
       canonicalPath,
+      gitDir,
       repoName,
       isWorktree,
       branch,
@@ -719,11 +864,24 @@ export class LocalGitSource {
       baseSha,
       aheadCount,
       status,
+      dirtyPaths,
+      stagedPaths,
       availableDiffModes,
       effectiveMode,
       workspaceId,
       id,
     } = meta;
+
+    const mtimeCandidates =
+      effectiveMode === 'staged'
+        ? stagedPaths
+        : [...dirtyPaths, ...status.untrackedFiles];
+    const updatedAtPromise = this.resolveWorktreeUpdatedAt(
+      canonicalPath,
+      gitDir,
+      unborn,
+      mtimeCandidates,
+    );
 
     let trackedDiff = '';
     if (effectiveMode === 'branch') {
@@ -785,6 +943,7 @@ export class LocalGitSource {
       `${effectiveMode}\0${baseSha}\0${headSha}\0${rawDiff}`,
     ).slice(0, 16);
 
+    const updatedAt = await updatedAtPromise;
     const target: LocalWorkspaceTarget = {
       id,
       workspaceId,
@@ -805,7 +964,7 @@ export class LocalGitSource {
       deletions,
       changedFiles: files.length,
       isDefaultBranch,
-      updatedAt: new Date().toISOString(),
+      updatedAt,
     };
 
     const diff: PullRequestDiff = {

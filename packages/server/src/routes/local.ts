@@ -5,6 +5,7 @@ import {
   LocalDiffMode,
   LocalDiffModeSchema,
   LocalWorkspaceTarget,
+  type PrLocalState,
   renderHtmlReviewReport,
   ReviewCapabilities,
   ReviewSkillSelectionSchema,
@@ -149,21 +150,45 @@ async function refreshLocalWorkspaceIndex(
   return allTargets.filter((target) => target.changedFiles > 0);
 }
 
+function hasLocalTargetChanges(
+  localState: PrLocalState | null,
+  target: LocalWorkspaceTarget,
+): boolean {
+  if (!localState?.lastReviewedSha) {
+    return false;
+  }
+  if (target.snapshotId) {
+    return computeDeltaStatus(localState, target.snapshotId).available;
+  }
+  if (localState.lastReviewedAt && target.updatedAt) {
+    const updatedMs = Date.parse(target.updatedAt);
+    const reviewedMs = Date.parse(localState.lastReviewedAt);
+    if (Number.isFinite(updatedMs) && Number.isFinite(reviewedMs)) {
+      return updatedMs > reviewedMs;
+    }
+  }
+  return false;
+}
+
 function enrichLocalTargets(
   ctx: RouteContext,
   targets: LocalWorkspaceTarget[],
   pinnedWorkspaceIds: Set<string>,
 ) {
-  const states = ctx.store.listPrStates(targets.map((t) => t.id));
+  if (targets.length === 0) {
+    return [];
+  }
+  const targetIds = targets.map((t) => t.id);
+  const states = ctx.store.listPrStates(targetIds);
   const stateMap = new Map(states.map((s) => [s.prId, s]));
+  const draftCounts = ctx.store.getActiveDraftCountsByPrIds(targetIds);
   return targets.map((target) => {
     const localState = stateMap.get(target.id) ?? null;
-    const drafts = ctx.store.listDraftsByPr(target.id);
     return {
       ...target,
       localState,
-      activeDraftCount: drafts.filter((d) => d.enabled).length,
-      hasNewChanges: computeDeltaStatus(localState, target.snapshotId).available,
+      activeDraftCount: draftCounts.get(target.id) ?? 0,
+      hasNewChanges: hasLocalTargetChanges(localState, target),
       pinned: pinnedWorkspaceIds.has(target.workspaceId),
     };
   });

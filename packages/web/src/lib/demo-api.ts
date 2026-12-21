@@ -19,8 +19,8 @@ import {
   PrReviewState,
   PublishReviewAction,
   PublishReviewResult,
-  PullRequestDetail,
   resolveConfiguredReviewSkill,
+  ResolvePrResponse,
   ReviewContextSource,
   ReviewHubConfig,
   ReviewSession,
@@ -268,18 +268,23 @@ export async function demoRemoveWatchedRepo(
   return { removed: `${owner}/${repo}`, watchedRepos: [...state.watchedRepos] };
 }
 
-export async function demoResolvePrRef(_ref: string): Promise<{
-  owner: string;
-  repo: string;
-  number: number;
-  pr: PullRequestDetail;
-}> {
+export async function demoResolvePrRef(_ref: string): Promise<ResolvePrResponse> {
   const first = getState().dataset.prs[0]!;
+  const hasNewCommits = Boolean(
+    first.localState?.lastReviewedSha &&
+      first.localState.lastReviewedSha.toLowerCase() !==
+        first.pr.headSha.toLowerCase(),
+  );
   return {
     owner: first.pr.owner,
     repo: first.pr.repo,
     number: first.pr.number,
     pr: first.pr,
+    localState: first.localState ? { ...first.localState } : null,
+    activeDraftCount: first.drafts.filter(
+      (d) => (d.status === 'active' || d.status === 'disabled') && d.enabled,
+    ).length,
+    hasNewCommits,
   };
 }
 

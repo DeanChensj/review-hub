@@ -1,4 +1,4 @@
-import { BookOpen, GitBranch, Star, X } from 'lucide-react';
+import { BookOpen, GitBranch, MessageSquareText, Star, X } from 'lucide-react';
 import React from 'react';
 import type { InboxLocalTarget } from '../../lib/api.js';
 import { computePrSize, formatRelativeTime } from '../../lib/format-meta.js';
@@ -62,6 +62,7 @@ export const InboxLocalCard: React.FC<InboxLocalCardProps> = ({
 
   return (
     <div
+      data-pr-id={target.id}
       onClick={() => onSelect(target)}
       role="button"
       tabIndex={0}
@@ -200,6 +201,16 @@ export const InboxLocalCard: React.FC<InboxLocalCardProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {target.activeDraftCount > 0 && (
+            <span
+              title={`${target.activeDraftCount} active private draft${target.activeDraftCount === 1 ? '' : 's'}`}
+              aria-label={`${target.activeDraftCount} draft${target.activeDraftCount === 1 ? '' : 's'}`}
+              className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] tabular-nums text-[var(--rh-muted)]"
+            >
+              <MessageSquareText className="h-2.5 w-2.5" aria-hidden="true" />
+              {target.activeDraftCount}
+            </span>
+          )}
           {target.hasNewChanges && (
             <span
               title="Local changes detected since last review"

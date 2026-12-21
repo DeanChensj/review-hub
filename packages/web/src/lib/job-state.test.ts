@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyBatchProgressEvent,
+  applyBatchProgressToPrJob,
   createEmptyPrJobState,
   deriveJobStatusByPrId,
   hydrateJobsFromActiveList,
@@ -381,5 +382,117 @@ describe('job-state helpers', () => {
       replacedHydrated,
     );
     expect(cliDefaultHydrated['o/r#1']?.model).toBeNull();
+  });
+
+  it('tracks skipped batch PRs cleanly and finishes batch without marking running jobs failed', () => {
+    const initial = {
+      batchId: 'b-2',
+      total: 2,
+      completedPrIds: [],
+      failedPrIds: [],
+      skippedPrIds: [],
+      prIds: ['o/r#1', 'o/r#2'],
+    };
+
+    const skipped = applyBatchProgressEvent(initial, {
+      batchId: 'b-2',
+      prId: 'o/r#1',
+      status: 'skipped',
+    });
+    expect(skipped.skippedCount).toBe(1);
+    expect(skipped.completedCount).toBe(0);
+    expect(skipped.failedCount).toBe(0);
+    expect(skipped.finished).toBe(false);
+
+    // Duplicate skipped event is idempotent
+    const dupSkipped = applyBatchProgressEvent(skipped.next, {
+      batchId: 'b-2',
+      prId: 'o/r#1',
+      status: 'skipped',
+    });
+    expect(dupSkipped.skippedCount).toBe(1);
+    expect(dupSkipped.finished).toBe(false);
+
+    const completed = applyBatchProgressEvent(dupSkipped.next, {
+      batchId: 'b-2',
+      prId: 'o/r#2',
+      status: 'completed',
+    });
+    expect(completed.completedCount).toBe(1);
+    expect(completed.skippedCount).toBe(1);
+    expect(completed.failedCount).toBe(0);
+    expect(completed.finished).toBe(true);
+  });
+
+  it('does not overwrite active running PR jobs on skipped or already-running batch_progress events', () => {
+    const runningReview = {
+      ...createEmptyPrJobState('o/r#1'),
+      status: 'running' as const,
+      kind: 'review' as const,
+      jobId: 'manual-job-1',
+      isReviewRunning: true,
+    };
+
+    expect(
+      applyBatchProgressToPrJob(runningReview, {
+        batchId: 'b-3',
+        prId: 'o/r#1',
+        status: 'skipped',
+      }),
+    ).toBe(runningReview);
+
+    // Failed event with an already-running message leaves live job untouched
+    expect(
+      applyBatchProgressToPrJob(runningReview, {
+        batchId: 'b-3',
+        prId: 'o/r#1',
+        status: 'failed',
+        error: 'A review job is already running for this PR',
+      }),
+    ).toBe(runningReview);
+
+    // Failed event for a different jobId leaves live manual review untouched
+    expect(
+      applyBatchProgressToPrJob(runningReview, {
+        batchId: 'b-3',
+        prId: 'o/r#1',
+        status: 'failed',
+      }),
+    ).toBe(runningReview);
+
+    // Genuine batch failure still transitions to failed
+    const batchRunning = {
+      ...createEmptyPrJobState('o/r#2'),
+      status: 'running' as const,
+      kind: 'batch' as const,
+      jobId: 'b-3:o/r#2:0:abcd',
+      isReviewRunning: true,
+    };
+    expect(
+      applyBatchProgressToPrJob(batchRunning, {
+        batchId: 'b-3',
+        prId: 'o/r#2',
+        status: 'failed',
+      }),
+    ).toMatchObject({
+      status: 'failed',
+      isReviewRunning: false,
+      lastError: 'Batch review failed',
+    });
+
+    // Live chat/crosscheck job is never clobbered by batch failure
+    const runningChat = {
+      ...createEmptyPrJobState('o/r#3'),
+      status: 'running' as const,
+      kind: 'chat' as const,
+      isChatRunning: true,
+    };
+    expect(
+      applyBatchProgressToPrJob(runningChat, {
+        batchId: 'b-3',
+        prId: 'o/r#3',
+        status: 'failed',
+      }),
+    ).toBe(runningChat);
   });
 });

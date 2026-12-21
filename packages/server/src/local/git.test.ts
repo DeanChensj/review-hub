@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   assertValidGitRef,
   LocalGitSource,
@@ -293,5 +293,127 @@ describe('LocalGitSource', () => {
     const unbornSummary = await source.inspectWorktreeSummary(unbornDir, { mode: 'uncommitted' });
     expect(unbornSummary.changedFiles).toBe(1);
     expect(unbornSummary.additions).toBe(1);
+  });
+
+  it('computes real updatedAt from dirty file mtime and commit date fallback', async () => {
+    const repoDir = path.join(tmpRoot, 'mtime-repo');
+    await fs.mkdir(repoDir, { recursive: true });
+    await execFile('git', ['init', '-b', 'main', repoDir]);
+    await execFile('git', ['-C', repoDir, 'config', 'user.email', 't@example.com']);
+    await execFile('git', ['-C', repoDir, 'config', 'user.name', 'Tester']);
+    await fs.writeFile(path.join(repoDir, 'index.ts'), 'export const x = 1;\n');
+    await execFile('git', ['-C', repoDir, 'add', '.']);
+    const commitIso = '2025-05-01T12:00:00Z';
+    await execFile('git', ['-C', repoDir, 'commit', '-m', 'init'], {
+      env: {
+        ...process.env,
+        GIT_AUTHOR_DATE: commitIso,
+        GIT_COMMITTER_DATE: commitIso,
+      },
+    });
+
+    // Clean repo falls back to commit timestamp (not Date.now())
+    const cleanSummary = await source.inspectWorktreeSummary(repoDir);
+    expect(cleanSummary.updatedAt).toBe('2025-05-01T12:00:00.000Z');
+    expect(cleanSummary.snapshotId).toBe('');
+
+    // Dirty/untracked file with newer mtime updates updatedAt
+    const dirtyPath = path.join(repoDir, 'dirty.ts');
+    const dirtyDate = new Date('2025-06-15T08:30:45.250Z');
+    await fs.writeFile(dirtyPath, 'export const y = 2;\n');
+    await fs.utimes(dirtyPath, dirtyDate, dirtyDate);
+
+    const dirtySummary = await source.inspectWorktreeSummary(repoDir);
+    expect(dirtySummary.updatedAt).toBe('2025-06-15T08:30:45.250Z');
+    expect(dirtySummary.snapshotId).toBe('');
+
+    const fullInspect = await source.inspectWorktree(repoDir);
+    expect(fullInspect.target.updatedAt).toBe('2025-06-15T08:30:45.250Z');
+
+    // Older dirty file mtime does not mask a newer HEAD commit timestamp
+    const oldDirtyDate = new Date('2025-04-01T00:00:00.000Z');
+    await fs.utimes(dirtyPath, oldDirtyDate, oldDirtyDate);
+    const oldDirtySummary = await source.inspectWorktreeSummary(repoDir);
+    expect(oldDirtySummary.updatedAt).toBe('2025-05-01T12:00:00.000Z');
+
+    // Empty unborn repo falls back to stable .git/HEAD mtime across repeated calls
+    const emptyUnbornDir = path.join(tmpRoot, 'empty-unborn');
+    await fs.mkdir(emptyUnbornDir, { recursive: true });
+    await execFile('git', ['init', '-b', 'main', emptyUnbornDir]);
+    const headDate = new Date('2025-03-10T09:15:30.000Z');
+    await fs.utimes(path.join(emptyUnbornDir, '.git', 'HEAD'), headDate, headDate);
+    const emptySummary1 = await source.inspectWorktreeSummary(emptyUnbornDir);
+    await new Promise((r) => setTimeout(r, 25));
+    const emptySummary2 = await source.inspectWorktreeSummary(emptyUnbornDir);
+    expect(emptySummary1.updatedAt).toBe('2025-03-10T09:15:30.000Z');
+    expect(emptySummary2.updatedAt).toBe(emptySummary1.updatedAt);
+  });
+
+  it('ignores unstaged mtime in staged mode, bumps updatedAt for deleted files via parent dir, and caps stat calls at 200', async () => {
+    const repoDir = path.join(tmpRoot, 'edge-mtime-repo');
+    const subDir = path.join(repoDir, 'sub');
+    await fs.mkdir(subDir, { recursive: true });
+    await execFile('git', ['init', '-b', 'main', repoDir]);
+    await execFile('git', ['-C', repoDir, 'config', 'user.email', 't@example.com']);
+    await execFile('git', ['-C', repoDir, 'config', 'user.name', 'Tester']);
+    await fs.writeFile(path.join(repoDir, 'staged.ts'), 'export const s = 1;\n');
+    await fs.writeFile(path.join(repoDir, 'unstaged.ts'), 'export const u = 1;\n');
+    await fs.writeFile(path.join(subDir, 'victim.ts'), 'export const v = 1;\n');
+    await execFile('git', ['-C', repoDir, 'add', '.']);
+    const commitIso = '2025-05-01T12:00:00Z';
+    await execFile('git', ['-C', repoDir, 'commit', '-m', 'init'], {
+      env: {
+        ...process.env,
+        GIT_AUTHOR_DATE: commitIso,
+        GIT_COMMITTER_DATE: commitIso,
+      },
+    });
+
+    // Staged file older than unstaged-only modification; staged mode ignores unstaged.ts
+    const stagedPath = path.join(repoDir, 'staged.ts');
+    const unstagedPath = path.join(repoDir, 'unstaged.ts');
+    await fs.writeFile(stagedPath, 'export const s = 2;\n');
+    await execFile('git', ['-C', repoDir, 'add', 'staged.ts']);
+    const stagedDate = new Date('2025-06-01T10:00:00.000Z');
+    await fs.utimes(stagedPath, stagedDate, stagedDate);
+
+    await fs.writeFile(unstagedPath, 'export const u = 2;\n');
+    const unstagedDate = new Date('2025-07-01T10:00:00.000Z');
+    await fs.utimes(unstagedPath, unstagedDate, unstagedDate);
+
+    const stagedSummary = await source.inspectWorktreeSummary(repoDir, { mode: 'staged' });
+    expect(stagedSummary.updatedAt).toBe('2025-06-01T10:00:00.000Z');
+    const uncommittedSummary = await source.inspectWorktreeSummary(repoDir, { mode: 'uncommitted' });
+    expect(uncommittedSummary.updatedAt).toBe('2025-07-01T10:00:00.000Z');
+
+    // Reset staged/unstaged, delete tracked file in sub/, and verify containing dir mtime bumps updatedAt
+    await execFile('git', ['-C', repoDir, 'reset', '--hard', 'HEAD']);
+    await fs.unlink(path.join(subDir, 'victim.ts'));
+    const deletedDirDate = new Date('2025-08-20T14:00:00.000Z');
+    await fs.utimes(subDir, deletedDirDate, deletedDirDate);
+
+    const deletedSummary = await source.inspectWorktreeSummary(repoDir);
+    expect(deletedSummary.updatedAt).toBe('2025-08-20T14:00:00.000Z');
+
+    // Cap lstat calls to 200 files when >200 untracked files exist
+    const bulkDir = path.join(repoDir, 'bulk');
+    await fs.mkdir(bulkDir, { recursive: true });
+    await Promise.all(
+      Array.from({ length: 210 }, (_, idx) =>
+        fs.writeFile(path.join(bulkDir, `f-${idx}.txt`), 'x'),
+      ),
+    );
+    const canonicalRepo = await fs.realpath(repoDir);
+    const bulkPrefix = `${path.join(canonicalRepo, 'bulk')}${path.sep}`;
+    const lstatSpy = vi.spyOn(fs, 'lstat');
+    try {
+      await source.inspectWorktreeSummary(repoDir);
+      const bulkStatCalls = lstatSpy.mock.calls.filter(
+        ([target]) => typeof target === 'string' && target.startsWith(bulkPrefix),
+      );
+      expect(bulkStatCalls.length).toBeLessThanOrEqual(200);
+    } finally {
+      lstatSpy.mockRestore();
+    }
   });
 });

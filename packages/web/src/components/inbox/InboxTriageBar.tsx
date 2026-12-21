@@ -82,7 +82,12 @@ interface InboxTriageBarProps {
   totalPrCount: number;
   loading: boolean;
   batchRunning: boolean;
-  batchProgress?: { completed: number; failed: number; total: number } | null;
+  batchProgress?: {
+    completed: number;
+    failed: number;
+    skipped?: number;
+    total: number;
+  } | null;
   onRefresh: () => void;
   scope: InboxScope;
   onChangeScope: (scope: InboxScope) => void;
@@ -106,6 +111,9 @@ interface InboxTriageBarProps {
   onChangeRepoFilter: (slug: string | null) => void;
   hideDrafts: boolean;
   onChangeHideDrafts: (hide: boolean) => void;
+  hideBots: boolean;
+  onChangeHideBots: (hide: boolean) => void;
+  botCount: number;
   sizeFilter: PrSizeTier | null;
   onChangeSizeFilter: (size: PrSizeTier | null) => void;
   aiVerdictFilter: InboxAiVerdictFilter | null;
@@ -157,6 +165,9 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
   onChangeRepoFilter,
   hideDrafts,
   onChangeHideDrafts,
+  hideBots,
+  onChangeHideBots,
+  botCount,
   sizeFilter,
   onChangeSizeFilter,
   aiVerdictFilter,
@@ -220,6 +231,16 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
     searchRefKind === 'pr' ||
     searchRefKind === 'local' ||
     (searchRefKind === 'repo' && !searchAlreadyWatched);
+  const hasActiveOverrideChips =
+    Boolean(effectiveRepoFilter) ||
+    hideDrafts ||
+    hideBots ||
+    sortBy !== 'updated' ||
+    groupBy !== 'repo';
+  const batchSkipped = batchProgress?.skipped ?? 0;
+  const batchDone = batchProgress
+    ? batchProgress.completed + batchProgress.failed + batchSkipped
+    : 0;
 
   return (
     <div className="flex shrink-0 flex-col border-b border-[var(--rh-border)] bg-[var(--rh-surface)]">
@@ -283,7 +304,7 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
                 onSubmitSearchRef();
               }
             }}
-            placeholder="Search #PR, author:, ai:nits, size:L, or paste URL..."
+            placeholder="#PR, author:, repo:, is:delta, -is:bot"
             className={`h-[27px] w-full rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] pl-8 text-[11.5px] text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] transition focus:border-[var(--rh-accent)] focus:bg-[var(--rh-surface)] ${
               search ? 'pr-6' : 'pr-2.5'
             }`}
@@ -315,64 +336,8 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
         )}
       </div>
 
-      {/* Right: Active Overrides + Size + Batch + View/Filter + Open + Refresh */}
+      {/* Right: Size + Batch + View/Filter + Open + Refresh */}
       <div ref={actionsRef} className="relative flex shrink-0 items-center gap-1">
-        {effectiveRepoFilter && (
-          <span className="hidden items-center gap-1 rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 text-[10.5px] text-[var(--rh-accent)] xl:inline-flex">
-            <span className="max-w-[120px] truncate" title={effectiveRepoFilter}>
-              {repoLabelBySlug.get(effectiveRepoFilter.toLowerCase()) ??
-                effectiveRepoFilter}
-            </span>
-            <button
-              type="button"
-              onClick={() => onChangeRepoFilter(null)}
-              aria-label="Clear repository filter"
-              className="hover:opacity-75"
-            >
-              <X className="h-2.5 w-2.5" />
-            </button>
-          </span>
-        )}
-        {hideDrafts && (
-          <span className="hidden items-center gap-1 rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 text-[10.5px] text-[var(--rh-accent)] xl:inline-flex">
-            <span>No drafts</span>
-            <button
-              type="button"
-              onClick={() => onChangeHideDrafts(false)}
-              aria-label="Show draft PRs"
-              className="hover:opacity-75"
-            >
-              <X className="h-2.5 w-2.5" />
-            </button>
-          </span>
-        )}
-        {sortBy !== 'updated' && (
-          <span className="hidden items-center gap-1 rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 text-[10.5px] text-[var(--rh-accent)] xl:inline-flex">
-            <span>{SORT_LABELS[sortBy]}</span>
-            <button
-              type="button"
-              onClick={() => onChangeSortBy('updated')}
-              aria-label="Reset sort to Updated"
-              className="hover:opacity-75"
-            >
-              <X className="h-2.5 w-2.5" />
-            </button>
-          </span>
-        )}
-        {groupBy !== 'repo' && (
-          <span className="hidden items-center gap-1 rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 text-[10.5px] text-[var(--rh-accent)] xl:inline-flex">
-            <span>{groupBy === 'status' ? 'By status' : 'Flat'}</span>
-            <button
-              type="button"
-              onClick={() => onChangeGroupBy('repo')}
-              aria-label="Reset grouping to Repo"
-              className="hover:opacity-75"
-            >
-              <X className="h-2.5 w-2.5" />
-            </button>
-          </span>
-        )}
-
         <div className="relative shrink-0">
           {aiVerdictFilter ? (
             <span className="inline-flex h-[27px] items-center overflow-hidden rounded-md border border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[11px] font-medium text-[var(--rh-accent)]">
@@ -561,7 +526,9 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
             onClick={() => void onBatchReviewTopN(unreviewedTop)}
             title={
               batchRunning && batchProgress
-                ? `Batch review progress: ${batchProgress.completed} succeeded, ${batchProgress.failed} failed of ${batchProgress.total}`
+                ? `Batch review progress: ${batchProgress.completed} succeeded${
+                    batchSkipped > 0 ? `, ${batchSkipped} skipped` : ''
+                  }, ${batchProgress.failed} failed of ${batchProgress.total}`
                 : `AI review top ${unreviewedTop.length} unreviewed PRs`
             }
             className="inline-flex h-[27px] shrink-0 items-center gap-1 rounded-md border border-[var(--rh-border)] bg-[var(--rh-surface-2)] px-2 text-[11px] font-medium tabular-nums text-[var(--rh-text)] transition hover:bg-[var(--rh-surface-active)] disabled:opacity-70"
@@ -570,7 +537,7 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
             <span>
               {batchRunning
                 ? batchProgress
-                  ? `Reviewing ${batchProgress.completed + batchProgress.failed}/${batchProgress.total}...`
+                  ? `Reviewing ${batchDone}/${batchProgress.total}...`
                   : 'Running...'
                 : `Review ${unreviewedTop.length}`}
             </span>
@@ -762,6 +729,23 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
                 />
               </label>
 
+              <label className="flex cursor-pointer items-center justify-between gap-2 text-[11px] text-[var(--rh-text-secondary)]">
+                <span>
+                  Hide bot PRs
+                  {botCount > 0 ? (
+                    <span className="ml-1 font-mono tabular-nums text-[var(--rh-muted)]">
+                      ({botCount})
+                    </span>
+                  ) : null}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={hideBots}
+                  onChange={(e) => onChangeHideBots(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-[var(--rh-accent)]"
+                />
+              </label>
+
               {watchedRepos.length > 0 && (
                 <div>
                   <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
@@ -844,6 +828,81 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
         )}
       </div>
       </div>
+      {hasActiveOverrideChips && (
+        <div
+          aria-label="Active inbox filters"
+          className="flex flex-wrap items-center gap-1 border-t border-[var(--rh-border)] bg-[var(--rh-surface-2)]/20 px-3 py-1"
+        >
+          {effectiveRepoFilter && (
+            <span className="inline-flex items-center gap-1 rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--rh-text-secondary)]">
+              <span className="max-w-[160px] truncate" title={effectiveRepoFilter}>
+                {repoLabelBySlug.get(effectiveRepoFilter.toLowerCase()) ??
+                  effectiveRepoFilter}
+              </span>
+              <button
+                type="button"
+                onClick={() => onChangeRepoFilter(null)}
+                aria-label="Clear repository filter"
+                className="text-[var(--rh-muted)] hover:text-[var(--rh-text)]"
+              >
+                <X className="h-2.5 w-2.5" />
+              </button>
+            </span>
+          )}
+          {hideDrafts && (
+            <span className="inline-flex items-center gap-1 rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--rh-text-secondary)]">
+              <span>No drafts</span>
+              <button
+                type="button"
+                onClick={() => onChangeHideDrafts(false)}
+                aria-label="Show draft PRs"
+                className="text-[var(--rh-muted)] hover:text-[var(--rh-text)]"
+              >
+                <X className="h-2.5 w-2.5" />
+              </button>
+            </span>
+          )}
+          {hideBots && (
+            <span className="inline-flex items-center gap-1 rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--rh-text-secondary)]">
+              <span>No bots</span>
+              <button
+                type="button"
+                onClick={() => onChangeHideBots(false)}
+                aria-label="Show bot PRs"
+                className="text-[var(--rh-muted)] hover:text-[var(--rh-text)]"
+              >
+                <X className="h-2.5 w-2.5" />
+              </button>
+            </span>
+          )}
+          {sortBy !== 'updated' && (
+            <span className="inline-flex items-center gap-1 rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--rh-text-secondary)]">
+              <span>{SORT_LABELS[sortBy]}</span>
+              <button
+                type="button"
+                onClick={() => onChangeSortBy('updated')}
+                aria-label="Reset sort to Updated"
+                className="text-[var(--rh-muted)] hover:text-[var(--rh-text)]"
+              >
+                <X className="h-2.5 w-2.5" />
+              </button>
+            </span>
+          )}
+          {groupBy !== 'repo' && (
+            <span className="inline-flex items-center gap-1 rounded border border-[var(--rh-border)] bg-[var(--rh-surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--rh-text-secondary)]">
+              <span>{groupBy === 'status' ? 'By status' : 'Flat'}</span>
+              <button
+                type="button"
+                onClick={() => onChangeGroupBy('repo')}
+                aria-label="Reset grouping to Repo"
+                className="text-[var(--rh-muted)] hover:text-[var(--rh-text)]"
+              >
+                <X className="h-2.5 w-2.5" />
+              </button>
+            </span>
+          )}
+        </div>
+      )}
       {!openBoxVisible && refError && (
         <div
           role="alert"

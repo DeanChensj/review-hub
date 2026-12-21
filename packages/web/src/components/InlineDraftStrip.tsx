@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { confidenceBadgeClass } from '../lib/confidence.js';
 
 interface InlineDraftStripProps {
@@ -60,6 +60,7 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [originalsOpen, setOriginalsOpen] = useState(false);
+  const previousSeverityRef = useRef<DraftComment['severity'] | null>(null);
 
   useEffect(() => {
     if (!editing) {
@@ -69,6 +70,7 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
 
   useEffect(() => {
     setError(null);
+    previousSeverityRef.current = null;
   }, [draft.id]);
 
   const hasNitPrefix = /^\s*nit:\s*/i.test(draft.body);
@@ -85,10 +87,21 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
     setSaving(true);
     setError(null);
     try {
-      await onUpdate(draft.id, {
+      const nextHasNitPrefix = /^\s*nit:\s*/i.test(trimmed);
+      const removedNitPrefix = hasNitPrefix && !nextHasNitPrefix;
+      const patch: Partial<
+        Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity'>
+      > = {
         body: trimmed,
-        isNit: /^\s*nit:\s*/i.test(trimmed) || draft.isNit,
-      });
+        isNit: nextHasNitPrefix ? true : removedNitPrefix ? false : draft.isNit,
+      };
+      if (removedNitPrefix && previousSeverityRef.current !== null) {
+        patch.severity = previousSeverityRef.current;
+      }
+      await onUpdate(draft.id, patch);
+      if (removedNitPrefix) {
+        previousSeverityRef.current = null;
+      }
       setEditing(false);
     } catch (err) {
       // Keep editing open so the user does not lose their text
@@ -100,21 +113,35 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
 
   const handleToggleNitPrefix = async () => {
     if (editing || saving) return;
-    const nextBody = hasNitPrefix
-      ? draft.body.replace(/^\s*nit:\s*/i, '')
-      : `nit: ${draft.body}`;
+    const enablingNit = !hasNitPrefix;
+    const nextBody = enablingNit
+      ? `nit: ${draft.body}`
+      : draft.body.replace(/^\s*nit:\s*/i, '');
     if (!nextBody.trim()) return;
+    const prevSavedSeverity = previousSeverityRef.current;
+    const nextSeverity: DraftComment['severity'] = enablingNit
+      ? 'nit'
+      : (prevSavedSeverity ?? draft.severity);
+    if (enablingNit) {
+      previousSeverityRef.current = draft.severity;
+    } else {
+      previousSeverityRef.current = null;
+    }
+    setSaving(true);
     setText(nextBody);
     setError(null);
     try {
       await onUpdate(draft.id, {
         body: nextBody,
-        isNit: !hasNitPrefix,
-        severity: !hasNitPrefix ? 'nit' : draft.severity,
+        isNit: enablingNit,
+        severity: nextSeverity,
       });
     } catch (err) {
+      previousSeverityRef.current = prevSavedSeverity;
       setText(draft.body);
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
     }
   };
 

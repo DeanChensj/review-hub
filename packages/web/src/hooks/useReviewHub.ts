@@ -1,5 +1,6 @@
 import {
   buildHtmlReportFilename,
+  type BatchProgressStatus,
   type CommentSeverity,
   type CommentSide,
   type DraftComment,
@@ -89,9 +90,14 @@ import {
   countFixPromptItems,
   selectUnresolvedThreads,
 } from '../lib/fix-prompt.js';
-import { findNextNeedsReviewPr } from '../lib/inbox-view.js';
+import {
+  type AdHocPrEntry,
+  findNextNeedsReviewPr,
+  mergeAdHocInboxPrs,
+} from '../lib/inbox-view.js';
 import {
   applyBatchProgressEvent,
+  applyBatchProgressToPrJob,
   BatchProgressState,
   createEmptyPrJobState,
   deriveJobStatusByPrId,
@@ -352,10 +358,13 @@ export function useReviewHub() {
       Array<{
         batchId: string;
         prId: string;
-        status: 'started' | 'completed' | 'failed';
+        status: BatchProgressStatus;
       }>
     >
   >(new Map());
+  const inboxScopeRef = useRef<InboxScope>(inboxScope);
+  inboxScopeRef.current = inboxScope;
+  const adHocPrsRef = useRef<Map<string, AdHocPrEntry>>(new Map());
 
   const patchPrJob = useCallback(
     (prId: string, updater: (prev: PrJobState) => PrJobState) => {
@@ -527,7 +536,19 @@ export function useReviewHub() {
       try {
         const res = await fetchInbox(effectiveLimit, effectiveScope);
         if (inboxRequestIdRef.current !== reqId) return;
-        setInbox(res.prs);
+        const activePrId =
+          selectedRefCurrent.current?.kind === 'pr'
+            ? selectedRefCurrent.current.prId
+            : null;
+        setInbox(
+          mergeAdHocInboxPrs({
+            adHocMap: adHocPrsRef.current,
+            serverPrs: res.prs,
+            fetchedScope: effectiveScope,
+            activePrId,
+            silent: Boolean(opts.silent),
+          }),
+        );
         setInboxTruncated(Boolean(res.truncated));
         lastAutoRefreshAtRef.current = Date.now();
         if (Array.isArray(res.watchedRepos)) {
@@ -584,6 +605,26 @@ export function useReviewHub() {
             : await fetchPullRequestBundle(ref.owner, ref.repo, ref.number);
         if (bundleRequestIdRef.current === reqId) {
           setBundle(data);
+          if (!isLocalBundle(data) && adHocPrsRef.current.has(data.pr.id)) {
+            const existingEntry = adHocPrsRef.current.get(data.pr.id)!;
+            const refreshedAdHoc: InboxPullRequest = {
+              ...data.pr,
+              localState: data.localState,
+              activeDraftCount: data.drafts.filter((d) => d.enabled).length,
+              ...(data.deltaInfo !== undefined
+                ? { hasNewCommits: Boolean(data.deltaInfo.available) }
+                : {}),
+            };
+            adHocPrsRef.current.set(data.pr.id, {
+              pr: refreshedAdHoc,
+              scope: existingEntry.scope,
+            });
+            setInbox((prev) =>
+              prev.some((p) => p.id === data.pr.id)
+                ? prev.map((p) => (p.id === data.pr.id ? refreshedAdHoc : p))
+                : prev,
+            );
+          }
           if (isLocalBundle(data)) {
             const isDefaultView =
               ref.kind === 'local' && !ref.diffMode && !ref.baseRef;
@@ -977,6 +1018,10 @@ export function useReviewHub() {
           } else {
             void loadInboxRef.current();
           }
+        } else if (ev.type === 'session_warning') {
+          if (ev.message.trim()) {
+            showToast(ev.message);
+          }
         } else if (ev.type === 'session_error') {
           const prId = resolvePrIdForSession(ev.sessionId);
           const wasCancelled =
@@ -1045,42 +1090,13 @@ export function useReviewHub() {
             void loadBundleForRef(curPr);
           }
         } else if (ev.type === 'batch_progress') {
-          if (ev.status === 'started') {
-            const batchMeta =
-              batchEngineRef.current?.batchId === ev.batchId
-                ? batchEngineRef.current
-                : null;
-            patchPrJob(ev.prId, (prev) => ({
-              ...prev,
-              status: 'running',
-              kind: prev.kind ?? 'review',
-              harnessId: prev.harnessId ?? batchMeta?.harnessId ?? null,
-              model: prev.harnessId
-                ? prev.model
-                : (batchMeta?.model ?? prev.model),
-              isReviewRunning: true,
-              lastError: null,
-            }));
-          } else if (ev.status === 'completed') {
-            if (jobsByPrIdRef.current[ev.prId]?.status === 'running') {
-              patchPrJob(ev.prId, (prev) => ({
-                ...prev,
-                status: 'idle',
-                isReviewRunning: false,
-                harnessId: null,
-                model: null,
-              }));
-            }
-          } else if (ev.status === 'failed') {
-            patchPrJob(ev.prId, (prev) => ({
-              ...prev,
-              status: 'failed',
-              isReviewRunning: false,
-              harnessId: null,
-              model: null,
-              lastError: prev.lastError ?? 'Batch review failed',
-            }));
-          }
+          const batchMeta =
+            batchEngineRef.current?.batchId === ev.batchId
+              ? batchEngineRef.current
+              : null;
+          patchPrJob(ev.prId, (prev) =>
+            applyBatchProgressToPrJob(prev, ev, batchMeta),
+          );
 
           if (
             !batchProgressRef.current ||
@@ -1107,11 +1123,14 @@ export function useReviewHub() {
           if (outcome.finished) {
             batchProgressRef.current = null;
             setBatchProgress(null);
-            showToast(
-              `Batch review finished: ${outcome.completedCount} succeeded${
-                outcome.failedCount > 0 ? `, ${outcome.failedCount} failed` : ''
-              }`,
-            );
+            const parts = [`${outcome.completedCount} succeeded`];
+            if (outcome.skippedCount > 0) {
+              parts.push(`${outcome.skippedCount} skipped`);
+            }
+            if (outcome.failedCount > 0) {
+              parts.push(`${outcome.failedCount} failed`);
+            }
+            showToast(`Batch review finished: ${parts.join(', ')}`);
             void loadInboxRef.current();
           } else if (outcome.next !== batchProgressRef.current) {
             batchProgressRef.current = outcome.next;
@@ -1202,6 +1221,16 @@ export function useReviewHub() {
     async (pr: InboxPullRequest, starred: boolean) => {
       try {
         const res = await setPrStarred(pr.owner, pr.repo, pr.number, starred);
+        const existingAdHoc = adHocPrsRef.current.get(pr.id);
+        if (existingAdHoc) {
+          adHocPrsRef.current.set(pr.id, {
+            pr: {
+              ...existingAdHoc.pr,
+              localState: res.localState,
+            },
+            scope: existingAdHoc.scope,
+          });
+        }
         setInbox((prev) =>
           prev.map((item) =>
             item.id === pr.id ? { ...item, localState: res.localState } : item,
@@ -1555,6 +1584,15 @@ export function useReviewHub() {
         const nextItem = navItems[nextIdx];
         if (nextItem) {
           setSelectedRef(nextItem);
+          requestAnimationFrame(() => {
+            const cards = document.querySelectorAll<HTMLElement>('[data-pr-id]');
+            for (const card of cards) {
+              if (card.dataset.prId === nextItem.prId) {
+                card.scrollIntoView({ block: 'nearest' });
+                break;
+              }
+            }
+          });
         }
       } else if (
         e.key === 'r' &&
@@ -2102,6 +2140,14 @@ export function useReviewHub() {
 
   const handleOpenPrRef = useCallback(async (ref: string) => {
     const resolved = await resolvePrRef(ref);
+    const hydrated: InboxPullRequest = {
+      ...resolved.pr,
+      localState: resolved.localState ?? null,
+      activeDraftCount: resolved.activeDraftCount ?? 0,
+      ...(resolved.hasNewCommits !== undefined
+        ? { hasNewCommits: resolved.hasNewCommits }
+        : {}),
+    };
     setSelectedRef({
       kind: 'pr',
       owner: resolved.owner,
@@ -2110,8 +2156,23 @@ export function useReviewHub() {
       prId: resolved.pr.id,
     });
     setInbox((prev) => {
-      if (prev.some((p) => p.id === resolved.pr.id)) return prev;
-      return [{ ...resolved.pr, localState: null, activeDraftCount: 0 }, ...prev];
+      const exists = prev.some((p) => p.id === hydrated.id);
+      if (!exists) {
+        adHocPrsRef.current.set(hydrated.id, {
+          pr: hydrated,
+          scope: inboxScopeRef.current,
+        });
+        return [hydrated, ...prev];
+      }
+      const existing = adHocPrsRef.current.get(hydrated.id);
+      if (existing) {
+        adHocPrsRef.current.set(hydrated.id, {
+          pr: hydrated,
+          scope: existing.scope,
+        });
+        return prev.map((p) => (p.id === hydrated.id ? hydrated : p));
+      }
+      return prev;
     });
   }, []);
 
@@ -2289,6 +2350,7 @@ export function useReviewHub() {
           total: prsToReview.length,
           completedPrIds: [],
           failedPrIds: [],
+          skippedPrIds: [],
           prIds: prsToReview.map((p) => p.id),
         };
         const buffered = pendingBatchEventsRef.current.get(res.batchId);
@@ -2297,11 +2359,13 @@ export function useReviewHub() {
           let finished = false;
           let completedCount = 0;
           let failedCount = 0;
+          let skippedCount = 0;
           for (const bufferedEv of buffered) {
             const outcome = applyBatchProgressEvent(nextBatch, bufferedEv);
             nextBatch = outcome.next;
             completedCount = outcome.completedCount;
             failedCount = outcome.failedCount;
+            skippedCount = outcome.skippedCount;
             if (outcome.finished) {
               finished = true;
             }
@@ -2309,11 +2373,10 @@ export function useReviewHub() {
           if (finished) {
             batchProgressRef.current = null;
             setBatchProgress(null);
-            showToast(
-              `Batch review finished: ${completedCount} succeeded${
-                failedCount > 0 ? `, ${failedCount} failed` : ''
-              }`,
-            );
+            const parts = [`${completedCount} succeeded`];
+            if (skippedCount > 0) parts.push(`${skippedCount} skipped`);
+            if (failedCount > 0) parts.push(`${failedCount} failed`);
+            showToast(`Batch review finished: ${parts.join(', ')}`);
             void loadInbox();
             return;
           }
@@ -2427,7 +2490,18 @@ export function useReviewHub() {
       draftIds?: string[],
       opts?: { replaceExistingPending?: boolean },
     ) => {
-      if (!bundle || isLocalBundle(bundle)) return;
+      const curSelected = selectedRefCurrent.current;
+      if (
+        !bundle ||
+        isLocalBundle(bundle) ||
+        !curSelected ||
+        bundle.pr.id !== curSelected.prId
+      ) {
+        const msg =
+          'PR selection changed — please reopen the publish dialog for the active PR.';
+        showToast(msg);
+        throw new Error(msg);
+      }
       const targetPr = bundle.pr;
       const { result } = await savePendingReview(
         targetPr.owner,
@@ -2469,11 +2543,26 @@ export function useReviewHub() {
       resolveThreadIds: string[];
       replaceExistingPending?: boolean;
     }) => {
-      if (!bundle || isLocalBundle(bundle)) return;
+      const curSelected = selectedRefCurrent.current;
+      if (
+        !bundle ||
+        isLocalBundle(bundle) ||
+        !curSelected ||
+        bundle.pr.id !== curSelected.prId
+      ) {
+        const msg =
+          'PR selection changed — please reopen the publish dialog for the active PR.';
+        showToast(msg);
+        throw new Error(msg);
+      }
       const targetPr = bundle.pr;
       const targetPrId = targetPr.id;
       const orderedPrs = orderedPrsRef.current ?? inbox;
-      const nextPr = findNextNeedsReviewPr(orderedPrs, targetPrId);
+      const nextPr = findNextNeedsReviewPr(
+        orderedPrs,
+        targetPrId,
+        healthRef.current?.auth.username,
+      );
       const { result, drafts: nextDrafts } = await publishReview(
         targetPr.owner,
         targetPr.repo,

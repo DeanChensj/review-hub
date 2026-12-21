@@ -31,6 +31,7 @@ describe('describeEmptyInboxState', () => {
       statusFilter: 'Waiting',
       repoFilter: 'acme/app',
       hideDrafts: true,
+      hideBots: true,
       sizeFilter: 'S',
       aiVerdictFilter: 'LGTM',
     });
@@ -41,6 +42,7 @@ describe('describeEmptyInboxState', () => {
       'Status: Waiting',
       'Repo: acme/app',
       'Drafts hidden',
+      'Bots hidden',
       'Size: S',
       'Verdict: LGTM',
     ]);

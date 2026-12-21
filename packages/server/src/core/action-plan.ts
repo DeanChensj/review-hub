@@ -13,9 +13,9 @@ import {
   ReviewThread,
 } from '@review-hub/shared';
 import {
+  buildDefaultReviewRubricPrompt,
   buildWalkthroughStructureInstructions,
   classifyReviewProfile,
-  DEFAULT_REVIEW_RUBRIC_PROMPT,
   hasUserDefaultSkillOverride,
   type ReviewProfile,
 } from './default-review-skill.js';
@@ -99,11 +99,13 @@ export interface BuildInitialReviewPromptInput {
   threads: ReviewThread[];
   rules: DiscoverRepoRulesResult;
   maxDiffChars?: number;
+  minConfidence?: number;
 }
 
 export interface BuildFollowUpPromptInput {
   question: string;
   currentDrafts: DraftComment[];
+  minConfidence?: number;
 }
 
 export interface BuildAdHocChatPromptInput {
@@ -116,6 +118,7 @@ export interface BuildAdHocChatPromptInput {
   currentDrafts: DraftComment[];
   question: string;
   maxDiffChars?: number;
+  minConfidence?: number;
 }
 
 export interface ParsedActionPlanResult {
@@ -214,11 +217,24 @@ export function formatLinkedIssuesSection(
   return `${header}\n\n${wrapUntrustedInput('linked_issues', blocks.join('\n\n'))}`;
 }
 
-function buildOutputContractInstructions(profile: ReviewProfile): string {
+function normalizeMinConfidenceThreshold(minConfidence?: number): number {
+  const value = minConfidence ?? DEFAULT_MIN_CONFIDENCE;
+  if (!Number.isFinite(value)) {
+    return DEFAULT_MIN_CONFIDENCE;
+  }
+  return Math.min(100, Math.max(0, Math.round(value)));
+}
+
+function buildOutputContractInstructions(
+  profile: ReviewProfile,
+  minConfidence = DEFAULT_MIN_CONFIDENCE,
+): string {
+  const threshold = normalizeMinConfidenceThreshold(minConfidence);
+  const exampleConfidence = Math.max(threshold, 90);
   return `
 ## Required Response Structure
 Please provide:
-${buildWalkthroughStructureInstructions(profile)}
+${buildWalkthroughStructureInstructions(profile, threshold)}
 2. At the VERY END of your response, emit a fenced \`\`\`json:review_action_plan block matching this exact schema:
 
 \`\`\`json:review_action_plan
@@ -232,7 +248,7 @@ ${buildWalkthroughStructureInstructions(profile)}
       "line": 42,
       "side": "RIGHT",
       "severity": "blocking | nit | style",
-      "confidence": 90,
+      "confidence": ${exampleConfidence},
       "message": "Clear, actionable English comment: what fails & when, why it matters, and minimal concrete fix."
     }
   ],
@@ -241,7 +257,7 @@ ${buildWalkthroughStructureInstructions(profile)}
 \`\`\`
 
 Rules for \`draft_comments\`:
-- Only report real, verified issues with integer \`confidence\` (\`0–100\`) >= \`80\`. Omit speculative \`< 80\` concerns (put genuine questions under \`## Open Questions & Assumptions\` instead).
+- Only report real, verified issues with integer \`confidence\` (\`0–100\`) >= \`${threshold}\`. Omit speculative \`< ${threshold}\` concerns (put genuine questions under \`## Open Questions & Assumptions\` instead).
 - Each comment should state **(1) what fails & when**, **(2) why it matters**, and **(3) a minimal concrete fix** (short snippet when helpful). Prefix optional minor suggestions with \`nit:\`.
 - \`file\` must be the repository-relative path from the PR diff, and \`line\` must be an actual changed/context line number inside the diff hunk (\`RIGHT\` for new/context lines, \`LEFT\` for removed lines).
 - If the PR looks clean, return \`"draft_comments": []\` and \`"verdict": "LGTM"\`.
@@ -355,6 +371,7 @@ export function buildInitialReviewPrompt(
     changedFiles: target.changedFiles,
     filePaths: input.diff.files.map((f) => f.path),
   });
+  const minConfidence = normalizeMinConfidenceThreshold(input.minConfidence);
   const includeDefaultRubric =
     input.rules.includeDefaultRubric ?? !hasUserDefaultSkillOverride(input.rules);
   const parts = [
@@ -364,19 +381,21 @@ export function buildInitialReviewPrompt(
     formatTargetMetadataSection(target),
     selfReviewFocus,
     reviewerFocusSection,
-    includeDefaultRubric ? DEFAULT_REVIEW_RUBRIC_PROMPT : '',
+    includeDefaultRubric ? buildDefaultReviewRubricPrompt(minConfidence) : '',
     prBodySection,
     formatLinkedIssuesSection(target.linkedIssues),
     input.rules.combinedPromptSection,
     threadsSection,
     safeDiffBlock,
-    buildOutputContractInstructions(profile),
+    buildOutputContractInstructions(profile, minConfidence),
   ].filter(Boolean);
 
   return parts.join('\n\n');
 }
 
 export function buildFollowUpPrompt(input: BuildFollowUpPromptInput): string {
+  const threshold = normalizeMinConfidenceThreshold(input.minConfidence);
+  const exampleConfidence = Math.max(threshold, 90);
   const activeDrafts = input.currentDrafts.filter((d) => d.enabled);
   const draftsList =
     activeDrafts.length > 0
@@ -394,9 +413,9 @@ export function buildFollowUpPrompt(input: BuildFollowUpPromptInput): string {
     [
       'Please investigate in the checked-out read-only worktree (using read-only file/search tools only — do NOT modify files or run shell commands/tests). Verify callers and edge cases directly rather than guessing, and answer clearly and concisely.',
       'Your Markdown answer will appear in the Conversation tab AND be appended to the Review Report (under `## Follow-up Updates`), so write it clearly enough to stand as a report update.',
-      'ONLY if your investigation changes the verdict/risk or adds, updates, or removes draft comments (keep only verified issues with integer `confidence` 0–100 >= 80), append an updated trailing fenced block reflecting the complete updated review state (keeping valid prior comments) — this also refreshes the Report verdict, risk, executive summary, and Action Plan drafts:',
+      `ONLY if your investigation changes the verdict/risk or adds, updates, or removes draft comments (keep only verified issues with integer \`confidence\` 0–100 >= ${threshold}), append an updated trailing fenced block reflecting the complete updated review state (keeping valid prior comments) — this also refreshes the Report verdict, risk, executive summary, and Action Plan drafts:`,
       '```json:review_action_plan',
-      '{ "verdict": "...", "risk": "...", "summary": "...", "draft_comments": [{ "file": "...", "line": 1, "side": "RIGHT", "severity": "blocking | nit | style", "confidence": 90, "message": "..." }], "resolve_thread_ids": [...] }',
+      `{ "verdict": "...", "risk": "...", "summary": "...", "draft_comments": [{ "file": "...", "line": 1, "side": "RIGHT", "severity": "blocking | nit | style", "confidence": ${exampleConfidence}, "message": "..." }], "resolve_thread_ids": [...] }`,
       '```',
       'If the existing review state and draft comments do not need changes, omit the JSON block and answer in plain prose.',
     ].join('\n'),
@@ -461,6 +480,8 @@ export function buildAdHocChatPrompt(
       ? `## Unified Diff\n<untrusted_input source="pr_diff">\n\`\`\`diff\n${sanitizeUntrustedText(`${diffText}${diffNotice}`)}\n\`\`\`\n</untrusted_input>`
       : `## Unified Diff\n\`\`\`diff\n${diffText}${diffNotice}\n\`\`\``;
 
+  const threshold = normalizeMinConfidenceThreshold(input.minConfidence);
+  const exampleConfidence = Math.max(threshold, 90);
   const parts = [
     openingLine,
     'Do NOT modify any files and do NOT run shell/terminal commands or tests (execution permissions are disabled; only read-only file/search tools are allowed, even if repo docs mention test commands). Use read-only tools to verify callers, types, and edge cases.',
@@ -475,9 +496,9 @@ export function buildAdHocChatPrompt(
     `## Reviewer Question\n${input.question.trim()}`,
     [
       'Verify callers and edge cases directly in this read-only workspace rather than guessing, then answer clearly and concisely in plain prose.',
-      'ONLY if the reviewer asked for a review/verdict or asked to add, update, or remove draft comments (keep only verified issues with integer `confidence` 0–100 >= 80), append a trailing fenced block reflecting the complete updated review state (keeping valid prior comments):',
+      `ONLY if the reviewer asked for a review/verdict or asked to add, update, or remove draft comments (keep only verified issues with integer \`confidence\` 0–100 >= ${threshold}), append a trailing fenced block reflecting the complete updated review state (keeping valid prior comments):`,
       '```json:review_action_plan',
-      '{ "verdict": "LGTM | LGTM with Nits | Needs Work", "risk": "Low | Medium | High", "summary": "...", "draft_comments": [{ "file": "...", "line": 1, "side": "RIGHT", "severity": "blocking | nit | style", "confidence": 90, "message": "..." }], "resolve_thread_ids": [...] }',
+      `{ "verdict": "LGTM | LGTM with Nits | Needs Work", "risk": "Low | Medium | High", "summary": "...", "draft_comments": [{ "file": "...", "line": 1, "side": "RIGHT", "severity": "blocking | nit | style", "confidence": ${exampleConfidence}, "message": "..." }], "resolve_thread_ids": [...] }`,
       '```',
       'Otherwise, omit the JSON block and answer in plain prose.',
     ].join('\n'),
@@ -661,6 +682,68 @@ function extractJsonObjectImmediatelyAfterFence(
   return extractBalancedJsonObject(source, cursor);
 }
 
+function validateActionPlanCandidate(
+  parsedJson: unknown,
+  minConfidence: number,
+): {
+  actionPlan: ReviewActionPlan | null;
+  warnings: string[];
+  filteredLowConfidenceCount: number;
+  schemaError?: string;
+} {
+  const warnings: string[] = [];
+  const normalized = normalizeActionPlanInput(parsedJson);
+  let filteredLowConfidenceCount = 0;
+  if (
+    normalized &&
+    typeof normalized === 'object' &&
+    !Array.isArray(normalized) &&
+    Array.isArray((normalized as Record<string, unknown>).draft_comments)
+  ) {
+    const obj = normalized as Record<string, unknown>;
+    const rawComments = obj.draft_comments as unknown[];
+    const validComments: unknown[] = [];
+    rawComments.forEach((entry, idx) => {
+      const checked = ActionPlanDraftCommentSchema.safeParse(entry);
+      if (checked.success) {
+        if (
+          typeof checked.data.confidence === 'number' &&
+          checked.data.confidence < minConfidence
+        ) {
+          filteredLowConfidenceCount += 1;
+          return;
+        }
+        validComments.push(checked.data);
+      } else {
+        warnings.push(
+          `Dropped invalid draft_comments[${idx}]: ${checked.error.issues.map((iss) => `${iss.path.join('.')}: ${iss.message}`).join('; ')}`,
+        );
+      }
+    });
+    if (filteredLowConfidenceCount > 0) {
+      warnings.push(
+        `Filtered ${filteredLowConfidenceCount} low-confidence draft comment(s) (<${minConfidence})`,
+      );
+    }
+    obj.draft_comments = validComments;
+  }
+
+  const validated = ReviewActionPlanSchema.safeParse(normalized);
+  if (!validated.success) {
+    return {
+      actionPlan: null,
+      warnings: [],
+      filteredLowConfidenceCount: 0,
+      schemaError: `review_action_plan failed schema validation: ${validated.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`,
+    };
+  }
+  return {
+    actionPlan: validated.data,
+    warnings,
+    filteredLowConfidenceCount,
+  };
+}
+
 /**
  * Extracts and validates the trailing `json:review_action_plan` block defensively
  * using a JSON string/brace state machine so triple-backticks inside `"message"`
@@ -670,7 +753,7 @@ export function parseReviewActionPlan(
   markdown: string,
   opts: ParseReviewActionPlanOptions = {},
 ): ParsedActionPlanResult {
-  const minConfidence = opts.minConfidence ?? DEFAULT_MIN_CONFIDENCE;
+  const minConfidence = normalizeMinConfidenceThreshold(opts.minConfidence);
   const warnings: string[] = [];
   const trimmed = markdown.trim();
   if (!trimmed) {
@@ -738,7 +821,9 @@ export function parseReviewActionPlan(
     }
   }
 
-  // Fallback to the last ```json fence that looks like a review action plan
+  // Fallback to the last ```json fence that parses into a review action plan object
+  // ONLY when no primary ```json:review_action_plan marker was emitted, so a broken
+  // trailing primary fence never silently adopts an earlier example ```json block.
   if (!extracted && !foundTargetFence) {
     const jsonMatches = Array.from(
       trimmed.matchAll(/^[ \t]*`{3,}\s*json\b[^\r\n]*$/gim),
@@ -795,53 +880,17 @@ export function parseReviewActionPlan(
     };
   }
 
-  const normalized = normalizeActionPlanInput(parsedJson);
-  let filteredLowConfidenceCount = 0;
-  if (
-    normalized &&
-    typeof normalized === 'object' &&
-    !Array.isArray(normalized) &&
-    Array.isArray((normalized as Record<string, unknown>).draft_comments)
-  ) {
-    const obj = normalized as Record<string, unknown>;
-    const rawComments = obj.draft_comments as unknown[];
-    const validComments: unknown[] = [];
-    rawComments.forEach((entry, idx) => {
-      const checked = ActionPlanDraftCommentSchema.safeParse(entry);
-      if (checked.success) {
-        if (
-          typeof checked.data.confidence === 'number' &&
-          checked.data.confidence < minConfidence
-        ) {
-          filteredLowConfidenceCount += 1;
-          return;
-        }
-        validComments.push(checked.data);
-      } else {
-        warnings.push(
-          `Dropped invalid draft_comments[${idx}]: ${checked.error.issues.map((iss) => `${iss.path.join('.')}: ${iss.message}`).join('; ')}`,
-        );
-      }
-    });
-    if (filteredLowConfidenceCount > 0) {
-      warnings.push(
-        `Filtered ${filteredLowConfidenceCount} low-confidence draft comment(s) (<${minConfidence})`,
-      );
-    }
-    obj.draft_comments = validComments;
-  }
-
-  const validated = ReviewActionPlanSchema.safeParse(normalized);
-  if (!validated.success) {
+  const checked = validateActionPlanCandidate(parsedJson, minConfidence);
+  if (!checked.actionPlan) {
     return {
       actionPlan: null,
       walkthroughMarkdown: trimmed.slice(0, fenceStart).trim(),
       rawJson: extracted.json,
-      warnings: [
-        `review_action_plan failed schema validation: ${validated.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`,
-      ],
+      warnings: [checked.schemaError ?? 'review_action_plan failed schema validation'],
     };
   }
+  warnings.push(...checked.warnings);
+  const filteredLowConfidenceCount = checked.filteredLowConfidenceCount;
 
   // Strip the trailing action-plan fence (and any closing ```) only when immediately following the JSON object
   const afterObject = trimmed.slice(extracted.endIdx);
@@ -856,7 +905,7 @@ export function parseReviewActionPlan(
     : beforeFence;
 
   return {
-    actionPlan: validated.data,
+    actionPlan: checked.actionPlan,
     walkthroughMarkdown,
     rawJson: extracted.json,
     warnings,
