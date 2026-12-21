@@ -1097,4 +1097,273 @@ describe('Delta Verify Fixes', () => {
       ).rejects.toThrow();
     }
   });
+
+  it('resolves per-repo repoReviewSkills overrides in both verifyFixes and verifyLocalFixes', async () => {
+    const defaultSkillDir = path.join(localRepo, '.claude', 'skills', 'global-default');
+    const repoSkillDir = path.join(localRepo, '.claude', 'skills', 'repo-override');
+    await fs.mkdir(defaultSkillDir, { recursive: true });
+    await fs.mkdir(repoSkillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(defaultSkillDir, 'SKILL.md'),
+      '---\nname: global-default\ndescription: Global default skill\n---\nGLOBAL_DEFAULT_SKILL_SENTINEL',
+    );
+    await fs.writeFile(
+      path.join(repoSkillDir, 'SKILL.md'),
+      '---\nname: repo-override\ndescription: Per-repo override skill\n---\nREPO_OVERRIDE_SKILL_SENTINEL',
+    );
+    await execFile('git', ['-C', localRepo, 'add', '.']);
+    await execFile('git', ['-C', localRepo, 'commit', '-m', 'add per-repo delta skills']);
+    const sha3 = (await execFile('git', ['-C', localRepo, 'rev-parse', 'HEAD'])).stdout.trim();
+
+    let capturedPrompt = '';
+    const forge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'tester', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Per-repo skill delta PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/repo-skill',
+          baseSha: sha1,
+          headSha: sha3,
+          additions: 1,
+          deletions: 0,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'CHANGES_REQUESTED',
+          createdAt: '2026-12-18T00:00:00Z',
+          updatedAt: '2026-12-18T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_11',
+          commitsCount: 3,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: sha1,
+          headSha: sha3,
+          rawDiff: 'diff --git a/a.ts b/a.ts\n+2',
+          files: [],
+        };
+      },
+      async getCommitRangeDiff(owner, repo, base, head) {
+        return {
+          prId: `github:${owner}/${repo}#11`,
+          baseSha: base,
+          headSha: head,
+          rawDiff: 'diff --git a/a.ts b/a.ts\n+2',
+          files: [],
+        };
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('not needed');
+      },
+      async publishReview() {
+        throw new Error('not needed');
+      },
+      async resolveReviewThread() {
+        throw new Error('not needed');
+      },
+      parsePrUrl() {
+        return null;
+      },
+    };
+
+    const driver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.0.0' };
+      },
+      async *startSession(opts): AsyncIterable<HarnessEvent> {
+        capturedPrompt = opts.prompt;
+        yield {
+          type: 'text_delta',
+          delta:
+            'Ok.\n```json:review_action_plan\n{"verdict":"LGTM","risk":"Low","summary":"ok","draft_comments":[],"resolve_thread_ids":[]}\n```',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        yield { type: 'done', fullText: '' };
+      },
+    };
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(driver);
+
+    const workspaceId = 'abcdef012345';
+    const localTargetId = `local:${workspaceId}:branch`;
+
+    const verifier = new DeltaVerifier({
+      forge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-home-repo-skill') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/app': localRepo },
+        watchedRepos: [],
+        localRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: [],
+        discoverLocalContext: false,
+        defaultReviewSkill: {
+          mode: 'skill',
+          source: 'repo',
+          path: '.claude/skills/global-default/SKILL.md',
+        },
+        repoReviewSkills: {
+          'ACME/APP': {
+            mode: 'skill',
+            source: 'repo',
+            path: '.claude/skills/repo-override/SKILL.md',
+          },
+          [`local:${workspaceId.toUpperCase()}`]: {
+            mode: 'skill',
+            source: 'repo',
+            path: '.claude/skills/repo-override/SKILL.md',
+          },
+        },
+      },
+    });
+
+    // 1. PR verifyFixes uses per-repo repoReviewSkills over defaultReviewSkill
+    store.upsertPrState('github:acme/app#11', { lastReviewedSha: sha1 });
+    await verifier.verifyFixes({
+      owner: 'acme',
+      repo: 'app',
+      number: 11,
+      harnessId: 'agy',
+    });
+    expect(capturedPrompt).toContain('REPO_OVERRIDE_SKILL_SENTINEL');
+    expect(capturedPrompt).not.toContain('GLOBAL_DEFAULT_SKILL_SENTINEL');
+
+    // 2. Local verifyLocalFixes uses local:<workspaceId> repoReviewSkills over defaultReviewSkill
+    capturedPrompt = '';
+    store.upsertPrState(localTargetId, { lastReviewedSha: sha1 });
+    await verifier.verifyLocalFixes({
+      target: {
+        id: localTargetId,
+        workspaceId,
+        repoName: 'repo',
+        repoPath: localRepo,
+        isWorktree: false,
+        branch: 'feat/local',
+        baseRef: 'main',
+        baseSha: sha1,
+        headSha: sha3,
+        snapshotId: sha3,
+        diffMode: 'branch',
+        availableDiffModes: ['branch'],
+        aheadCount: 2,
+        dirtyFileCount: 0,
+        untrackedFileCount: 0,
+        additions: 1,
+        deletions: 0,
+        changedFiles: 1,
+        isDefaultBranch: false,
+        updatedAt: '2026-12-18T00:00:00Z',
+      },
+      diff: {
+        prId: localTargetId,
+        baseSha: sha1,
+        headSha: sha3,
+        rawDiff: 'diff --git a/a.ts b/a.ts\n+2',
+        files: [],
+      },
+      harnessId: 'agy',
+    });
+    expect(capturedPrompt).toContain('REPO_OVERRIDE_SKILL_SENTINEL');
+    expect(capturedPrompt).not.toContain('GLOBAL_DEFAULT_SKILL_SENTINEL');
+
+    // 3. Missing per-repo configured skill falls back gracefully with session_warning
+    const missingRepoSkillVerifier = new DeltaVerifier({
+      forge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-home-repo-skill-fb') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/app': localRepo },
+        watchedRepos: [],
+        localRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: [],
+        discoverLocalContext: false,
+        repoReviewSkills: {
+          [`local:${workspaceId}`]: {
+            mode: 'skill',
+            source: 'repo',
+            path: 'missing-local-repo-skill.md',
+          },
+        },
+      },
+    });
+    store.upsertPrState(localTargetId, { lastReviewedSha: sha1 });
+    const warningsEmitted: string[] = [];
+    const fallbackLocalRes = await missingRepoSkillVerifier.verifyLocalFixes({
+      target: {
+        id: localTargetId,
+        workspaceId,
+        repoName: 'repo',
+        repoPath: localRepo,
+        isWorktree: false,
+        branch: 'feat/local',
+        baseRef: 'main',
+        baseSha: sha1,
+        headSha: sha3,
+        snapshotId: sha3,
+        diffMode: 'branch',
+        availableDiffModes: ['branch'],
+        aheadCount: 2,
+        dirtyFileCount: 0,
+        untrackedFileCount: 0,
+        additions: 1,
+        deletions: 0,
+        changedFiles: 1,
+        isDefaultBranch: false,
+        updatedAt: '2026-12-18T00:00:00Z',
+      },
+      diff: {
+        prId: localTargetId,
+        baseSha: sha1,
+        headSha: sha3,
+        rawDiff: 'diff --git a/a.ts b/a.ts\n+2',
+        files: [],
+      },
+      harnessId: 'agy',
+      onEvent: (ev) => {
+        if (ev.type === 'session_warning') {
+          warningsEmitted.push(ev.message);
+        }
+      },
+    });
+    expect(
+      fallbackLocalRes.warnings.some((w) =>
+        w.includes('missing-local-repo-skill.md'),
+      ),
+    ).toBe(true);
+    expect(
+      warningsEmitted.some((m) => m.includes('missing-local-repo-skill.md')),
+    ).toBe(true);
+  });
 });

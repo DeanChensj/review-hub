@@ -28,6 +28,8 @@ import {
   withConfigMutationLock,
 } from './context.js';
 
+const MAX_INBOX_LIMIT = 250;
+
 const ResolvePrSchema = z.object({
   ref: z.string().min(1),
 });
@@ -190,7 +192,7 @@ export async function handleInboxRoutes(
     );
     const limit =
       Number.isFinite(limitParam) && limitParam > 0
-        ? Math.min(limitParam, 100)
+        ? Math.min(limitParam, MAX_INBOX_LIMIT)
         : 30;
     const scopeResult = InboxScopeSchema.safeParse(
       urlObj.searchParams.get('scope') ?? 'all',
@@ -199,19 +201,26 @@ export async function handleInboxRoutes(
       throw new HttpError(400, 'Invalid inbox scope');
     }
     const scope = scopeResult.data;
-    const prs = await ctx.forge.listReviewRequests({
+    const listOpts = {
       limit,
       scope,
       watchedRepos: ctx.config.watchedRepos,
-    });
+    };
+    const page = ctx.forge.listReviewRequestsPage
+      ? await ctx.forge.listReviewRequestsPage(listOpts)
+      : null;
+    const prs = page
+      ? page.prs
+      : await ctx.forge.listReviewRequests(listOpts);
     const enriched = enrichPullRequests(ctx, prs);
+    const truncated = page ? page.hasMore : enriched.length >= limit;
 
     sendJson(res, 200, {
       prs: enriched,
       scope,
       watchedRepos: ctx.config.watchedRepos,
       limit,
-      truncated: enriched.length >= limit,
+      truncated,
     });
     return true;
   }
@@ -222,23 +231,58 @@ export async function handleInboxRoutes(
     if (!parsed) {
       throw new HttpError(400, `Invalid repository reference: ${body.ref}`);
     }
-    const added = await withConfigMutationLock(ctx, async () => {
-      const existing = ctx.config.watchedRepos.find(
-        (r) => r.toLowerCase() === parsed.slug.toLowerCase(),
+    const parsedLower = parsed.slug.toLowerCase();
+    const alreadyWatched = ctx.config.watchedRepos.find(
+      (r) => r.toLowerCase() === parsedLower,
+    );
+    if (alreadyWatched) {
+      sendJson(res, 200, {
+        added: alreadyWatched,
+        watchedRepos: ctx.config.watchedRepos,
+      });
+      return true;
+    }
+    if (ctx.config.watchedRepos.length >= 50) {
+      throw new HttpError(400, 'Maximum of 50 watched repositories reached');
+    }
+
+    let slugToPersist = parsed.slug;
+    if (ctx.forge.verifyRepository) {
+      const verification = await ctx.forge.verifyRepository(
+        parsed.owner,
+        parsed.repo,
       );
+      if (!verification.exists) {
+        throw new HttpError(
+          404,
+          verification.reason ??
+            `Repository "${parsed.slug}" was not found or is not accessible.`,
+        );
+      }
+      if (verification.canonicalSlug?.trim()) {
+        slugToPersist = verification.canonicalSlug.trim();
+      }
+    }
+
+    const canonicalLower = slugToPersist.toLowerCase();
+    const added = await withConfigMutationLock(ctx, async () => {
+      const existing = ctx.config.watchedRepos.find((r) => {
+        const lower = r.toLowerCase();
+        return lower === parsedLower || lower === canonicalLower;
+      });
       if (existing) {
         return existing;
       }
       if (ctx.config.watchedRepos.length >= 50) {
         throw new HttpError(400, 'Maximum of 50 watched repositories reached');
       }
-      const nextWatched = [...ctx.config.watchedRepos, parsed.slug];
+      const nextWatched = [...ctx.config.watchedRepos, slugToPersist];
       await saveConfig(
         { ...ctx.config, watchedRepos: nextWatched },
         ctx.configHomeDir,
       );
       ctx.config.watchedRepos = nextWatched;
-      return parsed.slug;
+      return slugToPersist;
     });
     sendJson(res, 200, {
       added,

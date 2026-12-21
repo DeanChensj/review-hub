@@ -20,6 +20,58 @@ export type InboxSortBy =
   | 'smallest'
   | 'largest';
 
+export const INBOX_DEFAULT_LIMIT = 30;
+export const INBOX_MAX_LIMIT = 250;
+const INBOX_LIMIT_STEPS = [60, 100, 150, 200, INBOX_MAX_LIMIT] as const;
+
+/**
+ * Returns the next inbox fetch limit for "Load more", stepping cleanly up to
+ * `INBOX_MAX_LIMIT` (250).
+ */
+export function nextInboxLimit(current: number): number {
+  const safe = Number.isFinite(current) ? current : INBOX_DEFAULT_LIMIT;
+  for (const step of INBOX_LIMIT_STEPS) {
+    if (safe < step) return step;
+  }
+  return INBOX_MAX_LIMIT;
+}
+
+/**
+ * Determines the inbox scope after watching a new repository.
+ * Preserves `all` and `my_repos` (both include watched repos), while switching
+ * `requested` and `authored` to `all` so the newly watched repo is visible.
+ */
+export function resolveScopeAfterWatchRepo(current: InboxScope): InboxScope {
+  return current === 'all' || current === 'my_repos' ? current : 'all';
+}
+
+/**
+ * Returns true when watched repos are actively included in the current inbox
+ * query and not currently loading, so a quiet `0` badge accurately reflects
+ * zero open PRs in the loaded inbox.
+ */
+export function shouldShowWatchedRepoZeroCount(
+  scope: InboxScope,
+  loading: boolean,
+): boolean {
+  return !loading && (scope === 'all' || scope === 'my_repos');
+}
+
+/**
+ * Builds a case-insensitive `owner/repo` -> loaded PR count lookup map from
+ * inbox repo options.
+ */
+export function buildLoadedRepoCountMap(
+  repoOptions: ReadonlyArray<Pick<InboxRepoOption, 'slug' | 'count'>>,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const opt of repoOptions) {
+    const key = opt.slug.toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + opt.count);
+  }
+  return counts;
+}
+
 const KNOWN_BOT_LOGINS = new Set([
   'dependabot',
   'dependabot-preview',

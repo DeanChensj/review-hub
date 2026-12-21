@@ -953,4 +953,277 @@ describe('route concurrency, locking, and cancellation', () => {
       defaultPerspective: 'peer',
     });
   });
+
+  it('uses listReviewRequestsPage for accurate truncated flags and caps inbox limit at 250', async () => {
+    const baseCtx = makeBaseContext(tmpHome, store);
+    const samplePr = await baseCtx.forge.getPullRequest('acme', 'app', 1);
+    const seenLimits: number[] = [];
+    let nextHasMore = false;
+    const listReviewRequestsSpy = vi.fn(async () => [samplePr]);
+
+    const ctx = makeBaseContext(tmpHome, store, {
+      forge: {
+        ...baseCtx.forge,
+        listReviewRequests: listReviewRequestsSpy,
+        async listReviewRequestsPage(opts) {
+          seenLimits.push(opts?.limit ?? -1);
+          return {
+            prs: [samplePr],
+            hasMore: nextHasMore,
+          };
+        },
+      } as ForgeProvider,
+    });
+
+    // Exact limit match (1 PR returned with limit=1) still reports truncated: false when hasMore is false
+    const exactRes = makeRes();
+    await handleInboxRoutes(
+      ctx,
+      'GET',
+      '/api/inbox',
+      new URL('http://127.0.0.1/api/inbox?limit=1'),
+      makeReq(),
+      exactRes.res,
+    );
+    expect(exactRes.status).toBe(200);
+    expect(listReviewRequestsSpy).not.toHaveBeenCalled();
+    expect(exactRes.body).toMatchObject({
+      limit: 1,
+      truncated: false,
+    });
+    expect((exactRes.body as { prs: unknown[] }).prs).toHaveLength(1);
+
+    // hasMore: true reports truncated: true and accepts limit up to 250 (capping >250 to 250)
+    nextHasMore = true;
+    const maxRes = makeRes();
+    await handleInboxRoutes(
+      ctx,
+      'GET',
+      '/api/inbox',
+      new URL('http://127.0.0.1/api/inbox?limit=250'),
+      makeReq(),
+      maxRes.res,
+    );
+    expect(maxRes.status).toBe(200);
+    expect(maxRes.body).toMatchObject({
+      limit: 250,
+      truncated: true,
+    });
+
+    const overCapRes = makeRes();
+    await handleInboxRoutes(
+      ctx,
+      'GET',
+      '/api/inbox',
+      new URL('http://127.0.0.1/api/inbox?limit=999'),
+      makeReq(),
+      overCapRes.res,
+    );
+    expect(overCapRes.status).toBe(200);
+    expect(overCapRes.body).toMatchObject({
+      limit: 250,
+      truncated: true,
+    });
+    expect(seenLimits).toEqual([1, 250, 250]);
+  });
+
+  it('verifies watched repos before locking, rejects missing repos with 404, persists canonicalSlug, and skips already-watched repos', async () => {
+    const baseCtx = makeBaseContext(tmpHome, store);
+    const verifyCalls: string[] = [];
+    const verifyRepository = vi.fn(async (owner: string, repo: string) => {
+      verifyCalls.push(`${owner}/${repo}`);
+      if (repo === 'missing') {
+        return { exists: false, reason: 'Repository "acme/missing" does not exist.' };
+      }
+      if (repo === 'boom') {
+        throw new Error('GitHub API 500');
+      }
+      if (repo === 'alias-repo') {
+        return { exists: true, canonicalSlug: 'Acme/Canonical-Repo' };
+      }
+      return { exists: true, canonicalSlug: 'Acme/Canonical-Repo' };
+    });
+
+    const ctx = makeBaseContext(tmpHome, store, {
+      forge: {
+        ...baseCtx.forge,
+        verifyRepository,
+      } as ForgeProvider,
+    });
+
+    // Missing repo -> 404 and config stays untouched
+    await expect(
+      handleInboxRoutes(
+        ctx,
+        'POST',
+        '/api/inbox/watched-repos',
+        new URL('http://127.0.0.1/api/inbox/watched-repos'),
+        makeReq({ ref: 'acme/missing' }),
+        makeRes().res,
+      ),
+    ).rejects.toMatchObject({
+      status: 404,
+      message: 'Repository "acme/missing" does not exist.',
+    });
+    expect(ctx.config.watchedRepos).toEqual([]);
+    await expect(loadConfig(tmpHome)).resolves.toMatchObject({ watchedRepos: [] });
+
+    // Unexpected error propagates without being converted to 404
+    await expect(
+      handleInboxRoutes(
+        ctx,
+        'POST',
+        '/api/inbox/watched-repos',
+        new URL('http://127.0.0.1/api/inbox/watched-repos'),
+        makeReq({ ref: 'acme/boom' }),
+        makeRes().res,
+      ),
+    ).rejects.toThrow('GitHub API 500');
+    expect(ctx.config.watchedRepos).toEqual([]);
+
+    // Valid repo -> persists canonicalSlug
+    const addRes = makeRes();
+    await handleInboxRoutes(
+      ctx,
+      'POST',
+      '/api/inbox/watched-repos',
+      new URL('http://127.0.0.1/api/inbox/watched-repos'),
+      makeReq({ ref: 'acme/canonical-repo' }),
+      addRes.res,
+    );
+    expect(addRes.status).toBe(200);
+    expect(addRes.body).toEqual({
+      added: 'Acme/Canonical-Repo',
+      watchedRepos: ['Acme/Canonical-Repo'],
+    });
+
+    // Already-watched slug (case-insensitive) skips verifyRepository completely
+    verifyRepository.mockClear();
+    const dupRes = makeRes();
+    await handleInboxRoutes(
+      ctx,
+      'POST',
+      '/api/inbox/watched-repos',
+      new URL('http://127.0.0.1/api/inbox/watched-repos'),
+      makeReq({ ref: 'ACME/canonical-repo' }),
+      dupRes.res,
+    );
+    expect(dupRes.status).toBe(200);
+    expect(dupRes.body).toEqual({
+      added: 'Acme/Canonical-Repo',
+      watchedRepos: ['Acme/Canonical-Repo'],
+    });
+    expect(verifyRepository).not.toHaveBeenCalled();
+
+    // Alias resolving to already-watched canonicalSlug deduplicates inside lock
+    const aliasRes = makeRes();
+    await handleInboxRoutes(
+      ctx,
+      'POST',
+      '/api/inbox/watched-repos',
+      new URL('http://127.0.0.1/api/inbox/watched-repos'),
+      makeReq({ ref: 'acme/alias-repo' }),
+      aliasRes.res,
+    );
+    expect(aliasRes.status).toBe(200);
+    expect(aliasRes.body).toEqual({
+      added: 'Acme/Canonical-Repo',
+      watchedRepos: ['Acme/Canonical-Repo'],
+    });
+    expect(verifyRepository).toHaveBeenCalledTimes(1);
+
+    // Verify verifyRepository does NOT hold withConfigMutationLock across network
+    let releaseVerify!: () => void;
+    const verifyBlocked = new Promise<void>((resolve) => {
+      releaseVerify = resolve;
+    });
+    let verifyStarted!: () => void;
+    const verifyStartedPromise = new Promise<void>((resolve) => {
+      verifyStarted = resolve;
+    });
+    const slowCtx = makeBaseContext(tmpHome, store, {
+      forge: {
+        ...baseCtx.forge,
+        async verifyRepository() {
+          verifyStarted();
+          await verifyBlocked;
+          return { exists: true, canonicalSlug: 'Acme/Slow-Repo' };
+        },
+      } as ForgeProvider,
+    });
+
+    const events: string[] = [];
+    const slowWatchPromise = handleInboxRoutes(
+      slowCtx,
+      'POST',
+      '/api/inbox/watched-repos',
+      new URL('http://127.0.0.1/api/inbox/watched-repos'),
+      makeReq({ ref: 'acme/slow-repo' }),
+      makeRes().res,
+    ).then(() => {
+      events.push('watch-done');
+    });
+
+    await verifyStartedPromise;
+    await withConfigMutationLock(slowCtx, async () => {
+      events.push('other-lock-ran');
+    });
+    expect(events).toEqual(['other-lock-ran']);
+    releaseVerify();
+    await slowWatchPromise;
+    expect(events).toEqual(['other-lock-ran', 'watch-done']);
+  });
+
+  it('skips verifyRepository when 50 repos are already watched while still returning 200 for existing watched repos', async () => {
+    const baseCtx = makeBaseContext(tmpHome, store);
+    const verifyRepository = vi.fn(async () => ({
+      exists: true,
+      canonicalSlug: 'acme/extra',
+    }));
+    const fiftyRepos = Array.from({ length: 50 }, (_, i) => `acme/repo-${i + 1}`);
+    const ctx = makeBaseContext(tmpHome, store, {
+      config: {
+        ...baseCtx.config,
+        watchedRepos: [...fiftyRepos],
+      },
+      forge: {
+        ...baseCtx.forge,
+        verifyRepository,
+      } as ForgeProvider,
+    });
+
+    // Adding a 51st repo fails fast with 400 without calling verifyRepository
+    await expect(
+      handleInboxRoutes(
+        ctx,
+        'POST',
+        '/api/inbox/watched-repos',
+        new URL('http://127.0.0.1/api/inbox/watched-repos'),
+        makeReq({ ref: 'acme/repo-51' }),
+        makeRes().res,
+      ),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'Maximum of 50 watched repositories reached',
+    });
+    expect(verifyRepository).not.toHaveBeenCalled();
+    expect(ctx.config.watchedRepos).toHaveLength(50);
+
+    // Re-adding an already-watched repo (case-insensitively) still returns 200 without calling verifyRepository
+    const existingRes = makeRes();
+    await handleInboxRoutes(
+      ctx,
+      'POST',
+      '/api/inbox/watched-repos',
+      new URL('http://127.0.0.1/api/inbox/watched-repos'),
+      makeReq({ ref: 'ACME/REPO-1' }),
+      existingRes.res,
+    );
+    expect(existingRes.status).toBe(200);
+    expect(existingRes.body).toEqual({
+      added: 'acme/repo-1',
+      watchedRepos: fiftyRepos,
+    });
+    expect(verifyRepository).not.toHaveBeenCalled();
+  });
 });

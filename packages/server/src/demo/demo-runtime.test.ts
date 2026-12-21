@@ -34,8 +34,47 @@ describe('demo runtime', () => {
 
       const inboxRes = await fetch(`${info.url}/api/inbox`, { headers });
       expect(inboxRes.status).toBe(200);
-      const inbox = (await inboxRes.json()) as { prs: Array<{ id: string }> };
+      const inbox = (await inboxRes.json()) as {
+        prs: Array<{ id: string }>;
+        truncated: boolean;
+      };
       expect(inbox.prs.length).toBeGreaterThanOrEqual(4);
+      expect(inbox.truncated).toBe(false);
+
+      // Exact limit match returns truncated: false; smaller limit returns truncated: true
+      const exactInboxRes = await fetch(
+        `${info.url}/api/inbox?limit=${inbox.prs.length}`,
+        { headers },
+      );
+      expect(exactInboxRes.status).toBe(200);
+      const exactInbox = (await exactInboxRes.json()) as {
+        prs: Array<{ id: string }>;
+        truncated: boolean;
+      };
+      expect(exactInbox.prs).toHaveLength(inbox.prs.length);
+      expect(exactInbox.truncated).toBe(false);
+
+      const pagedInboxRes = await fetch(`${info.url}/api/inbox?limit=2`, {
+        headers,
+      });
+      expect(pagedInboxRes.status).toBe(200);
+      const pagedInbox = (await pagedInboxRes.json()) as {
+        prs: Array<{ id: string }>;
+        truncated: boolean;
+      };
+      expect(pagedInbox.prs).toHaveLength(2);
+      expect(pagedInbox.truncated).toBe(true);
+
+      // Demo mode leaves verifyRepository undefined so offline watched-repo additions succeed
+      const watchOfflineRes = await fetch(`${info.url}/api/inbox/watched-repos`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ref: 'offline-org/sandbox-repo' }),
+      });
+      expect(watchOfflineRes.status).toBe(200);
+      expect(await watchOfflineRes.json()).toMatchObject({
+        added: 'offline-org/sandbox-repo',
+      });
 
       const bundleRes = await fetch(
         `${info.url}/api/prs/acme/payments-api/142`,
@@ -395,6 +434,55 @@ describe('demo runtime', () => {
       );
     } finally {
       await server.close();
+      await demo.cleanup();
+    }
+  });
+
+  it('implements DemoForgeProvider.listReviewRequestsPage with accurate hasMore and scope semantics', async () => {
+    const demo = await createDemoRuntime();
+    try {
+      const total = demo.dataset.prs.length;
+      expect(total).toBeGreaterThanOrEqual(4);
+      expect('verifyRepository' in demo.forge).toBe(false);
+
+      const pagePartial = await demo.forge.listReviewRequestsPage({
+        limit: 2,
+        scope: 'all',
+      });
+      expect(pagePartial.prs).toHaveLength(2);
+      expect(pagePartial.hasMore).toBe(true);
+
+      const pageExact = await demo.forge.listReviewRequestsPage({
+        limit: total,
+        scope: 'all',
+      });
+      expect(pageExact.prs).toHaveLength(total);
+      expect(pageExact.hasMore).toBe(false);
+
+      const listDelegated = await demo.forge.listReviewRequests({
+        limit: 2,
+        scope: 'all',
+      });
+      expect(listDelegated).toEqual(pagePartial.prs);
+
+      const myReposExact = await demo.forge.listReviewRequestsPage({
+        limit: 1,
+        scope: 'my_repos',
+        watchedRepos: ['ACME/payments-api'],
+      });
+      expect(myReposExact.prs.map((p) => p.id)).toEqual([
+        'github:acme/payments-api#142',
+      ]);
+      expect(myReposExact.hasMore).toBe(false);
+
+      const myReposPaged = await demo.forge.listReviewRequestsPage({
+        limit: 1,
+        scope: 'my_repos',
+        watchedRepos: ['acme/payments-api', 'acme/web-checkout'],
+      });
+      expect(myReposPaged.prs).toHaveLength(1);
+      expect(myReposPaged.hasMore).toBe(true);
+    } finally {
       await demo.cleanup();
     }
   });

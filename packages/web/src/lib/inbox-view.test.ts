@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { InboxPullRequest } from './api.js';
 import {
   type AdHocPrEntry,
+  buildLoadedRepoCountMap,
   buildVisibleNavTargets,
   classifyPrTurnStatus,
   collectExpandedOrderedPrs,
@@ -9,11 +10,16 @@ import {
   filterInboxPrs,
   findNextNeedsReviewPr,
   groupInboxPrs,
+  INBOX_DEFAULT_LIMIT,
+  INBOX_MAX_LIMIT,
   isBotPr,
   isPrAuthoredByViewer,
   listRepoOptions,
   mergeAdHocInboxPrs,
+  nextInboxLimit,
   parseInboxSearchQuery,
+  resolveScopeAfterWatchRepo,
+  shouldShowWatchedRepoZeroCount,
   sortInboxPrs,
 } from './inbox-view.js';
 
@@ -769,5 +775,52 @@ describe('inbox-view helpers', () => {
     });
     expect(promoted.map((p) => p.id)).toEqual([watchedPr.id, adHocPr.id]);
     expect(activeMap.size).toBe(0);
+  });
+
+  it('steps inbox load-more limit cleanly up to 250', () => {
+    expect(INBOX_DEFAULT_LIMIT).toBe(30);
+    expect(INBOX_MAX_LIMIT).toBe(250);
+
+    const sequence: number[] = [];
+    let cur = INBOX_DEFAULT_LIMIT;
+    while (cur < INBOX_MAX_LIMIT) {
+      cur = nextInboxLimit(cur);
+      sequence.push(cur);
+    }
+    expect(sequence).toEqual([60, 100, 150, 200, 250]);
+    expect(nextInboxLimit(250)).toBe(250);
+    expect(nextInboxLimit(400)).toBe(250);
+    expect(nextInboxLimit(Number.NaN)).toBe(60);
+  });
+
+  it('preserves my_repos and all scopes when watching a repo, switching requested/authored to all', () => {
+    expect(resolveScopeAfterWatchRepo('all')).toBe('all');
+    expect(resolveScopeAfterWatchRepo('my_repos')).toBe('my_repos');
+    expect(resolveScopeAfterWatchRepo('requested')).toBe('all');
+    expect(resolveScopeAfterWatchRepo('authored')).toBe('all');
+  });
+
+  it('maps loaded PR counts case-insensitively so empty watched repos resolve to 0', () => {
+    const prs = [
+      makePr({ owner: 'Acme', repo: 'Core', number: 1 }),
+      makePr({ owner: 'Acme', repo: 'Core', number: 2 }),
+      makePr({ owner: 'org', repo: 'web', number: 3 }),
+    ];
+    const counts = buildLoadedRepoCountMap(listRepoOptions(prs));
+    expect(counts.get('acme/core')).toBe(2);
+    expect(counts.get('org/web')).toBe(1);
+    expect(counts.get('acme/quiet-repo') ?? 0).toBe(0);
+  });
+
+  it('shows watched-repo zero count only in all/my_repos scopes when not loading', () => {
+    expect(shouldShowWatchedRepoZeroCount('all', false)).toBe(true);
+    expect(shouldShowWatchedRepoZeroCount('my_repos', false)).toBe(true);
+    expect(shouldShowWatchedRepoZeroCount('requested', false)).toBe(false);
+    expect(shouldShowWatchedRepoZeroCount('authored', false)).toBe(false);
+
+    expect(shouldShowWatchedRepoZeroCount('all', true)).toBe(false);
+    expect(shouldShowWatchedRepoZeroCount('my_repos', true)).toBe(false);
+    expect(shouldShowWatchedRepoZeroCount('requested', true)).toBe(false);
+    expect(shouldShowWatchedRepoZeroCount('authored', true)).toBe(false);
   });
 });

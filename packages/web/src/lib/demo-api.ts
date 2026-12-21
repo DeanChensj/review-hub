@@ -35,6 +35,7 @@ import type {
   SkillsResponse,
   SkillsTarget,
 } from './api.js';
+import { INBOX_DEFAULT_LIMIT, INBOX_MAX_LIMIT } from './inbox-view.js';
 import { APP_VERSION } from './version.js';
 
 interface DemoStoreState {
@@ -192,7 +193,7 @@ export async function demoFetchActiveJobs(): Promise<{ jobs: ActiveJobInfo[] }> 
 }
 
 export async function demoFetchInbox(
-  limit = 30,
+  limit = INBOX_DEFAULT_LIMIT,
   scope: InboxScope = 'all',
 ): Promise<{
   prs: InboxPullRequest[];
@@ -201,19 +202,35 @@ export async function demoFetchInbox(
   limit?: number;
   truncated?: boolean;
 }> {
+  const effectiveLimit = Math.max(
+    1,
+    Math.min(
+      INBOX_MAX_LIMIT,
+      Number.isFinite(limit) ? Math.floor(limit) : INBOX_DEFAULT_LIMIT,
+    ),
+  );
   const state = getState();
   const watchedSet = new Set(state.watchedRepos.map((r) => r.toLowerCase()));
   const matched = state.dataset.prs.filter((item) => {
-    if (scope === 'my_repos' && watchedSet.size > 0) {
-      return watchedSet.has(`${item.pr.owner}/${item.pr.repo}`.toLowerCase());
+    if (scope === 'my_repos') {
+      if (watchedSet.size > 0) {
+        return (
+          watchedSet.has(`${item.pr.owner}/${item.pr.repo}`.toLowerCase()) ||
+          item.pr.owner.toLowerCase() === state.dataset.username.toLowerCase()
+        );
+      }
+      return true;
     }
     if (scope === 'authored') {
       return item.pr.author.login === state.dataset.username;
     }
+    if (scope === 'requested') {
+      return item.pr.author.login !== state.dataset.username;
+    }
     return true;
   });
   const prs: InboxPullRequest[] = matched
-    .slice(0, limit)
+    .slice(0, effectiveLimit)
     .map((item) => {
       const {
         body: _b,
@@ -241,8 +258,8 @@ export async function demoFetchInbox(
     prs,
     scope,
     watchedRepos: [...state.watchedRepos],
-    limit,
-    truncated: matched.length > limit,
+    limit: effectiveLimit,
+    truncated: matched.length > effectiveLimit,
   };
 }
 

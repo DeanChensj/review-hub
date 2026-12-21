@@ -25,7 +25,9 @@ import {
   ParsedPrReference,
   PendingReviewExistsError,
   PublishReviewInput,
+  ReviewRequestPage,
   SavePendingReviewInput,
+  VerifyRepositoryResult,
 } from './provider.js';
 
 const execFileAsync = promisify(nodeExecFile);
@@ -262,6 +264,138 @@ function mapGraphQLIssueNode(
   };
 }
 
+interface GraphQLPageInfo {
+  hasNextPage?: boolean | null;
+  endCursor?: string | null;
+}
+
+interface GraphQLLatestReviewNode {
+  state: PrReviewState;
+  submittedAt?: string | null;
+  commit?: { oid?: string | null } | null;
+  author?: { login: string } | null;
+}
+
+interface GraphQLReviewThreadCommentNode {
+  id: string;
+  body: string;
+  createdAt: string;
+  url?: string | null;
+  author?: { login: string } | null;
+}
+
+interface GraphQLReviewThreadNode {
+  id: string;
+  path: string;
+  line: number | null;
+  originalLine: number | null;
+  diffSide: CommentSide | null;
+  isResolved: boolean;
+  isOutdated: boolean;
+  comments: {
+    pageInfo?: GraphQLPageInfo | null;
+    nodes: Array<GraphQLReviewThreadCommentNode | null>;
+  };
+}
+
+const MAX_INBOX_LIMIT = 250;
+const MAX_SEARCH_PAGE_SIZE = 100;
+const MAX_SEARCH_PAGES = 3;
+const MAX_DETAIL_EXTRA_PAGES = 5;
+const MAX_THREAD_COMMENT_PAGINATION_CONCURRENCY = 5;
+
+function parseTimestamp(iso: string): number {
+  const ts = Date.parse(iso);
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+function compareByUpdatedAtDesc(
+  a: PullRequestSummary,
+  b: PullRequestSummary,
+): number {
+  return parseTimestamp(b.updatedAt) - parseTimestamp(a.updatedAt);
+}
+
+function buildWatchedRepoQueries(watchedRepos?: string[]): string[] {
+  const seenRepos = new Set<string>();
+  const validWatched: string[] = [];
+  for (const entry of watchedRepos ?? []) {
+    const parsed = parseRepoRef(entry);
+    if (!parsed) continue;
+    const key = parsed.slug.toLowerCase();
+    if (seenRepos.has(key)) continue;
+    seenRepos.add(key);
+    validWatched.push(parsed.slug);
+  }
+
+  const queries: string[] = [];
+  for (let i = 0; i < validWatched.length; i += 10) {
+    const chunk = validWatched.slice(i, i + 10);
+    const repoQualifiers = chunk.map((slug) => `repo:${slug}`).join(' ');
+    queries.push(
+      `is:pr is:open ${repoQualifiers} archived:false sort:updated-desc`,
+    );
+  }
+  return queries;
+}
+
+function selectRoundRobinByRepo(
+  prs: PullRequestSummary[],
+  maxCount: number,
+): PullRequestSummary[] {
+  if (maxCount <= 0 || prs.length === 0) {
+    return [];
+  }
+  if (prs.length <= maxCount) {
+    return [...prs];
+  }
+
+  const bucketsMap = new Map<string, PullRequestSummary[]>();
+  for (const pr of prs) {
+    const key = `${pr.owner}/${pr.repo}`.toLowerCase();
+    const list = bucketsMap.get(key);
+    if (list) {
+      list.push(pr);
+    } else {
+      bucketsMap.set(key, [pr]);
+    }
+  }
+
+  const buckets = Array.from(bucketsMap.entries())
+    .map(([repoKey, items]) => ({
+      repoKey,
+      items: items.sort(compareByUpdatedAtDesc),
+    }))
+    .sort((a, b) => {
+      const tsDiff =
+        parseTimestamp(b.items[0]!.updatedAt) -
+        parseTimestamp(a.items[0]!.updatedAt);
+      if (tsDiff !== 0) {
+        return tsDiff;
+      }
+      return a.repoKey.localeCompare(b.repoKey);
+    });
+
+  const selected: PullRequestSummary[] = [];
+  for (let round = 0; selected.length < maxCount; round += 1) {
+    let addedInRound = false;
+    for (const bucket of buckets) {
+      if (round < bucket.items.length) {
+        selected.push(bucket.items[round]!);
+        addedInRound = true;
+        if (selected.length >= maxCount) {
+          break;
+        }
+      }
+    }
+    if (!addedInRound) {
+      break;
+    }
+  }
+
+  return selected;
+}
+
 interface GraphQLResponse<T> {
   data?: T;
   errors?: Array<{ message: string; type?: string }>;
@@ -294,14 +428,11 @@ interface GraphQLPullRequestNode {
   };
   labels?: { nodes: Array<{ name: string }> } | null;
   latestReviews?: {
-    nodes: Array<{
-      state: PrReviewState;
-      submittedAt?: string | null;
-      commit?: { oid?: string | null } | null;
-      author?: { login: string } | null;
-    }>;
+    pageInfo?: GraphQLPageInfo | null;
+    nodes: Array<GraphQLLatestReviewNode>;
   } | null;
   pendingReviews?: {
+    pageInfo?: GraphQLPageInfo | null;
     nodes: Array<GraphQLPendingReviewNode>;
   } | null;
   statusCheckRollup?: {
@@ -376,6 +507,7 @@ function extractFailedChecks(
 ): FailedCiCheck[] {
   if (!nodes || nodes.length === 0) return [];
   const results: FailedCiCheck[] = [];
+  const seenKeys = new Set<string>();
   for (const node of nodes) {
     if (!node) continue;
     if (node.__typename === 'StatusContext' || (!node.name && node.context)) {
@@ -384,6 +516,9 @@ function extractFailedChecks(
         const name = (node.context ?? '').trim();
         if (!name) continue;
         const detailsUrl = safeHttpUrl(node.targetUrl);
+        const key = `StatusContext\0${name}\0${state}\0${detailsUrl ?? ''}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
         results.push({
           name,
           status: 'COMPLETED',
@@ -399,6 +534,9 @@ function extractFailedChecks(
       const name = (node.name ?? '').trim();
       if (!name) continue;
       const detailsUrl = safeHttpUrl(node.detailsUrl);
+      const key = `CheckRun\0${name}\0${conclusion}\0${detailsUrl ?? ''}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
       results.push({
         name,
         status: node.status ?? 'COMPLETED',
@@ -534,11 +672,15 @@ function mapSummary(
 }
 
 const SEARCH_REVIEW_REQUESTS_QUERY = `
-  query ReviewInbox($query: String!, $limit: Int!) {
+  query ReviewInbox($query: String!, $limit: Int!, $after: String) {
     viewer {
       login
     }
-    search(query: $query, type: ISSUE, first: $limit) {
+    search(query: $query, type: ISSUE, first: $limit, after: $after) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
       nodes {
         ... on PullRequest {
           id
@@ -609,6 +751,14 @@ const SEARCH_REVIEW_REQUESTS_QUERY = `
   }
 `;
 
+const VERIFY_REPOSITORY_QUERY = `
+  query VerifyRepository($owner: String!, $repo: String!) {
+    repository(owner: $owner, name: $repo) {
+      nameWithOwner
+    }
+  }
+`;
+
 const GET_PR_DETAIL_QUERY = `
   query GetPullRequest($owner: String!, $repo: String!, $number: Int!) {
     viewer {
@@ -643,6 +793,10 @@ const GET_PR_DETAIL_QUERY = `
               statusCheckRollup {
                 state
                 contexts(first: 100) {
+                  pageInfo {
+                    hasNextPage
+                    endCursor
+                  }
                   nodes {
                     __typename
                     ... on CheckRun {
@@ -677,7 +831,11 @@ const GET_PR_DETAIL_QUERY = `
             name
           }
         }
-        latestReviews(first: 15) {
+        latestReviews(first: 50) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
           nodes {
             state
             submittedAt
@@ -689,7 +847,11 @@ const GET_PR_DETAIL_QUERY = `
             }
           }
         }
-        pendingReviews: reviews(first: 10, states: [PENDING]) {
+        pendingReviews: reviews(first: 20, states: [PENDING]) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
           nodes {
             id
             state
@@ -740,11 +902,104 @@ const GET_PR_DETAIL_QUERY = `
   }
 `;
 
-const LIST_REVIEW_THREADS_QUERY = `
-  query ListReviewThreads($owner: String!, $repo: String!, $number: Int!) {
+const PR_STATUS_CONTEXTS_PAGE_QUERY = `
+  query PrStatusContextsPage($owner: String!, $repo: String!, $number: Int!, $after: String!) {
     repository(owner: $owner, name: $repo) {
       pullRequest(number: $number) {
-        reviewThreads(first: 100) {
+        commits(last: 1) {
+          nodes {
+            commit {
+              statusCheckRollup {
+                contexts(first: 100, after: $after) {
+                  pageInfo {
+                    hasNextPage
+                    endCursor
+                  }
+                  nodes {
+                    __typename
+                    ... on CheckRun {
+                      name
+                      status
+                      conclusion
+                      detailsUrl
+                    }
+                    ... on StatusContext {
+                      context
+                      state
+                      targetUrl
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+const PR_LATEST_REVIEWS_PAGE_QUERY = `
+  query PrLatestReviewsPage($owner: String!, $repo: String!, $number: Int!, $after: String!) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $number) {
+        latestReviews(first: 50, after: $after) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            state
+            submittedAt
+            commit {
+              oid
+            }
+            author {
+              login
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+const PR_PENDING_REVIEWS_PAGE_QUERY = `
+  query PrPendingReviewsPage($owner: String!, $repo: String!, $number: Int!, $after: String!) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $number) {
+        pendingReviews: reviews(first: 20, states: [PENDING], after: $after) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            id
+            state
+            url
+            body
+            comments(first: 1) {
+              totalCount
+            }
+            author {
+              login
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+const LIST_REVIEW_THREADS_QUERY = `
+  query ListReviewThreads($owner: String!, $repo: String!, $number: Int!, $after: String) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $number) {
+        reviewThreads(first: 100, after: $after) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
           nodes {
             id
             path
@@ -754,6 +1009,10 @@ const LIST_REVIEW_THREADS_QUERY = `
             isResolved
             isOutdated
             comments(first: 50) {
+              pageInfo {
+                hasNextPage
+                endCursor
+              }
               nodes {
                 id
                 body
@@ -771,15 +1030,43 @@ const LIST_REVIEW_THREADS_QUERY = `
   }
 `;
 
+const REVIEW_THREAD_COMMENTS_PAGE_QUERY = `
+  query ReviewThreadCommentsPage($threadId: ID!, $after: String!) {
+    node(id: $threadId) {
+      ... on PullRequestReviewThread {
+        comments(first: 50, after: $after) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            id
+            body
+            createdAt
+            url
+            author {
+              login
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
 const GET_VIEWER_PENDING_REVIEWS_QUERY = `
-  query ViewerPendingReviews($owner: String!, $repo: String!, $number: Int!) {
+  query ViewerPendingReviews($owner: String!, $repo: String!, $number: Int!, $after: String) {
     viewer {
       login
     }
     repository(owner: $owner, name: $repo) {
       pullRequest(number: $number) {
         id
-        reviews(first: 20, states: [PENDING]) {
+        reviews(first: 20, states: [PENDING], after: $after) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
           nodes {
             id
             url
@@ -1012,117 +1299,293 @@ export class GitHubForgeProvider implements ForgeProvider {
 
   private async searchPullRequests(
     query: string,
-    limit: number,
-  ): Promise<PullRequestSummary[]> {
-    const data = await this.graphql<{
-      viewer: { login: string };
-      search: {
-        nodes: Array<
-          | (GraphQLPullRequestNode & {
-              commits?: {
-                nodes?: Array<{
-                commit?: {
-                  committedDate?: string | null;
-                  pushedDate?: string | null;
-                  statusCheckRollup?: {
-                    state?:
-                      | 'SUCCESS'
-                      | 'FAILURE'
-                      | 'ERROR'
-                      | 'PENDING'
-                      | 'EXPECTED'
-                      | null;
-                  } | null;
-                } | null;
-              }> | null;
-            } | null;
-          })
-        | null
-      >;
-    };
-  }>(SEARCH_REVIEW_REQUESTS_QUERY, {
-      query,
-      limit,
-    });
-
-    const viewerLogin = data.viewer.login;
-    this.cachedViewerLogin = viewerLogin || null;
+    targetCount: number,
+  ): Promise<ReviewRequestPage> {
+    const safeTarget = Math.min(
+      Math.max(Math.trunc(targetCount), 1),
+      MAX_INBOX_LIMIT,
+    );
     const results: PullRequestSummary[] = [];
+    const seenIds = new Set<string>();
+    const seenCursors = new Set<string>();
+    let after: string | null = null;
+    let hasMore = false;
 
-    for (const node of data.search.nodes) {
-      if (!node || !node.repository) {
-        continue;
+    for (let page = 0; page < MAX_SEARCH_PAGES; page += 1) {
+      const remaining = safeTarget - results.length;
+      if (remaining <= 0) {
+        break;
       }
-      const latestCommit = node.commits?.nodes?.[0]?.commit;
-      const rollupState = latestCommit?.statusCheckRollup?.state ?? null;
-      const normalizedNode: GraphQLPullRequestNode = {
-        ...node,
-        statusCheckRollup: rollupState ? { state: rollupState } : null,
-        headCommitCommittedAt: latestCommit?.committedDate ?? undefined,
-        headCommitPushedAt: latestCommit?.pushedDate ?? undefined,
+      const pageSize = Math.min(MAX_SEARCH_PAGE_SIZE, remaining);
+      type SearchPageData = {
+        viewer: { login: string };
+        search: {
+          pageInfo?: GraphQLPageInfo | null;
+          nodes: Array<
+            | (GraphQLPullRequestNode & {
+                commits?: {
+                  nodes?: Array<{
+                    commit?: {
+                      committedDate?: string | null;
+                      pushedDate?: string | null;
+                      statusCheckRollup?: {
+                        state?:
+                          | 'SUCCESS'
+                          | 'FAILURE'
+                          | 'ERROR'
+                          | 'PENDING'
+                          | 'EXPECTED'
+                          | null;
+                      } | null;
+                    } | null;
+                  }> | null;
+                } | null;
+              })
+            | null
+          >;
+        };
       };
-      results.push(mapSummary(normalizedNode, viewerLogin));
+      const data: SearchPageData = await this.graphql<SearchPageData>(
+        SEARCH_REVIEW_REQUESTS_QUERY,
+        {
+          query,
+          limit: pageSize,
+          after,
+        },
+      );
+
+      const viewerLogin = data.viewer.login;
+      this.cachedViewerLogin = viewerLogin || null;
+
+      for (const node of data.search.nodes) {
+        if (!node || !node.repository) {
+          continue;
+        }
+        const latestCommit = node.commits?.nodes?.[0]?.commit;
+        const rollupState = latestCommit?.statusCheckRollup?.state ?? null;
+        const normalizedNode: GraphQLPullRequestNode = {
+          ...node,
+          statusCheckRollup: rollupState ? { state: rollupState } : null,
+          headCommitCommittedAt: latestCommit?.committedDate ?? undefined,
+          headCommitPushedAt: latestCommit?.pushedDate ?? undefined,
+        };
+        const summary = mapSummary(normalizedNode, viewerLogin);
+        if (!seenIds.has(summary.id)) {
+          seenIds.add(summary.id);
+          results.push(summary);
+        }
+      }
+
+      const pageHasNext = Boolean(data.search.pageInfo?.hasNextPage);
+      const endCursor = data.search.pageInfo?.endCursor ?? null;
+
+      if (!pageHasNext || !endCursor || seenCursors.has(endCursor)) {
+        hasMore = false;
+        break;
+      }
+
+      hasMore = true;
+      if (results.length >= safeTarget) {
+        break;
+      }
+      seenCursors.add(endCursor);
+      after = endCursor;
     }
 
-    return results;
+    return { prs: results, hasMore };
+  }
+
+  async listReviewRequestsPage(
+    opts: ListReviewRequestsOptions = {},
+  ): Promise<ReviewRequestPage> {
+    const rawLimit = opts.limit ?? 30;
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(Math.max(Math.trunc(rawLimit), 1), MAX_INBOX_LIMIT)
+      : 30;
+    const scope: InboxScope = opts.scope ?? 'all';
+    const fairFetchTarget = Math.max(limit, MAX_SEARCH_PAGE_SIZE);
+
+    if (scope === 'requested' || scope === 'authored') {
+      const query =
+        scope === 'requested'
+          ? 'is:pr is:open review-requested:@me archived:false sort:updated-desc'
+          : 'is:pr is:open author:@me archived:false sort:updated-desc';
+      const batch = await this.searchPullRequests(query, limit);
+      const byId = new Map<string, PullRequestSummary>();
+      for (const pr of batch.prs) {
+        if (!byId.has(pr.id)) {
+          byId.set(pr.id, pr);
+        }
+      }
+      const unique = Array.from(byId.values()).sort(compareByUpdatedAtDesc);
+      return {
+        prs: unique.slice(0, limit),
+        hasMore: batch.hasMore || unique.length > limit,
+      };
+    }
+
+    if (scope === 'my_repos') {
+      const queries = [
+        'is:pr is:open user:@me archived:false sort:updated-desc',
+        ...buildWatchedRepoQueries(opts.watchedRepos),
+      ];
+      const batches = await Promise.all(
+        queries.map((q) => this.searchPullRequests(q, fairFetchTarget)),
+      );
+      const byId = new Map<string, PullRequestSummary>();
+      let anyHasMore = false;
+      for (const batch of batches) {
+        if (batch.hasMore) {
+          anyHasMore = true;
+        }
+        for (const pr of batch.prs) {
+          if (!byId.has(pr.id)) {
+            byId.set(pr.id, pr);
+          }
+        }
+      }
+      const unique = Array.from(byId.values());
+      const selected = selectRoundRobinByRepo(unique, limit).sort(
+        compareByUpdatedAtDesc,
+      );
+      return {
+        prs: selected,
+        hasMore: anyHasMore || unique.length > limit,
+      };
+    }
+
+    // scope === 'all':
+    // Priority Tier 1 (never starved): review-requested:@me + author:@me
+    // Priority Tier 2 (fair round-robin across repos): user:@me + chunked watchedRepos
+    const tier1Queries = [
+      'is:pr is:open review-requested:@me archived:false sort:updated-desc',
+      'is:pr is:open author:@me archived:false sort:updated-desc',
+    ];
+    const tier2Queries = [
+      'is:pr is:open user:@me archived:false sort:updated-desc',
+      ...buildWatchedRepoQueries(opts.watchedRepos),
+    ];
+
+    const [tier1Batches, tier2Batches] = await Promise.all([
+      Promise.all(tier1Queries.map((q) => this.searchPullRequests(q, limit))),
+      Promise.all(
+        tier2Queries.map((q) => this.searchPullRequests(q, fairFetchTarget)),
+      ),
+    ]);
+
+    let anyHasMore = false;
+    const tier1ById = new Map<string, PullRequestSummary>();
+    for (const batch of tier1Batches) {
+      if (batch.hasMore) {
+        anyHasMore = true;
+      }
+      for (const pr of batch.prs) {
+        if (!tier1ById.has(pr.id)) {
+          tier1ById.set(pr.id, pr);
+        }
+      }
+    }
+
+    const tier2OnlyById = new Map<string, PullRequestSummary>();
+    for (const batch of tier2Batches) {
+      if (batch.hasMore) {
+        anyHasMore = true;
+      }
+      for (const pr of batch.prs) {
+        if (!tier1ById.has(pr.id) && !tier2OnlyById.has(pr.id)) {
+          tier2OnlyById.set(pr.id, pr);
+        }
+      }
+    }
+
+    const tier1Selected = Array.from(tier1ById.values())
+      .sort(compareByUpdatedAtDesc)
+      .slice(0, limit);
+    const remainingSlots = Math.max(0, limit - tier1Selected.length);
+    const tier2Selected = selectRoundRobinByRepo(
+      Array.from(tier2OnlyById.values()),
+      remainingSlots,
+    );
+    const selected = [...tier1Selected, ...tier2Selected].sort(
+      compareByUpdatedAtDesc,
+    );
+    const totalUniqueCount = tier1ById.size + tier2OnlyById.size;
+
+    return {
+      prs: selected,
+      hasMore: anyHasMore || totalUniqueCount > limit,
+    };
   }
 
   async listReviewRequests(
     opts: ListReviewRequestsOptions = {},
   ): Promise<PullRequestSummary[]> {
-    const limit = Math.min(Math.max(opts.limit ?? 30, 1), 100);
-    const scope: InboxScope = opts.scope ?? 'all';
+    const page = await this.listReviewRequestsPage(opts);
+    return page.prs;
+  }
 
-    const queries: string[] = [];
-    if (scope === 'requested') {
-      queries.push(
-        'is:pr is:open review-requested:@me archived:false sort:updated-desc',
+  async verifyRepository(
+    owner: string,
+    repo: string,
+  ): Promise<VerifyRepositoryResult> {
+    const validOwner = assertValidSlug(owner, 'owner');
+    const validRepo = assertValidSlug(repo, 'repo');
+
+    const response = await this.requestWithAuth(this.graphqlEndpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        query: VERIFY_REPOSITORY_QUERY,
+        variables: { owner: validOwner, repo: validRepo },
+      }),
+    });
+
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(
+        `GitHub GraphQL HTTP ${response.status}: ${text.slice(0, 400)}`,
       );
-    } else if (scope === 'my_repos') {
-      queries.push('is:pr is:open user:@me archived:false sort:updated-desc');
-    } else if (scope === 'authored') {
-      queries.push('is:pr is:open author:@me archived:false sort:updated-desc');
-    } else {
-      queries.push(
-        'is:pr is:open review-requested:@me archived:false sort:updated-desc',
-        'is:pr is:open user:@me archived:false sort:updated-desc',
-      );
-
-      const seenRepos = new Set<string>();
-      const validWatched: string[] = [];
-      for (const entry of opts.watchedRepos ?? []) {
-        const parsed = parseRepoRef(entry);
-        if (!parsed) continue;
-        const key = parsed.slug.toLowerCase();
-        if (seenRepos.has(key)) continue;
-        seenRepos.add(key);
-        validWatched.push(parsed.slug);
-      }
-
-      for (let i = 0; i < validWatched.length; i += 10) {
-        const chunk = validWatched.slice(i, i + 10);
-        const repoQualifiers = chunk.map((slug) => `repo:${slug}`).join(' ');
-        queries.push(
-          `is:pr is:open ${repoQualifiers} archived:false sort:updated-desc`,
-        );
-      }
     }
 
-    const batches = await Promise.all(
-      queries.map((q) => this.searchPullRequests(q, limit)),
-    );
-    const byId = new Map<string, PullRequestSummary>();
-    for (const batch of batches) {
-      for (const pr of batch) {
-        if (!byId.has(pr.id)) {
-          byId.set(pr.id, pr);
-        }
+    const payload = (await response.json()) as GraphQLResponse<{
+      repository?: { nameWithOwner?: string | null } | null;
+    }>;
+
+    if (payload.errors && payload.errors.length > 0) {
+      const allNotFound = payload.errors.every(
+        (e) =>
+          e.type === 'NOT_FOUND' ||
+          /could not resolve to a repository/i.test(e.message),
+      );
+      if (allNotFound && !payload.data?.repository) {
+        return {
+          exists: false,
+          reason: `Repository "${validOwner}/${validRepo}" was not found or is not accessible.`,
+        };
       }
+      throw new Error(
+        `GitHub GraphQL error: ${payload.errors.map((e) => e.message).join('; ')}`,
+      );
     }
 
-    return Array.from(byId.values())
-      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
-      .slice(0, limit);
+    if (!payload.data) {
+      throw new Error('GitHub GraphQL response missing data');
+    }
+
+    const nameWithOwner = payload.data.repository?.nameWithOwner?.trim();
+    if (!nameWithOwner) {
+      return {
+        exists: false,
+        reason: `Repository "${validOwner}/${validRepo}" was not found or is not accessible.`,
+      };
+    }
+
+    return {
+      exists: true,
+      canonicalSlug: nameWithOwner,
+    };
   }
 
   private async fetchReferencedIssuesBestEffort(
@@ -1196,6 +1659,161 @@ export class GitHubForgeProvider implements ForgeProvider {
     }
   }
 
+  private async paginateStatusContexts(
+    owner: string,
+    repo: string,
+    number: number,
+    initialNodes: Array<GraphQLStatusContextNode | null | undefined>,
+    initialPageInfo: GraphQLPageInfo | null | undefined,
+  ): Promise<Array<GraphQLStatusContextNode | null | undefined>> {
+    const allNodes = [...initialNodes];
+    let hasNext = Boolean(initialPageInfo?.hasNextPage);
+    let cursor = initialPageInfo?.endCursor ?? null;
+    const seenCursors = new Set<string>();
+
+    for (
+      let page = 0;
+      page < MAX_DETAIL_EXTRA_PAGES && hasNext && cursor && !seenCursors.has(cursor);
+      page += 1
+    ) {
+      seenCursors.add(cursor);
+      const data = await this.graphql<{
+        repository: {
+          pullRequest: {
+            commits?: {
+              nodes?: Array<{
+                commit?: {
+                  statusCheckRollup?: {
+                    contexts?: {
+                      pageInfo?: GraphQLPageInfo | null;
+                      nodes?: Array<GraphQLStatusContextNode | null> | null;
+                    } | null;
+                  } | null;
+                } | null;
+              }> | null;
+            } | null;
+          } | null;
+        } | null;
+      }>(PR_STATUS_CONTEXTS_PAGE_QUERY, { owner, repo, number, after: cursor });
+
+      const contexts =
+        data.repository?.pullRequest?.commits?.nodes?.[0]?.commit
+          ?.statusCheckRollup?.contexts;
+      if (contexts?.nodes) {
+        allNodes.push(...contexts.nodes);
+      }
+      hasNext = Boolean(contexts?.pageInfo?.hasNextPage);
+      cursor = contexts?.pageInfo?.endCursor ?? null;
+    }
+
+    return allNodes;
+  }
+
+  private async paginateLatestReviews(
+    owner: string,
+    repo: string,
+    number: number,
+    initialNodes: GraphQLLatestReviewNode[],
+    initialPageInfo: GraphQLPageInfo | null | undefined,
+  ): Promise<GraphQLLatestReviewNode[]> {
+    const allNodes: GraphQLLatestReviewNode[] = [];
+    const seenReviewKeys = new Set<string>();
+    const addReview = (node: GraphQLLatestReviewNode | null | undefined): void => {
+      if (!node) return;
+      const key = `${(node.author?.login ?? '').toLowerCase()}\0${node.state}\0${node.submittedAt ?? ''}\0${node.commit?.oid ?? ''}`;
+      if (seenReviewKeys.has(key)) return;
+      seenReviewKeys.add(key);
+      allNodes.push(node);
+    };
+    for (const node of initialNodes) {
+      addReview(node);
+    }
+
+    let hasNext = Boolean(initialPageInfo?.hasNextPage);
+    let cursor = initialPageInfo?.endCursor ?? null;
+    const seenCursors = new Set<string>();
+
+    for (
+      let page = 0;
+      page < MAX_DETAIL_EXTRA_PAGES && hasNext && cursor && !seenCursors.has(cursor);
+      page += 1
+    ) {
+      seenCursors.add(cursor);
+      const data = await this.graphql<{
+        repository: {
+          pullRequest: {
+            latestReviews?: {
+              pageInfo?: GraphQLPageInfo | null;
+              nodes?: Array<GraphQLLatestReviewNode | null> | null;
+            } | null;
+          } | null;
+        } | null;
+      }>(PR_LATEST_REVIEWS_PAGE_QUERY, { owner, repo, number, after: cursor });
+
+      const connection = data.repository?.pullRequest?.latestReviews;
+      for (const node of connection?.nodes ?? []) {
+        addReview(node);
+      }
+      hasNext = Boolean(connection?.pageInfo?.hasNextPage);
+      cursor = connection?.pageInfo?.endCursor ?? null;
+    }
+
+    return allNodes;
+  }
+
+  private async paginatePendingReviews(
+    owner: string,
+    repo: string,
+    number: number,
+    initialNodes: GraphQLPendingReviewNode[],
+    initialPageInfo: GraphQLPageInfo | null | undefined,
+  ): Promise<GraphQLPendingReviewNode[]> {
+    const allNodes: GraphQLPendingReviewNode[] = [];
+    const seenPendingIds = new Set<string>();
+    const addPending = (node: GraphQLPendingReviewNode | null | undefined): void => {
+      if (!node) return;
+      if (node.id) {
+        if (seenPendingIds.has(node.id)) return;
+        seenPendingIds.add(node.id);
+      }
+      allNodes.push(node);
+    };
+    for (const node of initialNodes) {
+      addPending(node);
+    }
+
+    let hasNext = Boolean(initialPageInfo?.hasNextPage);
+    let cursor = initialPageInfo?.endCursor ?? null;
+    const seenCursors = new Set<string>();
+
+    for (
+      let page = 0;
+      page < MAX_DETAIL_EXTRA_PAGES && hasNext && cursor && !seenCursors.has(cursor);
+      page += 1
+    ) {
+      seenCursors.add(cursor);
+      const data = await this.graphql<{
+        repository: {
+          pullRequest: {
+            pendingReviews?: {
+              pageInfo?: GraphQLPageInfo | null;
+              nodes?: Array<GraphQLPendingReviewNode | null> | null;
+            } | null;
+          } | null;
+        } | null;
+      }>(PR_PENDING_REVIEWS_PAGE_QUERY, { owner, repo, number, after: cursor });
+
+      const connection = data.repository?.pullRequest?.pendingReviews;
+      for (const node of connection?.nodes ?? []) {
+        addPending(node);
+      }
+      hasNext = Boolean(connection?.pageInfo?.hasNextPage);
+      cursor = connection?.pageInfo?.endCursor ?? null;
+    }
+
+    return allNodes;
+  }
+
   async getPullRequest(
     owner: string,
     repo: string,
@@ -1225,6 +1843,7 @@ export class GitHubForgeProvider implements ForgeProvider {
                         | 'EXPECTED'
                         | null;
                       contexts?: {
+                        pageInfo?: GraphQLPageInfo | null;
                         nodes?: Array<GraphQLStatusContextNode | null> | null;
                       } | null;
                     } | null;
@@ -1247,12 +1866,37 @@ export class GitHubForgeProvider implements ForgeProvider {
 
     const latestCommit = pr.commits?.nodes?.[0]?.commit;
     const rollupState = latestCommit?.statusCheckRollup?.state ?? null;
-    const failedChecks = extractFailedChecks(
-      latestCommit?.statusCheckRollup?.contexts?.nodes,
-    );
+    const [allStatusContexts, allLatestReviews, allPendingReviews] =
+      await Promise.all([
+        this.paginateStatusContexts(
+          owner,
+          repo,
+          number,
+          latestCommit?.statusCheckRollup?.contexts?.nodes ?? [],
+          latestCommit?.statusCheckRollup?.contexts?.pageInfo,
+        ),
+        this.paginateLatestReviews(
+          owner,
+          repo,
+          number,
+          pr.latestReviews?.nodes ?? [],
+          pr.latestReviews?.pageInfo,
+        ),
+        this.paginatePendingReviews(
+          owner,
+          repo,
+          number,
+          pr.pendingReviews?.nodes ?? [],
+          pr.pendingReviews?.pageInfo,
+        ),
+      ]);
+
+    const failedChecks = extractFailedChecks(allStatusContexts);
     const summary = mapSummary(
       {
         ...pr,
+        latestReviews: { nodes: allLatestReviews },
+        pendingReviews: { nodes: allPendingReviews },
         statusCheckRollup: rollupState ? { state: rollupState } : null,
         headCommitCommittedAt: latestCommit?.committedDate ?? undefined,
         headCommitPushedAt: latestCommit?.pushedDate ?? undefined,
@@ -1301,7 +1945,7 @@ export class GitHubForgeProvider implements ForgeProvider {
     }
 
     const viewerLower = data.viewer.login.toLowerCase();
-    const viewerPendingNode = (pr.pendingReviews?.nodes ?? []).find(
+    const viewerPendingNode = allPendingReviews.find(
       (node): node is GraphQLPendingReviewNode & { id: string } =>
         Boolean(node.id) &&
         node.author?.login.toLowerCase() === viewerLower,
@@ -1372,6 +2016,54 @@ export class GitHubForgeProvider implements ForgeProvider {
     };
   }
 
+  private async paginateReviewThreadComments(
+    threadId: string,
+    initialNodes: Array<GraphQLReviewThreadCommentNode | null>,
+    initialPageInfo: GraphQLPageInfo | null | undefined,
+  ): Promise<GraphQLReviewThreadCommentNode[]> {
+    const allNodes: GraphQLReviewThreadCommentNode[] = [];
+    const seenCommentIds = new Set<string>();
+    const addComment = (
+      c: GraphQLReviewThreadCommentNode | null | undefined,
+    ): void => {
+      if (!c || seenCommentIds.has(c.id)) return;
+      seenCommentIds.add(c.id);
+      allNodes.push(c);
+    };
+    for (const c of initialNodes) {
+      addComment(c);
+    }
+
+    let hasNext = Boolean(initialPageInfo?.hasNextPage);
+    let cursor = initialPageInfo?.endCursor ?? null;
+    const seenCursors = new Set<string>();
+
+    for (
+      let page = 0;
+      page < MAX_DETAIL_EXTRA_PAGES && hasNext && cursor && !seenCursors.has(cursor);
+      page += 1
+    ) {
+      seenCursors.add(cursor);
+      const data = await this.graphql<{
+        node?: {
+          comments?: {
+            pageInfo?: GraphQLPageInfo | null;
+            nodes?: Array<GraphQLReviewThreadCommentNode | null> | null;
+          } | null;
+        } | null;
+      }>(REVIEW_THREAD_COMMENTS_PAGE_QUERY, { threadId, after: cursor });
+
+      const comments = data.node?.comments;
+      for (const c of comments?.nodes ?? []) {
+        addComment(c);
+      }
+      hasNext = Boolean(comments?.pageInfo?.hasNextPage);
+      cursor = comments?.pageInfo?.endCursor ?? null;
+    }
+
+    return allNodes;
+  }
+
   async listReviewThreads(
     owner: string,
     repo: string,
@@ -1381,35 +2073,51 @@ export class GitHubForgeProvider implements ForgeProvider {
     assertValidSlug(repo, 'repo');
     assertValidPrNumber(number);
 
-    const data = await this.graphql<{
-      repository: {
-        pullRequest: {
-          reviewThreads: {
-            nodes: Array<{
-              id: string;
-              path: string;
-              line: number | null;
-              originalLine: number | null;
-              diffSide: CommentSide | null;
-              isResolved: boolean;
-              isOutdated: boolean;
-              comments: {
-                nodes: Array<{
-                  id: string;
-                  body: string;
-                  createdAt: string;
-                  url?: string | null;
-                  author?: { login: string } | null;
-                }>;
-              };
-            }>;
-          };
-        } | null;
-      } | null;
-    }>(LIST_REVIEW_THREADS_QUERY, { owner, repo, number });
+    const rawThreads: GraphQLReviewThreadNode[] = [];
+    const seenThreadIds = new Set<string>();
+    const seenCursors = new Set<string>();
+    let cursor: string | null = null;
 
-    const threads = data.repository?.pullRequest?.reviewThreads.nodes ?? [];
-    return threads.map((t) => ({
+    for (let page = 0; page <= MAX_DETAIL_EXTRA_PAGES; page += 1) {
+      type ReviewThreadsPageData = {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo?: GraphQLPageInfo | null;
+              nodes: Array<GraphQLReviewThreadNode | null>;
+            };
+          } | null;
+        } | null;
+      };
+      const data: ReviewThreadsPageData =
+        await this.graphql<ReviewThreadsPageData>(
+          LIST_REVIEW_THREADS_QUERY,
+          cursor
+            ? { owner, repo, number, after: cursor }
+            : { owner, repo, number },
+        );
+
+      const connection = data.repository?.pullRequest?.reviewThreads;
+      for (const t of connection?.nodes ?? []) {
+        if (t && !seenThreadIds.has(t.id)) {
+          seenThreadIds.add(t.id);
+          rawThreads.push(t);
+        }
+      }
+
+      const hasNext = Boolean(connection?.pageInfo?.hasNextPage);
+      const nextCursor = connection?.pageInfo?.endCursor ?? null;
+      if (!hasNext || !nextCursor || seenCursors.has(nextCursor)) {
+        break;
+      }
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+
+    const toReviewThread = (
+      t: GraphQLReviewThreadNode,
+      comments: GraphQLReviewThreadCommentNode[],
+    ): ReviewThread => ({
       id: t.id,
       path: t.path,
       line: t.line,
@@ -1417,14 +2125,55 @@ export class GitHubForgeProvider implements ForgeProvider {
       side: t.diffSide,
       isResolved: t.isResolved,
       isOutdated: t.isOutdated,
-      comments: t.comments.nodes.map((c) => ({
+      comments: comments.map((c) => ({
         id: c.id,
         author: c.author?.login ?? 'ghost',
         body: c.body,
         createdAt: c.createdAt,
         url: c.url ?? undefined,
       })),
-    }));
+    });
+
+    const mappedThreads = new Array<ReviewThread>(rawThreads.length);
+    const paginatedIndices: number[] = [];
+
+    for (let i = 0; i < rawThreads.length; i += 1) {
+      const t = rawThreads[i]!;
+      if (t.comments?.pageInfo?.hasNextPage && t.comments?.pageInfo?.endCursor) {
+        paginatedIndices.push(i);
+      } else {
+        const initialNodes = (t.comments?.nodes ?? []).filter(
+          (c): c is GraphQLReviewThreadCommentNode => Boolean(c),
+        );
+        mappedThreads[i] = toReviewThread(t, initialNodes);
+      }
+    }
+
+    if (paginatedIndices.length > 0) {
+      let nextIdx = 0;
+      const workerCount = Math.min(
+        MAX_THREAD_COMMENT_PAGINATION_CONCURRENCY,
+        paginatedIndices.length,
+      );
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (nextIdx < paginatedIndices.length) {
+            const current = nextIdx;
+            nextIdx += 1;
+            const threadIndex = paginatedIndices[current]!;
+            const t = rawThreads[threadIndex]!;
+            const allComments = await this.paginateReviewThreadComments(
+              t.id,
+              t.comments?.nodes ?? [],
+              t.comments?.pageInfo,
+            );
+            mappedThreads[threadIndex] = toReviewThread(t, allComments);
+          }
+        }),
+      );
+    }
+
+    return mappedThreads;
   }
 
   private async cleanupViewerPendingReviews(
@@ -1433,32 +2182,71 @@ export class GitHubForgeProvider implements ForgeProvider {
     number: number,
     replaceExistingPending = false,
   ): Promise<{ pullRequestId: string; deletedCount: number }> {
-    const data = await this.graphql<{
-      viewer: { login: string };
-      repository: {
-        pullRequest: {
-          id: string;
-          reviews: {
-            nodes: Array<{
-              id: string;
-              url?: string | null;
-              body?: string | null;
-              comments?: { totalCount: number } | null;
-              author?: { login: string } | null;
-            }>;
-          };
-        } | null;
-      } | null;
-    }>(GET_VIEWER_PENDING_REVIEWS_QUERY, { owner, repo, number });
+    type PendingReviewItem = {
+      id: string;
+      url?: string | null;
+      body?: string | null;
+      comments?: { totalCount: number } | null;
+      author?: { login: string } | null;
+    };
 
-    const pr = data.repository?.pullRequest;
-    this.cachedViewerLogin = data.viewer.login || null;
-    if (!pr) {
+    const allPending: PendingReviewItem[] = [];
+    const seenPendingIds = new Set<string>();
+    const seenCursors = new Set<string>();
+    let cursor: string | null = null;
+    let pullRequestId: string | null = null;
+    let viewerLogin = '';
+
+    for (let page = 0; page <= MAX_DETAIL_EXTRA_PAGES; page += 1) {
+      type ViewerPendingReviewsPageData = {
+        viewer: { login: string };
+        repository: {
+          pullRequest: {
+            id: string;
+            reviews: {
+              pageInfo?: GraphQLPageInfo | null;
+              nodes: Array<PendingReviewItem | null>;
+            };
+          } | null;
+        } | null;
+      };
+      const data: ViewerPendingReviewsPageData =
+        await this.graphql<ViewerPendingReviewsPageData>(
+          GET_VIEWER_PENDING_REVIEWS_QUERY,
+          cursor
+            ? { owner, repo, number, after: cursor }
+            : { owner, repo, number },
+        );
+
+      const pr = data.repository?.pullRequest;
+      this.cachedViewerLogin = data.viewer.login || null;
+      if (!pr) {
+        throw new Error(`Pull request ${owner}/${repo}#${number} not found`);
+      }
+
+      pullRequestId = pr.id;
+      viewerLogin = data.viewer.login.toLowerCase();
+      for (const node of pr.reviews.nodes) {
+        if (node && !seenPendingIds.has(node.id)) {
+          seenPendingIds.add(node.id);
+          allPending.push(node);
+        }
+      }
+
+      const hasNext = Boolean(pr.reviews.pageInfo?.hasNextPage);
+      const nextCursor = pr.reviews.pageInfo?.endCursor ?? null;
+      if (!hasNext || !nextCursor || seenCursors.has(nextCursor)) {
+        break;
+      }
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+
+    if (!pullRequestId) {
       throw new Error(`Pull request ${owner}/${repo}#${number} not found`);
     }
 
-    const viewerLogin = data.viewer.login.toLowerCase();
-    const mine = pr.reviews.nodes.filter(
+    const mine = allPending.filter(
       (review) => review.author?.login.toLowerCase() === viewerLogin,
     );
     if (mine.length > 0 && !replaceExistingPending) {
@@ -1471,7 +2259,7 @@ export class GitHubForgeProvider implements ForgeProvider {
       deletedCount += 1;
     }
 
-    return { pullRequestId: pr.id, deletedCount };
+    return { pullRequestId, deletedCount };
   }
 
   async savePendingReview(
