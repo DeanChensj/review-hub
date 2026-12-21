@@ -62,6 +62,7 @@ export function App() {
   hub.orderedPrsRef.current = triage.visibleOrderedPrs;
   const isDemo = isStaticDemoMode() || Boolean(hub.health?.demoMode);
   const [copiedDemoCli, setCopiedDemoCli] = useState(false);
+  const [runConfigOpenSeq, setRunConfigOpenSeq] = useState(0);
   const copiedDemoCliTimerRef = useRef<number | null>(null);
   useEffect(() => {
     return () => {
@@ -593,6 +594,7 @@ export function App() {
               reviewSkill={hub.activeReviewSkill}
               globalDefaultReviewSkill={hub.globalDefaultReviewSkill}
               onChangeReviewSkill={hub.handleChangeReviewSkill}
+              onSetGlobalDefaultSkill={hub.handleSetGlobalDefaultSkill}
               skills={hub.activeSkills}
               skillsLoading={hub.skillsLoading}
               onEnsureTargetSkills={hub.ensureTargetSkillsLoaded}
@@ -601,6 +603,7 @@ export function App() {
                 void hub.loadSkillsConfig();
                 hub.setShowReviewSkillsModal(true);
               }}
+              openConfigSignal={runConfigOpenSeq}
               onCancelReview={hub.handleCancelActive}
               onRunCrossCheck={hub.handleRunCrossCheck}
               canCopyReport={Boolean(
@@ -637,16 +640,9 @@ export function App() {
                   reviewFocus={hub.reviewFocus}
                   onChangeReviewFocus={hub.handleChangeReviewFocus}
                   reviewSkill={hub.activeReviewSkill}
-                  globalDefaultReviewSkill={hub.globalDefaultReviewSkill}
-                  onChangeReviewSkill={hub.handleChangeReviewSkill}
                   skills={hub.activeSkills}
-                  skillsLoading={hub.skillsLoading}
                   onEnsureTargetSkills={hub.ensureTargetSkillsLoaded}
-                  onRefreshTargetSkills={hub.handleRefreshTargetSkills}
-                  onOpenManageSkills={() => {
-                    void hub.loadSkillsConfig();
-                    hub.setShowReviewSkillsModal(true);
-                  }}
+                  onOpenRunConfig={() => setRunConfigOpenSeq((n) => n + 1)}
                   onVerifyFixes={hub.handleVerifyFixes}
                   onRetryWithHarness={hub.handleRetryWithHarness}
                   streamingText={hub.streamingText}
