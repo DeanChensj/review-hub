@@ -21,6 +21,7 @@ import type { ThemePreference } from '../components/SettingsMenu.js';
 import {
   addLocalRepo,
   addWatchedRepo,
+  ApiError,
   cancelJob,
   cancelSession,
   createHumanDraft,
@@ -102,6 +103,16 @@ function stripActionPlanFence(text: string): string {
 
 function isCancellationError(message: string): boolean {
   return /\baborted by caller\b/i.test(message);
+}
+
+function isPrJobActive(job: PrJobState | undefined): boolean {
+  return Boolean(
+    job &&
+      (job.isReviewRunning ||
+        job.isChatRunning ||
+        job.crossCheckRunning ||
+        job.status === 'running'),
+  );
 }
 
 function recordCappedId(set: Set<string>, id: string, limit = 100): void {
@@ -1023,9 +1034,7 @@ export function useReviewHub() {
               const batchStillActive = res.jobs.some(
                 (job) =>
                   job.jobId === curBatch.batchId ||
-                  (job.kind === 'batch' &&
-                    (job.prId === 'batch' ||
-                      curBatch.prIds.includes(job.prId))),
+                  job.jobId.startsWith(`${curBatch.batchId}:`),
               );
               if (!batchStillActive) {
                 batchProgressRef.current = null;
@@ -1204,11 +1213,31 @@ export function useReviewHub() {
     void loadHarnessModels(activeToolbarHarnessId, { refresh: true });
   }, [loadHarnessModels, activeToolbarHarnessId]);
 
+  const reconcileActiveJobsAfterConflict = useCallback(async () => {
+    try {
+      const res = await fetchActiveJobs();
+      for (const job of res.jobs) {
+        if (job.sessionId && job.prId !== 'batch') {
+          sessionIdToPrIdRef.current.set(job.sessionId, job.prId);
+        }
+      }
+      const reconciled = reconcileJobsWithActiveList(
+        res.jobs,
+        jobsByPrIdRef.current,
+      );
+      jobsByPrIdRef.current = reconciled;
+      setJobsByPrId(reconciled);
+    } catch {
+      // Best-effort reconciliation after 409 conflict
+    }
+  }, []);
+
   const handleSendChat = useCallback(
     async (q: string) => {
       const target = selectedRef;
       if (!target) return;
       const targetPrId = target.prId;
+      if (isPrJobActive(jobsByPrIdRef.current[targetPrId])) return;
       switchTab('conversation');
       patchPrJob(targetPrId, (prev) => ({
         ...prev,
@@ -1264,6 +1293,11 @@ export function useReviewHub() {
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        if (err instanceof ApiError && err.status === 409) {
+          showToast(msg);
+          void reconcileActiveJobsAfterConflict();
+          return;
+        }
         patchPrJob(targetPrId, (prev) => ({
           ...prev,
           status: 'failed',
@@ -1285,6 +1319,7 @@ export function useReviewHub() {
       selectedModel,
       selectedModelByHarness,
       patchPrJob,
+      reconcileActiveJobsAfterConflict,
       switchTab,
       showToast,
     ],
@@ -1317,7 +1352,7 @@ export function useReviewHub() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setPublishMode(null);
+        if (e.defaultPrevented) return;
         setShowShortcuts(false);
         setShowPrecisionStats(false);
         return;
@@ -1492,6 +1527,7 @@ export function useReviewHub() {
       const target = selectedRef;
       if (!target) return;
       const targetPrId = target.prId;
+      if (isPrJobActive(jobsByPrIdRef.current[targetPrId])) return;
       const model = selectedModelByHarness[harnessId]?.trim() || undefined;
       switchTab('report');
       patchPrJob(targetPrId, (prev) => ({
@@ -1561,6 +1597,11 @@ export function useReviewHub() {
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        if (err instanceof ApiError && err.status === 409) {
+          showToast(msg);
+          void reconcileActiveJobsAfterConflict();
+          return;
+        }
         patchPrJob(targetPrId, (prev) => ({
           ...prev,
           status: 'failed',
@@ -1573,7 +1614,14 @@ export function useReviewHub() {
         showToast(msg);
       }
     },
-    [selectedRef, selectedModelByHarness, patchPrJob, switchTab, showToast],
+    [
+      selectedRef,
+      selectedModelByHarness,
+      patchPrJob,
+      reconcileActiveJobsAfterConflict,
+      switchTab,
+      showToast,
+    ],
   );
 
   const handleRunReview = useCallback(async () => {
@@ -1599,6 +1647,7 @@ export function useReviewHub() {
       const target = selectedRef;
       if (!target) return;
       const targetPrId = target.prId;
+      if (isPrJobActive(jobsByPrIdRef.current[targetPrId])) return;
       switchTab('report');
       patchPrJob(targetPrId, (prev) => ({
         ...prev,
@@ -1650,6 +1699,11 @@ export function useReviewHub() {
         showToast(`Started Cross-Check: ${harnessIds.join(' + ')}`);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        if (err instanceof ApiError && err.status === 409) {
+          showToast(msg);
+          void reconcileActiveJobsAfterConflict();
+          return;
+        }
         patchPrJob(targetPrId, (prev) => ({
           ...prev,
           status: 'failed',
@@ -1662,7 +1716,14 @@ export function useReviewHub() {
         showToast(msg);
       }
     },
-    [selectedRef, selectedModelByHarness, patchPrJob, switchTab, showToast],
+    [
+      selectedRef,
+      selectedModelByHarness,
+      patchPrJob,
+      reconcileActiveJobsAfterConflict,
+      switchTab,
+      showToast,
+    ],
   );
 
   const handleOpenPrRef = useCallback(async (ref: string) => {
@@ -1929,28 +1990,46 @@ export function useReviewHub() {
           'body' | 'isNit' | 'enabled' | 'severity' | 'line' | 'side'
         >
       >,
+      opts?: { silent?: boolean },
     ) => {
-      const { draft } = await updateDraft(draftId, patch);
-      setBundle((prev) =>
-        prev
-          ? {
-              ...prev,
-              drafts: prev.drafts.map((d) => (d.id === draft.id ? draft : d)),
-            }
-          : prev,
-      );
+      try {
+        const { draft } = await updateDraft(draftId, patch);
+        setBundle((prev) =>
+          prev
+            ? {
+                ...prev,
+                drafts: prev.drafts.map((d) => (d.id === draft.id ? draft : d)),
+              }
+            : prev,
+        );
+      } catch (err) {
+        if (!opts?.silent) {
+          showToast(err instanceof Error ? err.message : String(err));
+        }
+        throw err;
+      }
     },
-    [],
+    [showToast],
   );
 
-  const handleDeleteDraft = useCallback(async (draftId: string) => {
-    await deleteDraft(draftId);
-    setBundle((prev) =>
-      prev
-        ? { ...prev, drafts: prev.drafts.filter((d) => d.id !== draftId) }
-        : prev,
-    );
-  }, []);
+  const handleDeleteDraft = useCallback(
+    async (draftId: string, opts?: { silent?: boolean }) => {
+      try {
+        await deleteDraft(draftId);
+        setBundle((prev) =>
+          prev
+            ? { ...prev, drafts: prev.drafts.filter((d) => d.id !== draftId) }
+            : prev,
+        );
+      } catch (err) {
+        if (!opts?.silent) {
+          showToast(err instanceof Error ? err.message : String(err));
+        }
+        throw err;
+      }
+    },
+    [showToast],
+  );
 
   const handleRefreshCurrentPr = useCallback(async () => {
     const cur = selectedRefCurrent.current;
@@ -2202,6 +2281,7 @@ export function useReviewHub() {
   }, [bundle, reportSession, activeSession, crossCheckResult, resolvedTheme]);
 
   const handleOpenHtmlReport = useCallback(async () => {
+    if (!bundle) return;
     const popup =
       typeof window !== 'undefined' ? window.open('', '_blank') : null;
     if (popup) {
@@ -2217,6 +2297,9 @@ export function useReviewHub() {
         popup?.close();
         return;
       }
+      if (popup && popup.closed) {
+        return;
+      }
       const opened = openHtmlReportInNewTab(built.html, popup);
       if (!opened) {
         downloadHtmlReport(built.html, built.filename);
@@ -2228,7 +2311,7 @@ export function useReviewHub() {
       popup?.close();
       showToast(err instanceof Error ? err.message : 'Failed to build HTML report');
     }
-  }, [buildCurrentHtmlReport, showToast]);
+  }, [bundle, buildCurrentHtmlReport, showToast]);
 
   const handleDownloadHtmlReport = useCallback(async () => {
     try {

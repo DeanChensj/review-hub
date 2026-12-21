@@ -15,7 +15,7 @@ import {
   Send,
   X,
 } from 'lucide-react';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { analyzeDraftPlacements, MAX_SNAP_DISTANCE } from '../lib/diff.js';
 import { sanitizeUrl } from '../lib/markdown.js';
 import {
@@ -110,6 +110,19 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   const [snappingId, setSnappingId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        if (!submitting && !refreshing) {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [submitting, refreshing, onClose]);
 
   const placements = useMemo(
     () => analyzeDraftPlacements(enabledDrafts, diffFiles, MAX_SNAP_DISTANCE),

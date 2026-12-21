@@ -519,9 +519,13 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
               (hasReport ? (
                 <button
                   type="button"
+                  disabled={!canRunReview}
                   title={rerunReviewTitle}
-                  onClick={() => void onRunReview()}
-                  className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 text-xs font-medium text-[var(--rh-text-secondary)] transition hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)] active:translate-y-[0.5px]"
+                  onClick={() => {
+                    if (!canRunReview) return;
+                    void onRunReview();
+                  }}
+                  className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 text-xs font-medium text-[var(--rh-text-secondary)] transition hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)] active:translate-y-[0.5px] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <RotateCw className="h-3 w-3 shrink-0" />
                   <span>Re-run</span>
@@ -529,9 +533,13 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
               ) : (
                 <button
                   type="button"
+                  disabled={!canRunReview}
                   title={runReviewTitle}
-                  onClick={() => void onRunReview()}
-                  className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--rh-btn-primary-bg)] px-2.5 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px]"
+                  onClick={() => {
+                    if (!canRunReview) return;
+                    void onRunReview();
+                  }}
+                  className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--rh-btn-primary-bg)] px-2.5 text-xs font-medium text-[var(--rh-btn-primary-text)] transition hover:bg-[var(--rh-btn-primary-hover)] active:translate-y-[0.5px] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Play className="h-3 w-3 shrink-0" />
                   <span>Run Review</span>

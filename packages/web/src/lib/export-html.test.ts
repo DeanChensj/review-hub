@@ -1,5 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { openHtmlReportInNewTab } from './export-html.js';
+
+const mermaidInitializeMock = vi.fn();
+const mermaidRenderMock = vi.fn();
+
+vi.mock('mermaid', () => ({
+  default: {
+    initialize: mermaidInitializeMock,
+    render: mermaidRenderMock,
+  },
+}));
+
+import {
+  buildInteractiveHtmlReport,
+  openHtmlReportInNewTab,
+} from './export-html.js';
 
 describe('openHtmlReportInNewTab', () => {
   afterEach(() => {
@@ -106,5 +120,103 @@ describe('openHtmlReportInNewTab', () => {
     expect(opened).toBe(false);
     expect(close).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:err');
+  });
+});
+
+describe('buildInteractiveHtmlReport mermaid error handling', () => {
+  afterEach(() => {
+    mermaidInitializeMock.mockReset();
+    mermaidRenderMock.mockReset();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('initializes mermaid with suppressErrorRendering and cleans up temp nodes on failure', async () => {
+    const removedIds: string[] = [];
+    const getElementById = vi.fn((nodeId: string) => ({
+      remove: () => {
+        removedIds.push(nodeId);
+      },
+    }));
+    vi.stubGlobal('document', { getElementById });
+
+    mermaidRenderMock.mockRejectedValue(new Error('syntax error'));
+
+    const markdown = [
+      '```mermaid',
+      'flowchart TD',
+      '  subgraph Before [Before]',
+      '    A[Old] --> B[End]',
+      '  end',
+      '  subgraph After [After]',
+      '    C[New] --> D[End]',
+      '  end',
+      '```',
+    ].join('\n');
+
+    await buildInteractiveHtmlReport({
+      targetKind: 'pr',
+      title: 'Test PR',
+      baseRef: 'main',
+      headRef: 'feat',
+      headSha: 'abcdef1234567',
+      additions: 1,
+      deletions: 0,
+      changedFiles: 1,
+      verdict: 'LGTM',
+      risk: 'Low',
+      summary: 'ok',
+      walkthroughMarkdown: markdown,
+      drafts: [],
+      diffFiles: [],
+      theme: 'light',
+    });
+
+    expect(mermaidInitializeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ suppressErrorRendering: true }),
+    );
+    expect(mermaidRenderMock).toHaveBeenCalledTimes(2);
+    const primaryId = mermaidRenderMock.mock.calls[0]?.[0] as string;
+    const fallbackId = mermaidRenderMock.mock.calls[1]?.[0] as string;
+    expect(removedIds).toContain(`d${primaryId}`);
+    expect(removedIds).toContain(`d${fallbackId}`);
+  });
+
+  it('removes temp mermaid DOM node in finally even when render succeeds', async () => {
+    const removedIds: string[] = [];
+    vi.stubGlobal('document', {
+      getElementById: vi.fn((nodeId: string) => ({
+        remove: () => {
+          removedIds.push(nodeId);
+        },
+      })),
+    });
+
+    mermaidRenderMock.mockResolvedValue({ svg: '<svg><g/></svg>' });
+
+    await buildInteractiveHtmlReport({
+      targetKind: 'pr',
+      title: 'Test PR',
+      baseRef: 'main',
+      headRef: 'feat',
+      headSha: 'abcdef1234567',
+      additions: 1,
+      deletions: 0,
+      changedFiles: 1,
+      verdict: 'LGTM',
+      risk: 'Low',
+      summary: 'ok',
+      walkthroughMarkdown: '```mermaid\nflowchart TD\n  A --> B\n```',
+      drafts: [],
+      diffFiles: [],
+      theme: 'light',
+    });
+
+    expect(mermaidInitializeMock).toHaveBeenCalledWith(
+      expect.objectContaining({ suppressErrorRendering: true }),
+    );
+    expect(mermaidRenderMock).toHaveBeenCalledTimes(1);
+    const primaryId = mermaidRenderMock.mock.calls[0]?.[0] as string;
+    expect(removedIds).toContain(`d${primaryId}`);
   });
 });

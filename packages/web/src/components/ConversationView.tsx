@@ -143,6 +143,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [
+    session?.id,
     state.hasContent,
     state.turnCount,
     lastTurnAssistantContent,

@@ -58,6 +58,7 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(draft.body);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [originalsOpen, setOriginalsOpen] = useState(false);
 
   useEffect(() => {
@@ -65,6 +66,10 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
       setText(draft.body);
     }
   }, [draft.body, editing]);
+
+  useEffect(() => {
+    setError(null);
+  }, [draft.id]);
 
   const hasNitPrefix = /^\s*nit:\s*/i.test(draft.body);
   const isConsensus =
@@ -78,14 +83,16 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
     const trimmed = text.trim();
     if (!trimmed) return;
     setSaving(true);
+    setError(null);
     try {
       await onUpdate(draft.id, {
         body: trimmed,
         isNit: /^\s*nit:\s*/i.test(trimmed) || draft.isNit,
       });
       setEditing(false);
-    } catch {
+    } catch (err) {
       // Keep editing open so the user does not lose their text
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -98,22 +105,25 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
       : `nit: ${draft.body}`;
     if (!nextBody.trim()) return;
     setText(nextBody);
+    setError(null);
     try {
       await onUpdate(draft.id, {
         body: nextBody,
         isNit: !hasNitPrefix,
         severity: !hasNitPrefix ? 'nit' : draft.severity,
       });
-    } catch {
+    } catch (err) {
       setText(draft.body);
+      setError(err instanceof Error ? err.message : String(err));
     }
   };
 
   const runDraftMutation = async (fn: () => Promise<void>) => {
+    setError(null);
     try {
       await fn();
-    } catch {
-      // Prevent unhandled promise rejection on failed mutations
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -227,6 +237,23 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
           </button>
         </div>
       </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="mt-2 flex items-start justify-between gap-2 rounded-md border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-600 dark:text-rose-400"
+        >
+          <span className="min-w-0 break-words">{error}</span>
+          <button
+            type="button"
+            aria-label="Dismiss error"
+            onClick={() => setError(null)}
+            className="shrink-0 rounded p-0.5 hover:bg-rose-500/15"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
 
       {editing ? (
         <div className="mt-2 space-y-1.5">
