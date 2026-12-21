@@ -70,6 +70,7 @@ import {
 import {
   AUTO_REVIEW_SKILL,
   formatSkillLabel,
+  mergeLocalSkillsIntoCatalog,
   normalizeReviewSkill,
   reviewSkillEquals,
 } from '../lib/review-skill.js';
@@ -1668,8 +1669,16 @@ export function useReviewHub() {
     try {
       const sc = await fetchSkills();
       setSkillsConfig(sc);
-      skillsByPrIdRef.current = {};
-      setSkillsByPrId({});
+      const cached = skillsByPrIdRef.current;
+      const entries = Object.entries(cached);
+      if (entries.length > 0) {
+        const nextMap: Record<string, ReviewSkillCatalogItem[]> = {};
+        for (const [prId, items] of entries) {
+          nextMap[prId] = mergeLocalSkillsIntoCatalog(items, sc.skills);
+        }
+        skillsByPrIdRef.current = nextMap;
+        setSkillsByPrId(nextMap);
+      }
     } finally {
       setSkillsLoading(false);
     }
@@ -1703,8 +1712,33 @@ export function useReviewHub() {
     }) => {
       const updated = await updateSkillsConfig(patch);
       setSkillsConfig(updated);
-      skillsByPrIdRef.current = {};
-      setSkillsByPrId({});
+      const cached = skillsByPrIdRef.current;
+      const entries = Object.entries(cached);
+      if (entries.length > 0) {
+        const nextMap: Record<string, ReviewSkillCatalogItem[]> = {};
+        for (const [prId, items] of entries) {
+          nextMap[prId] = mergeLocalSkillsIntoCatalog(items, updated.skills);
+        }
+        skillsByPrIdRef.current = nextMap;
+        setSkillsByPrId(nextMap);
+      }
+      if (patch.defaultReviewSkill !== undefined) {
+        const updatedDefault = normalizeReviewSkill(updated.defaultReviewSkill);
+        const currentOverrides = reviewSkillOverrideByPrIdRef.current;
+        let changed = false;
+        const cleanedOverrides: Record<string, ReviewSkillSelection> = {};
+        for (const [prId, selection] of Object.entries(currentOverrides)) {
+          if (!selection || reviewSkillEquals(selection, updatedDefault)) {
+            changed = true;
+          } else {
+            cleanedOverrides[prId] = selection;
+          }
+        }
+        if (changed) {
+          reviewSkillOverrideByPrIdRef.current = cleanedOverrides;
+          setReviewSkillOverrideByPrId(cleanedOverrides);
+        }
+      }
       if (selectedRefCurrent.current) {
         void ensureTargetSkillsLoaded({ refresh: true });
       }

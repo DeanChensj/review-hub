@@ -6,6 +6,7 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  ChevronRight,
   FileCode2,
   FolderOpen,
   GitBranch,
@@ -17,8 +18,10 @@ import {
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AUTO_REVIEW_SKILL,
+  formatAutoSkillSummary,
   formatSkillLabel,
   normalizeReviewSkill,
+  partitionReviewSkills,
   reviewSkillEquals,
 } from '../lib/review-skill.js';
 
@@ -27,6 +30,7 @@ interface ReviewSkillSelectorProps {
   value: ReviewSkillSelection;
   onChange: (next: ReviewSkillSelection) => void;
   globalDefault?: ReviewSkillSelection;
+  onSetGlobalDefault?: (next: ReviewSkillSelection) => Promise<void> | void;
   skills: ReviewSkillCatalogItem[];
   allowRepoSkills?: boolean;
   loading?: boolean;
@@ -50,6 +54,7 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
   value,
   onChange,
   globalDefault,
+  onSetGlobalDefault,
   skills,
   allowRepoSkills = true,
   loading = false,
@@ -59,6 +64,7 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
 }) => {
   const normalized = useMemo(() => normalizeReviewSkill(value), [value]);
   const [open, setOpen] = useState(false);
+  const [otherExpanded, setOtherExpanded] = useState(false);
   const [customSource, setCustomSource] = useState<'repo' | 'local' | null>(null);
   const [draftPath, setDraftPath] = useState('');
   const dropdownRef = useRef<HTMLDivElement | null>(null);
@@ -69,14 +75,19 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
     () => (allowRepoSkills ? skills : skills.filter((s) => s.source === 'local')),
     [allowRepoSkills, skills],
   );
-  const repoSkills = useMemo(
-    () => (allowRepoSkills ? visibleSkills.filter((s) => s.source === 'repo') : []),
-    [allowRepoSkills, visibleSkills],
+  const { relevantRepo, relevantLocal, otherSkills } = useMemo(
+    () => partitionReviewSkills(skills, allowRepoSkills),
+    [skills, allowRepoSkills],
   );
-  const localSkills = useMemo(
-    () => visibleSkills.filter((s) => s.source === 'local'),
+  const autoSummary = useMemo(
+    () => formatAutoSkillSummary(visibleSkills),
     [visibleSkills],
   );
+
+  const otherSkillsRef = useRef(otherSkills);
+  otherSkillsRef.current = otherSkills;
+  const normalizedRef = useRef(normalized);
+  normalizedRef.current = normalized;
 
   const inCatalog =
     normalized.mode !== 'skill' ||
@@ -85,9 +96,25 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
     );
   const isOverridden =
     globalDefault !== undefined && !reviewSkillEquals(normalized, globalDefault);
+  const canSetGlobalDefault =
+    isOverridden &&
+    Boolean(onSetGlobalDefault) &&
+    (normalized.mode !== 'skill' || normalized.source === 'local');
   const selectId = `${idPrefix}-select`;
   const keepBuiltin =
     normalized.mode === 'skill' && Boolean(normalized.includeBuiltinRubric);
+
+  useEffect(() => {
+    if (open) {
+      const current = normalizedRef.current;
+      const isSelectedOther =
+        current.mode === 'skill' &&
+        otherSkillsRef.current.some(
+          (s) => s.source === current.source && s.path === current.path,
+        );
+      setOtherExpanded(isSelectedOther);
+    }
+  }, [open]);
 
   useEffect(() => {
     if (disabled || customSource) {
@@ -175,7 +202,10 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
     setCustomSource(null);
   };
 
-  const renderSkillOption = (item: ReviewSkillCatalogItem) => {
+  const renderSkillOption = (
+    item: ReviewSkillCatalogItem,
+    opts?: { showSourceBadge?: boolean },
+  ) => {
     const active =
       normalized.mode === 'skill' &&
       normalized.source === item.source &&
@@ -210,10 +240,18 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
             <span className="truncate text-xs font-medium text-[var(--rh-text)]">
               {item.label}
             </span>
-            {!item.reviewRelevant && (
-              <span className="shrink-0 rounded bg-[var(--rh-surface-2)] px-1 py-0.5 text-[9px] font-medium uppercase tracking-wide text-[var(--rh-muted)]">
-                other
+            {opts?.showSourceBadge ? (
+              <span
+                className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] font-semibold uppercase ${SOURCE_BADGE_CLASS[item.source]}`}
+              >
+                {item.source}
               </span>
+            ) : (
+              !item.reviewRelevant && (
+                <span className="shrink-0 rounded bg-[var(--rh-surface-2)] px-1 py-0.5 text-[9px] font-medium uppercase tracking-wide text-[var(--rh-muted)]">
+                  other
+                </span>
+              )
             )}
           </span>
           <span
@@ -240,6 +278,17 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
           Review Skill
         </label>
         <div className="flex items-center gap-1">
+          {canSetGlobalDefault && onSetGlobalDefault && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => void onSetGlobalDefault(normalized)}
+              title="Save as global default review skill"
+              className="rounded px-1 text-[10px] font-medium text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-40"
+            >
+              Set default
+            </button>
+          )}
           {isOverridden && globalDefault && (
             <button
               type="button"
@@ -417,8 +466,11 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
                     <span className="block text-xs font-medium text-[var(--rh-text)]">
                       Auto
                     </span>
-                    <span className="mt-0.5 block truncate text-[10.5px] leading-tight text-[var(--rh-muted)]">
-                      Built-in rubric + auto-discovered skills
+                    <span
+                      title={autoSummary}
+                      className="mt-0.5 block truncate text-[10.5px] leading-tight text-[var(--rh-muted)]"
+                    >
+                      {autoSummary}
                     </span>
                   </span>
                   {normalized.mode === 'auto' && (
@@ -486,7 +538,7 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
                 </>
               )}
 
-              {repoSkills.length > 0 && (
+              {relevantRepo.length > 0 && (
                 <>
                   <div className="my-1.5 border-t border-[var(--rh-border)]" />
                   <div className="flex items-center gap-1.5 px-2 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
@@ -494,12 +546,12 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
                     <span>Repository</span>
                   </div>
                   <div className="space-y-0.5">
-                    {repoSkills.map(renderSkillOption)}
+                    {relevantRepo.map((item) => renderSkillOption(item))}
                   </div>
                 </>
               )}
 
-              {localSkills.length > 0 && (
+              {relevantLocal.length > 0 && (
                 <>
                   <div className="my-1.5 border-t border-[var(--rh-border)]" />
                   <div className="flex items-center gap-1.5 px-2 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
@@ -507,8 +559,34 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
                     <span>Local</span>
                   </div>
                   <div className="space-y-0.5">
-                    {localSkills.map(renderSkillOption)}
+                    {relevantLocal.map((item) => renderSkillOption(item))}
                   </div>
+                </>
+              )}
+
+              {otherSkills.length > 0 && (
+                <>
+                  <div className="my-1.5 border-t border-[var(--rh-border)]" />
+                  <button
+                    type="button"
+                    aria-expanded={otherExpanded}
+                    onClick={() => setOtherExpanded((v) => !v)}
+                    className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-[10.5px] font-medium text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text-secondary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-accent)]"
+                  >
+                    <ChevronRight
+                      className={`h-3 w-3 shrink-0 transition-transform ${
+                        otherExpanded ? 'rotate-90' : ''
+                      }`}
+                    />
+                    <span>Other skills ({otherSkills.length})</span>
+                  </button>
+                  {otherExpanded && (
+                    <div className="mt-0.5 space-y-0.5">
+                      {otherSkills.map((item) =>
+                        renderSkillOption(item, { showSourceBadge: true }),
+                      )}
+                    </div>
+                  )}
                 </>
               )}
 

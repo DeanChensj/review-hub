@@ -40,7 +40,6 @@ import { confidenceBadgeClass } from '../lib/confidence.js';
 import { sanitizeUrl } from '../lib/markdown.js';
 import { getStaleReportInfo } from '../lib/publish-guardrails.js';
 import { formatSkillLabel } from '../lib/review-skill.js';
-import { ReviewSkillSelector } from './ReviewSkillSelector.js';
 import {
   hasReviewReportContent,
   shouldShowReportLaunchCard,
@@ -80,13 +79,9 @@ interface ReviewReportViewProps {
   reviewFocus?: string;
   onChangeReviewFocus?: (value: string) => void;
   reviewSkill?: ReviewSkillSelection;
-  globalDefaultReviewSkill?: ReviewSkillSelection;
-  onChangeReviewSkill?: (next: ReviewSkillSelection) => void;
   skills?: ReviewSkillCatalogItem[];
-  skillsLoading?: boolean;
   onEnsureTargetSkills?: () => Promise<void> | void;
-  onRefreshTargetSkills?: () => void;
-  onOpenManageSkills?: () => void;
+  onOpenRunConfig?: () => void;
   onVerifyFixes?: () => Promise<void>;
   onRetryWithHarness?: (
     harnessId: string,
@@ -215,13 +210,9 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   reviewFocus = '',
   onChangeReviewFocus,
   reviewSkill = { mode: 'auto' },
-  globalDefaultReviewSkill,
-  onChangeReviewSkill,
   skills = [],
-  skillsLoading = false,
   onEnsureTargetSkills,
-  onRefreshTargetSkills,
-  onOpenManageSkills,
+  onOpenRunConfig,
   onVerifyFixes,
   onRetryWithHarness,
   streamingText,
@@ -237,7 +228,6 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   const [contextOpen, setContextOpen] = useState(false);
   const [expandedIssueKey, setExpandedIssueKey] = useState<string | null>(null);
   const [focusExpanded, setFocusExpanded] = useState(false);
-  const [skillExpanded, setSkillExpanded] = useState(false);
   const [addDraftOpen, setAddDraftOpen] = useState(false);
   const [newDraftFile, setNewDraftFile] = useState('');
   const [newDraftLine, setNewDraftLine] = useState('1');
@@ -261,7 +251,6 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     setContextOpen(false);
     setTraceOpen(false);
     setFocusExpanded(false);
-    setSkillExpanded(false);
     setAddDraftOpen(false);
     setNewDraftFile('');
     setNewDraftLine('1');
@@ -480,6 +469,10 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   const skillShortLabel = useMemo(
     () => formatSkillLabel(reviewSkill, skills),
     [reviewSkill, skills],
+  );
+  const relevantSkills = useMemo(
+    () => skills.filter((s) => s.reviewRelevant),
+    [skills],
   );
   useEffect(() => {
     if (showLaunchCard && onEnsureTargetSkills) {
@@ -1070,51 +1063,44 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                     <span>Run Review</span>
                   </button>
 
-                  {onChangeReviewSkill &&
-                    (skillExpanded ? (
-                      <div className="mt-1 w-full rounded-xl border border-[var(--rh-border)] bg-[var(--rh-bg)] p-3.5 text-left shadow-xs">
-                        <ReviewSkillSelector
-                          idPrefix="rh-launch-skill"
-                          value={reviewSkill}
-                          onChange={onChangeReviewSkill}
-                          globalDefault={globalDefaultReviewSkill}
-                          skills={skills}
-                          loading={skillsLoading}
-                          onRefresh={onRefreshTargetSkills}
-                          onManageSkills={onOpenManageSkills}
-                        />
-                        <div className="mt-2 flex justify-end">
-                          <button
-                            type="button"
-                            onClick={() => setSkillExpanded(false)}
-                            className="text-[10.5px] font-medium text-[var(--rh-muted)] transition hover:text-[var(--rh-text)]"
-                          >
-                            Done
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSkillExpanded(true);
-                          onEnsureTargetSkills?.();
-                        }}
-                        className={`mt-0.5 inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-[var(--rh-surface-hover)] ${
-                          reviewSkill.mode !== 'auto'
-                            ? 'bg-[var(--rh-accent-soft)] font-medium text-[var(--rh-accent)]'
-                            : 'text-[var(--rh-muted)] hover:text-[var(--rh-text-secondary)]'
-                        }`}
-                      >
-                        <BookOpen className="h-3 w-3 shrink-0" />
+                  {onOpenRunConfig && (
+                    <button
+                      type="button"
+                      onClick={onOpenRunConfig}
+                      title="Open run config to change engine, model, or review skill"
+                      className={`mt-0.5 inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-[var(--rh-surface-hover)] ${
+                        reviewSkill.mode !== 'auto'
+                          ? 'bg-[var(--rh-accent-soft)] font-medium text-[var(--rh-accent)]'
+                          : 'text-[var(--rh-muted)] hover:text-[var(--rh-text-secondary)]'
+                      }`}
+                    >
+                      <BookOpen className="h-3 w-3 shrink-0" />
+                      {reviewSkill.mode === 'auto' ? (
+                        <span className="truncate">
+                          Skill: Auto
+                          {relevantSkills.length === 1 && (
+                            <span className="text-[var(--rh-muted)]">
+                              {' '}
+                              · {relevantSkills[0]?.label}
+                            </span>
+                          )}
+                          {relevantSkills.length > 1 && (
+                            <span className="text-[var(--rh-muted)]">
+                              {' '}
+                              · {relevantSkills.length} matched
+                            </span>
+                          )}
+                        </span>
+                      ) : (
                         <span className="truncate">
                           Skill: {skillShortLabel}
                           {reviewSkill.mode === 'skill'
                             ? ` [${reviewSkill.source}]`
                             : ''}
                         </span>
-                      </button>
-                    ))}
+                      )}
+                    </button>
+                  )}
 
                   {onChangeReviewFocus &&
                     (showFocusInput ? (

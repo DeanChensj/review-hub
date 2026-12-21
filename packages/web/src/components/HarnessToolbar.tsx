@@ -69,11 +69,13 @@ interface HarnessToolbarProps {
   reviewSkill?: ReviewSkillSelection;
   globalDefaultReviewSkill?: ReviewSkillSelection;
   onChangeReviewSkill?: (next: ReviewSkillSelection) => void;
+  onSetGlobalDefaultSkill?: (next: ReviewSkillSelection) => Promise<void> | void;
   skills?: ReviewSkillCatalogItem[];
   skillsLoading?: boolean;
   onEnsureTargetSkills?: () => Promise<void> | void;
   onRefreshTargetSkills?: () => void;
   onOpenManageSkills?: () => void;
+  openConfigSignal?: number;
   onCancelReview: () => Promise<void>;
   onRunCrossCheck: (harnessIds: string[]) => Promise<void>;
   canCopyReport?: boolean;
@@ -132,11 +134,13 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   reviewSkill = { mode: 'auto' },
   globalDefaultReviewSkill,
   onChangeReviewSkill,
+  onSetGlobalDefaultSkill,
   skills = [],
   skillsLoading = false,
   onEnsureTargetSkills,
   onRefreshTargetSkills,
   onOpenManageSkills,
+  openConfigSignal,
   onCancelReview,
   onRunCrossCheck,
   canCopyReport = false,
@@ -180,6 +184,12 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   const effectiveHarnessAvailable = harnesses.some(
     (h) => h.id === effectivePopoverHarnessId && h.available,
   );
+
+  useEffect(() => {
+    if (openConfigSignal && openConfigSignal > 0) {
+      setMenuOpen(true);
+    }
+  }, [openConfigSignal]);
 
   useEffect(() => {
     if (!menuOpen) {
@@ -556,6 +566,14 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                   ? `${effectivePopoverHarnessId} · ${selectedModelLabel}`
                   : effectivePopoverHarnessId}
               </span>
+              {hasCustomSkill && (
+                <span
+                  title={`Review skill: ${activeSkillShortLabel}`}
+                  className="hidden max-w-[96px] truncate rounded bg-[var(--rh-accent-soft)] px-1 py-0.5 font-sans text-[10px] font-medium text-[var(--rh-accent)] sm:inline"
+                >
+                  {activeSkillShortLabel}
+                </span>
+              )}
               {(trimmedFocus || hasCustomSkill) && (
                 <span
                   title={[
@@ -564,7 +582,9 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                   ]
                     .filter(Boolean)
                     .join(' · ')}
-                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--rh-accent)]"
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--rh-accent)] ${
+                    !trimmedFocus ? 'sm:hidden' : ''
+                  }`}
                 />
               )}
               <ChevronDown className="h-3 w-3 shrink-0 opacity-70" />
@@ -748,6 +768,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                       value={reviewSkill}
                       onChange={onChangeReviewSkill}
                       globalDefault={globalDefaultReviewSkill}
+                      onSetGlobalDefault={onSetGlobalDefaultSkill}
                       skills={skills}
                       loading={skillsLoading}
                       onRefresh={onRefreshTargetSkills}

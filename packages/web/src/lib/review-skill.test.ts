@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  formatAutoSkillSummary,
   formatSkillLabel,
+  mergeLocalSkillsIntoCatalog,
   normalizeReviewSkill,
+  partitionReviewSkills,
   reviewSkillEquals,
 } from './review-skill.js';
 
@@ -65,5 +68,155 @@ describe('review-skill helpers', () => {
         skills,
       ),
     ).toBe('security-audit');
+  });
+
+  it('partitions repo and local skills into relevant and other buckets', () => {
+    const mixed = [
+      {
+        source: 'repo' as const,
+        path: '.claude/skills/repo-review/SKILL.md',
+        label: 'repo-review',
+        reviewRelevant: true,
+      },
+      {
+        source: 'repo' as const,
+        path: 'skills/atlas/SKILL.md',
+        label: 'atlas',
+        reviewRelevant: false,
+      },
+      {
+        source: 'local' as const,
+        path: '~/.codex/skills/review-agent/SKILL.md',
+        label: 'review-agent',
+        reviewRelevant: true,
+      },
+      {
+        source: 'local' as const,
+        path: '~/.codex/skills/imagegen/SKILL.md',
+        label: 'imagegen',
+        reviewRelevant: false,
+      },
+    ];
+
+    expect(partitionReviewSkills(mixed, true)).toEqual({
+      relevantRepo: [mixed[0]],
+      relevantLocal: [mixed[2]],
+      otherSkills: [mixed[1], mixed[3]],
+    });
+
+    expect(partitionReviewSkills(mixed, false)).toEqual({
+      relevantRepo: [],
+      relevantLocal: [mixed[2]],
+      otherSkills: [mixed[3]],
+    });
+  });
+
+  it('formats auto skill summaries using review-relevant skills only', () => {
+    expect(formatAutoSkillSummary([])).toBe('Built-in rubric + repo rules');
+    expect(
+      formatAutoSkillSummary([
+        {
+          source: 'local',
+          path: '~/.codex/skills/imagegen/SKILL.md',
+          label: 'imagegen',
+          reviewRelevant: false,
+        },
+      ]),
+    ).toBe('Built-in rubric + repo rules');
+    expect(
+      formatAutoSkillSummary([
+        {
+          source: 'repo',
+          path: 'REVIEW.md',
+          label: 'REVIEW',
+          reviewRelevant: true,
+        },
+        {
+          source: 'local',
+          path: '~/.codex/skills/imagegen/SKILL.md',
+          label: 'imagegen',
+          reviewRelevant: false,
+        },
+      ]),
+    ).toBe('Built-in + REVIEW');
+    expect(
+      formatAutoSkillSummary([
+        {
+          source: 'repo',
+          path: 'REVIEW.md',
+          label: 'REVIEW',
+          reviewRelevant: true,
+        },
+        {
+          source: 'local',
+          path: '~/.codex/skills/review-agent/SKILL.md',
+          label: 'review-agent',
+          reviewRelevant: true,
+        },
+      ]),
+    ).toBe('Built-in + REVIEW, review-agent');
+    expect(
+      formatAutoSkillSummary([
+        {
+          source: 'repo',
+          path: 'REVIEW.md',
+          label: 'REVIEW',
+          reviewRelevant: true,
+        },
+        {
+          source: 'local',
+          path: '~/.codex/skills/review-agent/SKILL.md',
+          label: 'review-agent',
+          reviewRelevant: true,
+        },
+        {
+          source: 'local',
+          path: '~/.claude/skills/sec-review/SKILL.md',
+          label: 'sec-review',
+          reviewRelevant: true,
+        },
+        {
+          source: 'local',
+          path: '~/.claude/skills/perf-review/SKILL.md',
+          label: 'perf-review',
+          reviewRelevant: true,
+        },
+      ]),
+    ).toBe('Built-in + REVIEW, review-agent (+2)');
+  });
+
+  it('merges fresh local skills without dropping cached repo skills', () => {
+    const existing = [
+      {
+        source: 'repo' as const,
+        path: 'skills/repo-a/SKILL.md',
+        label: 'repo-a',
+        reviewRelevant: true,
+      },
+      {
+        source: 'local' as const,
+        path: '~/.old/SKILL.md',
+        label: 'old',
+        reviewRelevant: true,
+      },
+    ];
+    const fresh = [
+      {
+        source: 'local' as const,
+        path: '~/.new/SKILL.md',
+        label: 'new',
+        reviewRelevant: true,
+      },
+      {
+        source: 'repo' as const,
+        path: 'should-be-ignored/SKILL.md',
+        label: 'ignored',
+        reviewRelevant: true,
+      },
+    ];
+    expect(mergeLocalSkillsIntoCatalog(existing, fresh)).toEqual([
+      existing[0],
+      fresh[0],
+    ]);
   });
 });

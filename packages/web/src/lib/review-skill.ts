@@ -50,3 +50,44 @@ export function formatSkillLabel(
     ? (parts[parts.length - 2] ?? file)
     : file.replace(/\.(?:md|mdc|txt)$/i, '') || file;
 }
+
+export interface PartitionedReviewSkills {
+  relevantRepo: ReviewSkillCatalogItem[];
+  relevantLocal: ReviewSkillCatalogItem[];
+  otherSkills: ReviewSkillCatalogItem[];
+}
+
+export function partitionReviewSkills(
+  skills: ReviewSkillCatalogItem[],
+  allowRepoSkills = true,
+): PartitionedReviewSkills {
+  const visible = allowRepoSkills
+    ? skills
+    : skills.filter((s) => s.source === 'local');
+  const relevantRepo = visible.filter((s) => s.source === 'repo' && s.reviewRelevant);
+  const relevantLocal = visible.filter((s) => s.source === 'local' && s.reviewRelevant);
+  const otherSkills = [
+    ...visible.filter((s) => s.source === 'repo' && !s.reviewRelevant),
+    ...visible.filter((s) => s.source === 'local' && !s.reviewRelevant),
+  ];
+  return { relevantRepo, relevantLocal, otherSkills };
+}
+
+export function formatAutoSkillSummary(skills: ReviewSkillCatalogItem[]): string {
+  const relevant = skills.filter((s) => s.reviewRelevant);
+  if (relevant.length === 0) return 'Built-in rubric + repo rules';
+  if (relevant.length <= 2) {
+    return `Built-in + ${relevant.map((s) => s.label).join(', ')}`;
+  }
+  return `Built-in + ${relevant.slice(0, 2).map((s) => s.label).join(', ')} (+${relevant.length - 2})`;
+}
+
+export function mergeLocalSkillsIntoCatalog(
+  existing: ReviewSkillCatalogItem[],
+  freshSkills: ReviewSkillCatalogItem[],
+): ReviewSkillCatalogItem[] {
+  return [
+    ...existing.filter((s) => s.source === 'repo'),
+    ...freshSkills.filter((s) => s.source === 'local'),
+  ];
+}
