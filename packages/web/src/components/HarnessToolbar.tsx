@@ -1,6 +1,8 @@
 import type {
   HarnessInfo,
   HarnessModelOption,
+  ReviewSkillCatalogItem,
+  ReviewSkillSelection,
   ReviewVerdict,
 } from '@review-hub/shared';
 import {
@@ -24,7 +26,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { formatSkillLabel } from '../lib/review-skill.js';
 import { ModelSelector } from './ModelSelector.js';
+import { ReviewSkillSelector } from './ReviewSkillSelector.js';
 
 export type StageTab = 'report' | 'files' | 'conversation';
 
@@ -62,6 +66,14 @@ interface HarnessToolbarProps {
   canRunReview?: boolean;
   reviewFocus?: string;
   onChangeReviewFocus?: (value: string) => void;
+  reviewSkill?: ReviewSkillSelection;
+  globalDefaultReviewSkill?: ReviewSkillSelection;
+  onChangeReviewSkill?: (next: ReviewSkillSelection) => void;
+  skills?: ReviewSkillCatalogItem[];
+  skillsLoading?: boolean;
+  onEnsureTargetSkills?: () => Promise<void> | void;
+  onRefreshTargetSkills?: () => void;
+  onOpenManageSkills?: () => void;
   onCancelReview: () => Promise<void>;
   onRunCrossCheck: (harnessIds: string[]) => Promise<void>;
   canCopyReport?: boolean;
@@ -117,6 +129,14 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   canRunReview = true,
   reviewFocus = '',
   onChangeReviewFocus,
+  reviewSkill = { mode: 'auto' },
+  globalDefaultReviewSkill,
+  onChangeReviewSkill,
+  skills = [],
+  skillsLoading = false,
+  onEnsureTargetSkills,
+  onRefreshTargetSkills,
+  onOpenManageSkills,
   onCancelReview,
   onRunCrossCheck,
   canCopyReport = false,
@@ -168,6 +188,11 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
       setPickedHarnesses([]);
     }
   }, [menuOpen]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    void onEnsureTargetSkills?.();
+  }, [menuOpen, onEnsureTargetSkills]);
 
   useEffect(() => {
     if (!menuOpen || !effectiveHarnessAvailable) return;
@@ -251,8 +276,14 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   const focusHint = trimmedFocus
     ? ` · Focus: ${trimmedFocus.slice(0, 60)}${trimmedFocus.length > 60 ? '...' : ''}`
     : '';
-  const runReviewTitle = `Run review with ${selectedHarnessId} · ${displayRunModel}${focusHint}`;
-  const rerunReviewTitle = `Start a fresh review session with ${selectedHarnessId} · ${displayRunModel}${focusHint}`;
+  const activeSkillShortLabel = useMemo(
+    () => formatSkillLabel(reviewSkill, skills),
+    [reviewSkill, skills],
+  );
+  const hasCustomSkill = reviewSkill.mode !== 'auto';
+  const skillHint = hasCustomSkill ? ` · Skill: ${activeSkillShortLabel}` : '';
+  const runReviewTitle = `Run review with ${selectedHarnessId} · ${displayRunModel}${skillHint}${focusHint}`;
+  const rerunReviewTitle = `Start a fresh review session with ${selectedHarnessId} · ${displayRunModel}${skillHint}${focusHint}`;
   const activeRunHarness = runningHarnessId || effectivePopoverHarnessId;
   const activeRunModel = runningHarnessId
     ? runningModelLabel || 'CLI default'
@@ -525,9 +556,14 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                   ? `${effectivePopoverHarnessId} · ${selectedModelLabel}`
                   : effectivePopoverHarnessId}
               </span>
-              {trimmedFocus && (
+              {(trimmedFocus || hasCustomSkill) && (
                 <span
-                  title={`Custom review focus active: ${trimmedFocus}`}
+                  title={[
+                    hasCustomSkill ? `Review skill: ${activeSkillShortLabel}` : '',
+                    trimmedFocus ? `Custom review focus: ${trimmedFocus}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                   className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--rh-accent)]"
                 />
               )}
@@ -705,6 +741,26 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                     error={modelsError}
                     onRefresh={onRefreshModels}
                   />
+
+                  {onChangeReviewSkill && (
+                    <ReviewSkillSelector
+                      idPrefix="rh-toolbar-skill"
+                      value={reviewSkill}
+                      onChange={onChangeReviewSkill}
+                      globalDefault={globalDefaultReviewSkill}
+                      skills={skills}
+                      loading={skillsLoading}
+                      onRefresh={onRefreshTargetSkills}
+                      onManageSkills={
+                        onOpenManageSkills
+                          ? () => {
+                              setMenuOpen(false);
+                              onOpenManageSkills();
+                            }
+                          : undefined
+                      }
+                    />
+                  )}
 
                   {onChangeReviewFocus && (
                     <div>

@@ -813,7 +813,7 @@ async function runServe(
       harnesses: demo.harnesses,
       config: demo.config,
       configHomeDir: demo.homeDir,
-      userHomeDir: demo.homeDir,
+      userHomeDir: demo.userHomeDir,
       port,
       demoMode: true,
     });

@@ -16,6 +16,8 @@ import type {
   ReviewCapabilities,
   ReviewHubConfig,
   ReviewSession,
+  ReviewSkillCatalogItem,
+  ReviewSkillSelection,
   ReviewThread,
   SessionMessage,
   StreamEvent,
@@ -198,6 +200,41 @@ export function fetchHarnessModels(
   );
 }
 
+export interface SkillsResponse {
+  defaultReviewSkill: ReviewSkillSelection;
+  extraSkillDirs: string[];
+  skills: ReviewSkillCatalogItem[];
+}
+
+export type SkillsTarget =
+  | { kind: 'pr'; owner: string; repo: string; number: number }
+  | { kind: 'local'; workspaceId: string };
+
+export function fetchSkills(target?: SkillsTarget): Promise<SkillsResponse> {
+  if (isStaticDemoMode()) return demoApi.demoFetchSkills(target);
+  const params = new URLSearchParams();
+  if (target?.kind === 'pr') {
+    params.set('owner', target.owner);
+    params.set('repo', target.repo);
+    params.set('number', String(target.number));
+  } else if (target?.kind === 'local') {
+    params.set('workspaceId', target.workspaceId);
+  }
+  const qs = params.toString();
+  return apiRequest<SkillsResponse>(`/api/skills${qs ? `?${qs}` : ''}`);
+}
+
+export function updateSkillsConfig(patch: {
+  defaultReviewSkill?: ReviewSkillSelection;
+  extraSkillDirs?: string[];
+}): Promise<SkillsResponse> {
+  if (isStaticDemoMode()) return demoApi.demoUpdateSkillsConfig(patch);
+  return apiRequest<SkillsResponse>('/api/skills', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+}
+
 export function fetchInbox(
   limit = 30,
   scope: InboxScope = 'all',
@@ -290,6 +327,7 @@ export function triggerLocalReview(
     harnessId?: string;
     model?: string;
     focus?: string;
+    reviewSkill?: ReviewSkillSelection;
   },
 ): Promise<{ started: boolean; jobId: string; prId: string }> {
   if (isStaticDemoMode()) return demoApi.demoTriggerLocalReview();
@@ -331,6 +369,7 @@ export function triggerLocalCrossCheck(
     model?: string;
     models?: Record<string, string>;
     focus?: string;
+    reviewSkill?: ReviewSkillSelection;
   },
 ): Promise<{ started: boolean; jobId: string; prId: string; harnessIds: string[] }> {
   if (isStaticDemoMode()) return demoApi.demoTriggerLocalCrossCheck();
@@ -461,7 +500,12 @@ export function triggerPrReview(
   owner: string,
   repo: string,
   number: number,
-  input: { harnessId?: string; model?: string; focus?: string },
+  input: {
+    harnessId?: string;
+    model?: string;
+    focus?: string;
+    reviewSkill?: ReviewSkillSelection;
+  },
 ): Promise<{ started: boolean; jobId: string; prId: string }> {
   if (isStaticDemoMode()) return demoApi.demoTriggerPrReview(owner, repo, number, input);
   return apiRequest(
@@ -511,6 +555,7 @@ export function triggerCrossCheck(
     model?: string;
     models?: Record<string, string>;
     focus?: string;
+    reviewSkill?: ReviewSkillSelection;
   },
 ): Promise<{ started: boolean; jobId: string; prId: string; harnessIds: string[] }> {
   if (isStaticDemoMode()) return demoApi.demoTriggerCrossCheck(owner, repo, number, input);

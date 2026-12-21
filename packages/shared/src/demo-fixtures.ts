@@ -11,6 +11,7 @@ import type {
   ReviewActionPlan,
   ReviewHubConfig,
   ReviewSession,
+  ReviewSkillCatalogItem,
   ReviewThread,
   SessionMessage,
 } from './types.js';
@@ -49,6 +50,25 @@ export const DEMO_MODELS_BY_HARNESS: Record<string, HarnessModelOption[]> = {
   codex: [
     { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra' },
     { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol' },
+  ],
+};
+
+export const DEMO_LOCAL_SKILLS: ReviewSkillCatalogItem[] = [
+  { source: 'local', path: '~/.review-hub/REVIEW.md', label: 'REVIEW', reviewRelevant: true },
+  { source: 'local', path: '~/.claude/skills/security-code-review/SKILL.md', label: 'security-code-review', reviewRelevant: true },
+  { source: 'local', path: '~/.agents/skills/react-perf/SKILL.md', label: 'react-perf', reviewRelevant: false },
+];
+
+export const DEMO_REPO_SKILLS_BY_SLUG: Record<string, ReviewSkillCatalogItem[]> = {
+  'acme/payments-api': [
+    { source: 'repo', path: '.claude/skills/payments-review/SKILL.md', label: 'payments-review', reviewRelevant: true },
+    { source: 'repo', path: 'REVIEW.md', label: 'REVIEW', reviewRelevant: true },
+  ],
+  'acme/web-checkout': [
+    { source: 'repo', path: '.agents/skills/frontend-review/SKILL.md', label: 'frontend-review', reviewRelevant: true },
+  ],
+  'acme/auth-gateway': [
+    { source: 'repo', path: '.github/review-security.md', label: 'review-security', reviewRelevant: true },
   ],
 };
 

@@ -17,6 +17,7 @@ import {
   ViewerPendingReviewInfo,
 } from '@review-hub/shared';
 import { parseUnifiedDiff, validateThreadsAgainstDiff } from './diff-parser.js';
+import { isRepoSkillCandidatePath } from '../core/rules.js';
 import {
   ForgeAuthStatus,
   ForgeProvider,
@@ -1667,6 +1668,38 @@ export class GitHubForgeProvider implements ForgeProvider {
       throw new Error('threadId must not be empty');
     }
     await this.graphql(RESOLVE_THREAD_MUTATION, { threadId });
+  }
+
+  async listRepoSkillPaths(
+    owner: string,
+    repo: string,
+    ref: string,
+  ): Promise<string[]> {
+    const validOwner = assertValidSlug(owner, 'owner');
+    const validRepo = assertValidSlug(repo, 'repo');
+    const validRef = assertValidSha(ref, 'ref');
+    try {
+      const text = await this.restText(
+        `/repos/${encodeURIComponent(validOwner)}/${encodeURIComponent(validRepo)}/git/trees/${encodeURIComponent(validRef)}?recursive=1`,
+        'application/vnd.github+json',
+      );
+      const parsed = JSON.parse(text) as {
+        tree?: Array<{ path?: string; type?: string }>;
+      };
+      if (!Array.isArray(parsed.tree)) {
+        return [];
+      }
+      return parsed.tree
+        .filter(
+          (entry) =>
+            entry?.type === 'blob' &&
+            typeof entry.path === 'string' &&
+            isRepoSkillCandidatePath(entry.path),
+        )
+        .map((entry) => entry.path as string);
+    } catch {
+      return [];
+    }
   }
 
   parsePrUrl(urlOrRef: string): ParsedPrReference | null {

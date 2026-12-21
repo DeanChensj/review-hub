@@ -8,6 +8,7 @@ import {
   PublishReviewRequestSchema,
   renderHtmlReviewReport,
   type ReviewCapabilities,
+  ReviewSkillSelectionSchema,
 } from '@review-hub/shared';
 import { z } from 'zod';
 import {
@@ -27,6 +28,7 @@ import {
 import type { ReviewHubStore } from '../store/db.js';
 import {
   assertNoActiveReviewJob,
+  assertValidReviewSkillInput,
   HttpError,
   parsePrRouteParams,
   readJsonBody,
@@ -44,6 +46,7 @@ const TriggerReviewSchema = z.object({
   harnessId: z.string().optional(),
   model: z.string().optional(),
   focus: z.string().trim().max(2000).optional(),
+  reviewSkill: ReviewSkillSelectionSchema.optional(),
 });
 
 const VerifyFixesSchema = z.object({
@@ -60,6 +63,7 @@ const CrossCheckSchema = z.object({
   model: z.string().optional(),
   models: z.record(z.string(), z.string()).optional(),
   focus: z.string().trim().max(2000).optional(),
+  reviewSkill: ReviewSkillSelectionSchema.optional(),
 });
 
 const ChatPrSchema = z.object({
@@ -293,6 +297,7 @@ export async function handlePrRoutes(
   if (action === 'review') {
     assertNoActiveReviewJob(ctx, prId);
     const body = TriggerReviewSchema.parse(await readJsonBody(req));
+    assertValidReviewSkillInput(body.reviewSkill);
     const [pr, auth] = await Promise.all([
       ctx.forge.getPullRequest(owner, repo, number).catch(() => null),
       ctx.forge.checkAuth().catch(() => null),
@@ -328,6 +333,7 @@ export async function handlePrRoutes(
         harnessId: body.harnessId,
         model: body.model,
         focus: body.focus || undefined,
+        reviewSkill: body.reviewSkill,
         perspective: isAuthoredByMe ? 'self' : 'peer',
         signal: controller.signal,
         onEvent,
@@ -375,6 +381,7 @@ export async function handlePrRoutes(
   if (action === 'crosscheck') {
     assertNoActiveReviewJob(ctx, prId);
     const body = CrossCheckSchema.parse(await readJsonBody(req));
+    assertValidReviewSkillInput(body.reviewSkill);
     assertNoActiveReviewJob(ctx, prId);
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
@@ -395,6 +402,7 @@ export async function handlePrRoutes(
         model: body.model,
         models: body.models,
         focus: body.focus || undefined,
+        reviewSkill: body.reviewSkill,
         signal: controller.signal,
         onEvent,
       });

@@ -12,7 +12,7 @@ describe('demo runtime', () => {
       harnesses: demo.harnesses,
       config: demo.config,
       configHomeDir: demo.homeDir,
-      userHomeDir: demo.homeDir,
+      userHomeDir: demo.userHomeDir,
       port: 0,
       demoMode: true,
     });
@@ -163,6 +163,194 @@ describe('demo runtime', () => {
       expect(events[events.length - 1]?.type).toBe('error');
       expect(events.some((e) => e.type === 'done')).toBe(false);
     } finally {
+      await demo.cleanup();
+    }
+  });
+
+  it('lists, configures, and runs demo reviews with repo and local review skills', async () => {
+    const demo = await createDemoRuntime();
+    const server = new ReviewHubServer({
+      forge: demo.forge,
+      store: demo.store,
+      worktrees: demo.worktrees,
+      harnesses: demo.harnesses,
+      config: demo.config,
+      configHomeDir: demo.homeDir,
+      userHomeDir: demo.userHomeDir,
+      port: 0,
+      demoMode: true,
+    });
+
+    try {
+      const info = await server.start();
+      const headers = {
+        Authorization: `Bearer ${info.token}`,
+        'Content-Type': 'application/json',
+      };
+
+      const skillsRes = await fetch(
+        `${info.url}/api/skills?owner=acme&repo=payments-api&number=142`,
+        { headers: { Authorization: headers.Authorization } },
+      );
+      expect(skillsRes.status).toBe(200);
+      const skillsData = (await skillsRes.json()) as {
+        defaultReviewSkill: { mode: string };
+        skills: Array<{
+          source: string;
+          path: string;
+          label: string;
+          reviewRelevant: boolean;
+        }>;
+      };
+      expect(skillsData.defaultReviewSkill.mode).toBe('auto');
+      expect(skillsData.skills).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            source: 'repo',
+            path: '.claude/skills/payments-review/SKILL.md',
+            reviewRelevant: false,
+          }),
+          expect.objectContaining({
+            source: 'repo',
+            path: 'REVIEW.md',
+            reviewRelevant: true,
+          }),
+          expect.objectContaining({
+            source: 'local',
+            path: '~/.review-hub/REVIEW.md',
+            reviewRelevant: true,
+          }),
+          expect.objectContaining({
+            source: 'local',
+            path: '~/.claude/skills/security-code-review/SKILL.md',
+            reviewRelevant: true,
+          }),
+          expect.objectContaining({
+            source: 'local',
+            path: '~/.agents/skills/react-perf/SKILL.md',
+            reviewRelevant: false,
+          }),
+        ]),
+      );
+
+      const invalidPutRes = await fetch(`${info.url}/api/skills`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          defaultReviewSkill: {
+            mode: 'skill',
+            source: 'local',
+            path: '~/does-not-exist.md',
+          },
+        }),
+      });
+      expect(invalidPutRes.status).toBe(400);
+
+      const validPutRes = await fetch(`${info.url}/api/skills`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          defaultReviewSkill: {
+            mode: 'skill',
+            source: 'local',
+            path: '~/.claude/skills/security-code-review/SKILL.md',
+          },
+        }),
+      });
+      expect(validPutRes.status).toBe(200);
+      const validPutData = (await validPutRes.json()) as {
+        defaultReviewSkill: { mode: string; source?: string; path?: string };
+      };
+      expect(validPutData.defaultReviewSkill).toEqual({
+        mode: 'skill',
+        source: 'local',
+        path: '~/.claude/skills/security-code-review/SKILL.md',
+      });
+
+      const pollNewSession = async (existingIds: Set<string>) => {
+        for (let i = 0; i < 80; i++) {
+          const sessions = demo.store.listSessionsByPr('github:acme/payments-api#142');
+          const created = sessions.find(
+            (s) => !existingIds.has(s.id) && s.status === 'completed',
+          );
+          if (created) return created;
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        return null;
+      };
+
+      const beforeRepoRun = new Set(
+        demo.store.listSessionsByPr('github:acme/payments-api#142').map((s) => s.id),
+      );
+      const repoReviewRes = await fetch(
+        `${info.url}/api/prs/acme/payments-api/142/review`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            harnessId: 'codex',
+            reviewSkill: {
+              mode: 'skill',
+              source: 'repo',
+              path: '.claude/skills/payments-review/SKILL.md',
+            },
+          }),
+        },
+      );
+      expect(repoReviewRes.status).toBe(202);
+      const repoSession = await pollNewSession(beforeRepoRun);
+      expect(repoSession).not.toBeNull();
+      expect(repoSession?.contextSources).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: '.claude/skills/payments-review/SKILL.md',
+            reason: 'selected review skill',
+          }),
+        ]),
+      );
+
+      const postWorktreeSkillsRes = await fetch(
+        `${info.url}/api/skills?owner=acme&repo=payments-api&number=142`,
+        { headers: { Authorization: headers.Authorization } },
+      );
+      expect(postWorktreeSkillsRes.status).toBe(200);
+      const postWorktreeSkills = (await postWorktreeSkillsRes.json()) as {
+        skills: Array<{ source: string; path: string; reviewRelevant: boolean }>;
+      };
+      expect(postWorktreeSkills.skills).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            source: 'repo',
+            path: '.claude/skills/payments-review/SKILL.md',
+            reviewRelevant: true,
+          }),
+        ]),
+      );
+
+      const beforeLocalRun = new Set(
+        demo.store.listSessionsByPr('github:acme/payments-api#142').map((s) => s.id),
+      );
+      const localReviewRes = await fetch(
+        `${info.url}/api/prs/acme/payments-api/142/review`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ harnessId: 'codex' }),
+        },
+      );
+      expect(localReviewRes.status).toBe(202);
+      const localSession = await pollNewSession(beforeLocalRun);
+      expect(localSession).not.toBeNull();
+      expect(localSession?.contextSources).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: '~/.claude/skills/security-code-review/SKILL.md',
+            reason: 'selected review skill',
+          }),
+        ]),
+      );
+    } finally {
+      await server.close();
       await demo.cleanup();
     }
   });

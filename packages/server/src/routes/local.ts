@@ -7,6 +7,7 @@ import {
   LocalWorkspaceTarget,
   renderHtmlReviewReport,
   ReviewCapabilities,
+  ReviewSkillSelectionSchema,
 } from '@review-hub/shared';
 import { z } from 'zod';
 import { saveConfig } from '../config.js';
@@ -15,6 +16,7 @@ import { resolveEffectiveModel } from '../core/review-runner.js';
 import { assertValidGitRef, computeWorkspaceId } from '../local/git.js';
 import {
   assertNoActiveReviewJob,
+  assertValidReviewSkillInput,
   decodeRouteParam,
   HttpError,
   readJsonBody,
@@ -57,6 +59,7 @@ const LocalReviewBodySchema = z.object({
   harnessId: z.string().optional(),
   model: z.string().optional(),
   focus: z.string().trim().max(2000).optional(),
+  reviewSkill: ReviewSkillSelectionSchema.optional(),
 });
 
 const LocalVerifyBodySchema = z.object({
@@ -73,6 +76,7 @@ const LocalCrossCheckBodySchema = z.object({
   model: z.string().optional(),
   models: z.record(z.string(), z.string()).optional(),
   focus: z.string().trim().max(2000).optional(),
+  reviewSkill: ReviewSkillSelectionSchema.optional(),
 });
 
 const LocalChatBodySchema = z.object({
@@ -165,7 +169,7 @@ function enrichLocalTargets(
   });
 }
 
-async function resolveWorkspacePath(
+export async function resolveWorkspacePath(
   ctx: RouteContext,
   rawWorkspaceId: string,
 ): Promise<string> {
@@ -437,6 +441,7 @@ export async function handleLocalRoutes(
 
   if (action === 'review') {
     const body = LocalReviewBodySchema.parse(await readJsonBody(req));
+    assertValidReviewSkillInput(body.reviewSkill);
     const baseRef = parseBaseParam(body.base);
     const { target, diff } = await inspectWorktreeOr400(ctx, repoPath, {
       mode: body.mode,
@@ -470,6 +475,7 @@ export async function handleLocalRoutes(
         harnessId: body.harnessId,
         model: body.model,
         focus: body.focus || undefined,
+        reviewSkill: body.reviewSkill,
         signal: controller.signal,
         onEvent,
       });
@@ -541,6 +547,7 @@ export async function handleLocalRoutes(
 
   if (action === 'crosscheck') {
     const body = LocalCrossCheckBodySchema.parse(await readJsonBody(req));
+    assertValidReviewSkillInput(body.reviewSkill);
     const baseRef = parseBaseParam(body.base);
     const { target, diff } = await inspectWorktreeOr400(ctx, repoPath, {
       mode: body.mode,
@@ -569,6 +576,7 @@ export async function handleLocalRoutes(
         model: body.model,
         models: body.models,
         focus: body.focus || undefined,
+        reviewSkill: body.reviewSkill,
         signal: controller.signal,
         onEvent,
       });

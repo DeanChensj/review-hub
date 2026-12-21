@@ -8,6 +8,8 @@ import {
   type InboxScope,
   type LocalDiffMode,
   type ReviewCapabilities,
+  type ReviewSkillCatalogItem,
+  type ReviewSkillSelection,
 } from '@review-hub/shared';
 import {
   buildInteractiveHtmlReport,
@@ -35,6 +37,7 @@ import {
   fetchLocalTargetRefs,
   fetchLocalTargets,
   fetchPullRequestBundle,
+  fetchSkills,
   HealthResponse,
   InboxLocalTarget,
   InboxPullRequest,
@@ -51,6 +54,7 @@ import {
   sendSessionFollowUp,
   setLocalTargetStarred,
   setPrStarred,
+  SkillsResponse,
   subscribeEvents,
   triggerBatchReview,
   triggerCrossCheck,
@@ -61,7 +65,14 @@ import {
   triggerVerifyFixes,
   updateConfigDefaults,
   updateDraft,
+  updateSkillsConfig,
 } from '../lib/api.js';
+import {
+  AUTO_REVIEW_SKILL,
+  formatSkillLabel,
+  normalizeReviewSkill,
+  reviewSkillEquals,
+} from '../lib/review-skill.js';
 import { deriveConversationState } from '../lib/conversation.js';
 import {
   addOrReplaceQuote,
@@ -348,6 +359,20 @@ export function useReviewHub() {
 
   const [publishMode, setPublishMode] = useState<'pending' | 'publish' | null>(null);
   const [showPrecisionStats, setShowPrecisionStats] = useState(false);
+  const [showReviewSkillsModal, setShowReviewSkillsModal] = useState(false);
+  const [skillsConfig, setSkillsConfig] = useState<SkillsResponse | null>(null);
+  const [skillsByPrId, setSkillsByPrId] = useState<Record<string, ReviewSkillCatalogItem[]>>({});
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const skillsByPrIdRef = useRef(skillsByPrId);
+  skillsByPrIdRef.current = skillsByPrId;
+  const skillsLoadingSetRef = useRef<Set<string>>(new Set());
+  const [reviewSkillOverrideByPrId, setReviewSkillOverrideByPrId] = useState<
+    Record<string, ReviewSkillSelection | undefined>
+  >({});
+  const reviewSkillOverrideByPrIdRef = useRef(reviewSkillOverrideByPrId);
+  reviewSkillOverrideByPrIdRef.current = reviewSkillOverrideByPrId;
+  const skillsConfigRef = useRef(skillsConfig);
+  skillsConfigRef.current = skillsConfig;
   const [includeThreadsInFixPrompt, setIncludeThreadsInFixPrompt] =
     useState(true);
   const [reviewFocusByPrId, setReviewFocusByPrId] = useState<
@@ -720,6 +745,9 @@ export function useReviewHub() {
         showToast(err instanceof Error ? err.message : String(err));
       }
     })();
+    void fetchSkills()
+      .then((sc) => setSkillsConfig(sc))
+      .catch(() => {});
   }, [showToast]);
 
   useEffect(() => {
@@ -1453,6 +1481,7 @@ export function useReviewHub() {
         if (e.defaultPrevented) return;
         setShowShortcuts(false);
         setShowPrecisionStats(false);
+        setShowReviewSkillsModal(false);
         return;
       }
       if (isEditableElement(e.target) || e.metaKey || e.ctrlKey || e.altKey) {
@@ -1462,7 +1491,8 @@ export function useReviewHub() {
         e.key === '?' &&
         showShortcuts &&
         publishMode === null &&
-        !showPrecisionStats
+        !showPrecisionStats &&
+        !showReviewSkillsModal
       ) {
         e.preventDefault();
         setShowShortcuts(false);
@@ -1472,6 +1502,7 @@ export function useReviewHub() {
         publishMode !== null ||
         showShortcuts ||
         showPrecisionStats ||
+        showReviewSkillsModal ||
         Boolean(document.querySelector('[role="dialog"]'));
       if (hasOpenModal) {
         return;
@@ -1561,6 +1592,7 @@ export function useReviewHub() {
     publishMode,
     showShortcuts,
     showPrecisionStats,
+    showReviewSkillsModal,
     handleToggleStar,
     handleToggleLocalStar,
     switchTab,
@@ -1611,6 +1643,95 @@ export function useReviewHub() {
   }, []);
 
   const reviewFocus = selectedRef ? (reviewFocusByPrId[selectedRef.prId] ?? '') : '';
+
+  const globalDefaultReviewSkill = useMemo(
+    () => normalizeReviewSkill(skillsConfig?.defaultReviewSkill),
+    [skillsConfig?.defaultReviewSkill],
+  );
+  const activeReviewSkill = useMemo(() => {
+    const override = selectedRef
+      ? reviewSkillOverrideByPrId[selectedRef.prId]
+      : undefined;
+    return normalizeReviewSkill(override ?? globalDefaultReviewSkill);
+  }, [selectedRef, reviewSkillOverrideByPrId, globalDefaultReviewSkill]);
+  const activeSkills = useMemo(
+    () => (selectedRef && skillsByPrId[selectedRef.prId]) || skillsConfig?.skills || [],
+    [selectedRef, skillsByPrId, skillsConfig?.skills],
+  );
+  const defaultSkillLabel = useMemo(
+    () => formatSkillLabel(globalDefaultReviewSkill, skillsConfig?.skills ?? []),
+    [globalDefaultReviewSkill, skillsConfig?.skills],
+  );
+
+  const loadSkillsConfig = useCallback(async () => {
+    setSkillsLoading(true);
+    try {
+      const sc = await fetchSkills();
+      setSkillsConfig(sc);
+      skillsByPrIdRef.current = {};
+      setSkillsByPrId({});
+    } finally {
+      setSkillsLoading(false);
+    }
+  }, []);
+
+  const ensureTargetSkillsLoaded = useCallback(async (opts: { refresh?: boolean } = {}) => {
+    const target = selectedRefCurrent.current;
+    if (!target) return;
+    const prId = target.prId;
+    if (!opts.refresh && (skillsByPrIdRef.current[prId] || skillsLoadingSetRef.current.has(prId))) {
+      return;
+    }
+    skillsLoadingSetRef.current.add(prId);
+    setSkillsLoading(true);
+    try {
+      const res = await fetchSkills(target);
+      skillsByPrIdRef.current = { ...skillsByPrIdRef.current, [prId]: res.skills };
+      setSkillsByPrId(skillsByPrIdRef.current);
+    } catch {
+      // Keep cached/global local skills on transient scan errors
+    } finally {
+      skillsLoadingSetRef.current.delete(prId);
+      setSkillsLoading(skillsLoadingSetRef.current.size > 0);
+    }
+  }, []);
+
+  const handleUpdateSkillsConfig = useCallback(
+    async (patch: {
+      defaultReviewSkill?: ReviewSkillSelection;
+      extraSkillDirs?: string[];
+    }) => {
+      const updated = await updateSkillsConfig(patch);
+      setSkillsConfig(updated);
+      skillsByPrIdRef.current = {};
+      setSkillsByPrId({});
+      if (selectedRefCurrent.current) {
+        void ensureTargetSkillsLoaded({ refresh: true });
+      }
+      showToast('Updated review skills configuration');
+      return updated;
+    },
+    [ensureTargetSkillsLoaded, showToast],
+  );
+
+  const handleRefreshTargetSkills = useCallback(() => {
+    void ensureTargetSkillsLoaded({ refresh: true });
+  }, [ensureTargetSkillsLoaded]);
+
+  const handleChangeReviewSkill = useCallback((next: ReviewSkillSelection) => {
+    const cur = selectedRefCurrent.current;
+    if (!cur) return;
+    const normalized = normalizeReviewSkill(next);
+    const globalDef = normalizeReviewSkill(skillsConfigRef.current?.defaultReviewSkill);
+    const updatedMap = { ...reviewSkillOverrideByPrIdRef.current };
+    if (reviewSkillEquals(normalized, globalDef)) {
+      delete updatedMap[cur.prId];
+    } else {
+      updatedMap[cur.prId] = normalized;
+    }
+    reviewSkillOverrideByPrIdRef.current = updatedMap;
+    setReviewSkillOverrideByPrId(updatedMap);
+  }, []);
 
   const unresolvedThreadCount = useMemo(
     () =>
@@ -1673,6 +1794,11 @@ export function useReviewHub() {
         } else {
           const focus =
             reviewFocusByPrIdRef.current[targetPrId]?.trim() || undefined;
+          const reviewSkill = normalizeReviewSkill(
+            reviewSkillOverrideByPrIdRef.current[targetPrId] ??
+              skillsConfigRef.current?.defaultReviewSkill ??
+              AUTO_REVIEW_SKILL,
+          );
           const started =
             target.kind === 'local'
               ? await triggerLocalReview(target.workspaceId, {
@@ -1681,6 +1807,7 @@ export function useReviewHub() {
                   harnessId,
                   model,
                   ...(focus ? { focus } : {}),
+                  reviewSkill,
                 })
               : await triggerPrReview(
                   target.owner,
@@ -1690,6 +1817,7 @@ export function useReviewHub() {
                     harnessId,
                     model,
                     ...(focus ? { focus } : {}),
+                    reviewSkill,
                   },
                 );
           patchPrJob(targetPrId, (prev) =>
@@ -1771,6 +1899,11 @@ export function useReviewHub() {
         }
         const focus =
           reviewFocusByPrIdRef.current[targetPrId]?.trim() || undefined;
+        const reviewSkill = normalizeReviewSkill(
+          reviewSkillOverrideByPrIdRef.current[targetPrId] ??
+            skillsConfigRef.current?.defaultReviewSkill ??
+            AUTO_REVIEW_SKILL,
+        );
         const started =
           target.kind === 'local'
             ? await triggerLocalCrossCheck(target.workspaceId, {
@@ -1781,6 +1914,7 @@ export function useReviewHub() {
                   ? { models: perHarnessModels }
                   : {}),
                 ...(focus ? { focus } : {}),
+                reviewSkill,
               })
             : await triggerCrossCheck(
                 target.owner,
@@ -1792,6 +1926,7 @@ export function useReviewHub() {
                     ? { models: perHarnessModels }
                     : {}),
                   ...(focus ? { focus } : {}),
+                  reviewSkill,
                 },
               );
         patchPrJob(targetPrId, (prev) =>
@@ -2569,6 +2704,19 @@ export function useReviewHub() {
     setIncludeThreadsInFixPrompt,
     reviewFocus,
     handleChangeReviewFocus,
+    showReviewSkillsModal,
+    setShowReviewSkillsModal,
+    skillsConfig,
+    skillsLoading,
+    loadSkillsConfig,
+    handleUpdateSkillsConfig,
+    globalDefaultReviewSkill,
+    defaultSkillLabel,
+    activeReviewSkill,
+    handleChangeReviewSkill,
+    activeSkills,
+    ensureTargetSkillsLoaded,
+    handleRefreshTargetSkills,
     capabilities,
     showEngineBadges,
     verdict,

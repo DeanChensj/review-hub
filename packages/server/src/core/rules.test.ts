@@ -3,9 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  assertSafeRepoRelativeSkillPath,
+  classifyForgeRepoSkillPaths,
   discoverLocalReviewContext,
   discoverRepoRules,
   isReviewRelevantSkill,
+  listAvailableReviewSkills,
   matchPathGlob,
   parseMarkdownFrontmatter,
 } from './rules.js';
@@ -440,5 +443,148 @@ describe('discoverRepoRules', () => {
     });
     expect(result.files).toEqual([]);
     expect(Date.now() - start).toBeLessThan(200);
+  });
+
+  it('lists available local and repo skills and supports explicit reviewSkill selection', async () => {
+    const userHome = path.join(tmpRoot, 'home');
+    const rhHome = path.join(userHome, '.review-hub');
+    const extraDir = path.join(tmpRoot, 'extra-skills');
+    await fs.mkdir(path.join(rhHome, 'skills/my-rh'), { recursive: true });
+    await fs.mkdir(path.join(userHome, '.claude/skills/general-helper'), { recursive: true });
+    await fs.mkdir(extraDir, { recursive: true });
+    await fs.mkdir(path.join(worktreePath, '.claude/skills/custom-check'), { recursive: true });
+    await fs.mkdir(path.join(worktreePath, '.agents/skills/pr-review'), { recursive: true });
+
+    await fs.writeFile(path.join(rhHome, 'REVIEW.md'), '# Global Review Override\n');
+    await fs.writeFile(
+      path.join(rhHome, 'skills/my-rh/SKILL.md'),
+      '---\nname: my-rh\ndescription: Custom RH checklist\n---\n# RH Skill\n',
+    );
+    await fs.writeFile(
+      path.join(userHome, '.claude/skills/general-helper/SKILL.md'),
+      '---\nname: general-helper\ndescription: Helper notes for refactors\n---\n# Helper\n',
+    );
+    await fs.writeFile(path.join(extraDir, 'audit.md'), '# Audit Guide\n');
+
+    await fs.writeFile(path.join(worktreePath, 'AGENTS.md'), 'Keep these repo rules');
+    await fs.writeFile(
+      path.join(worktreePath, '.claude/skills/custom-check/SKILL.md'),
+      '---\nname: custom-check\ndescription: Non-review-named repo skill\n---\n# Custom Check Body\n',
+    );
+    await fs.writeFile(
+      path.join(worktreePath, '.agents/skills/pr-review/SKILL.md'),
+      '---\nname: pr-review\ndescription: Standard PR review skill\n---\n# Auto PR Review\n',
+    );
+
+    const catalog = await listAvailableReviewSkills({
+      worktreePath,
+      userHomeDir: userHome,
+      reviewHubHomeDir: rhHome,
+      extraSkillDirs: [extraDir],
+    });
+
+    expect(catalog.repoSkills.map((s) => s.path)).toEqual([
+      '.agents/skills/pr-review/SKILL.md',
+      '.claude/skills/custom-check/SKILL.md',
+    ]);
+    expect(catalog.repoSkills.find((s) => s.label === 'pr-review')?.reviewRelevant).toBe(true);
+    expect(catalog.repoSkills.find((s) => s.label === 'custom-check')?.reviewRelevant).toBe(false);
+    expect(catalog.localSkills.some((s) => s.path === '~/.review-hub/REVIEW.md')).toBe(true);
+    expect(catalog.localSkills.some((s) => s.label === 'general-helper' && !s.reviewRelevant)).toBe(true);
+
+    // Explicit extraSkillDirs are still listed when includeUserLocal is false
+    const explicitOnly = await listAvailableReviewSkills({
+      includeUserLocal: false,
+      userHomeDir: userHome,
+      reviewHubHomeDir: rhHome,
+      extraSkillDirs: [extraDir],
+    });
+    expect(explicitOnly.localSkills.some((s) => s.label === 'audit')).toBe(true);
+    expect(explicitOnly.localSkills.some((s) => s.label === 'general-helper')).toBe(false);
+
+    // Built-in mode keeps repo AGENTS.md but skips auto skills & REVIEW.md
+    const builtinRules = await discoverRepoRules({
+      worktreePath,
+      includeUserLocal: true,
+      userHomeDir: userHome,
+      reviewHubHomeDir: rhHome,
+      extraSkillDirs: [extraDir],
+      reviewSkill: { mode: 'builtin' },
+    });
+    expect(builtinRules.includeDefaultRubric).toBe(true);
+    expect(builtinRules.files.some((f) => f.relativePath === 'AGENTS.md')).toBe(true);
+    expect(builtinRules.files.some((f) => f.kind === 'skill')).toBe(false);
+    expect(builtinRules.files.some((f) => f.relativePath === '~/.review-hub/REVIEW.md')).toBe(false);
+
+    // Explicit non-review-named repo skill loads first, keeps AGENTS.md, omits default rubric
+    const repoSkillRules = await discoverRepoRules({
+      worktreePath,
+      includeUserLocal: true,
+      userHomeDir: userHome,
+      reviewHubHomeDir: rhHome,
+      extraSkillDirs: [extraDir],
+      reviewSkill: {
+        mode: 'skill',
+        source: 'repo',
+        path: '.claude/skills/custom-check/SKILL.md',
+      },
+    });
+    expect(repoSkillRules.includeDefaultRubric).toBe(false);
+    expect(repoSkillRules.files[0]).toMatchObject({
+      relativePath: '.claude/skills/custom-check/SKILL.md',
+      source: 'repo',
+      kind: 'skill',
+      reason: 'selected review skill',
+    });
+    expect(repoSkillRules.files.some((f) => f.relativePath === 'AGENTS.md')).toBe(true);
+    expect(repoSkillRules.files.some((f) => f.relativePath === '.agents/skills/pr-review/SKILL.md')).toBe(false);
+    expect(repoSkillRules.files.some((f) => f.relativePath === '~/.review-hub/REVIEW.md')).toBe(false);
+
+    // Explicit local skill with includeBuiltinRubric: true
+    const localSkillRules = await discoverRepoRules({
+      worktreePath,
+      includeUserLocal: true,
+      userHomeDir: userHome,
+      reviewHubHomeDir: rhHome,
+      reviewSkill: {
+        mode: 'skill',
+        source: 'local',
+        path: path.join(extraDir, 'audit.md'),
+        includeBuiltinRubric: true,
+      },
+    });
+    expect(localSkillRules.includeDefaultRubric).toBe(true);
+    expect(localSkillRules.files[0]).toMatchObject({
+      source: 'user',
+      kind: 'skill',
+      reason: 'selected review skill',
+    });
+
+    // Traversal, missing file, and invalid extension are rejected
+    expect(() => assertSafeRepoRelativeSkillPath('../secret.md')).toThrow();
+    expect(() => assertSafeRepoRelativeSkillPath('/etc/passwd.md')).toThrow();
+    expect(() => assertSafeRepoRelativeSkillPath('skills/icon.png')).toThrow();
+    await expect(
+      discoverRepoRules({
+        worktreePath,
+        reviewSkill: { mode: 'skill', source: 'repo', path: '.claude/skills/missing/SKILL.md' },
+      }),
+    ).rejects.toThrow(/not found or unreadable/i);
+
+    // Forge tree classifier picks review docs & skills
+    const forgeClassified = classifyForgeRepoSkillPaths([
+      'README.md',
+      'REVIEW.md',
+      '.claude/skills/security-review/SKILL.md',
+      '.agents/skills/helper/SKILL.md',
+      '.claude/commands/pr-review.md',
+      'src/index.ts',
+    ]);
+    expect(forgeClassified.map((s) => s.path)).toEqual([
+      '.claude/commands/pr-review.md',
+      'REVIEW.md',
+      '.claude/skills/security-review/SKILL.md',
+      '.agents/skills/helper/SKILL.md',
+    ]);
   });
 });

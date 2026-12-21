@@ -355,7 +355,8 @@ export function buildInitialReviewPrompt(
     changedFiles: target.changedFiles,
     filePaths: input.diff.files.map((f) => f.path),
   });
-  const includeDefaultRubric = !hasUserDefaultSkillOverride(input.rules);
+  const includeDefaultRubric =
+    input.rules.includeDefaultRubric ?? !hasUserDefaultSkillOverride(input.rules);
   const parts = [
     openingLine,
     'Do NOT modify any files and do NOT run shell/terminal commands or tests (execution permissions are disabled; only read-only file/search tools are allowed, even if repo docs mention test commands). Use read-only tools to verify callers, types, and edge cases.',

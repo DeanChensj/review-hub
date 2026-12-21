@@ -2,7 +2,9 @@ import {
   ActiveJobInfo,
   appendFollowUpToWalkthrough,
   createDemoDataset,
+  DEMO_LOCAL_SKILLS,
   DEMO_MODELS_BY_HARNESS,
+  DEMO_REPO_SKILLS_BY_SLUG,
   DemoDataset,
   DemoPrFixture,
   DraftComment,
@@ -16,8 +18,10 @@ import {
   PublishReviewAction,
   PublishReviewResult,
   PullRequestDetail,
+  ReviewContextSource,
   ReviewHubConfig,
   ReviewSession,
+  ReviewSkillSelection,
   SessionMessage,
 } from '@review-hub/shared';
 import type {
@@ -25,6 +29,8 @@ import type {
   InboxPullRequest,
   PullRequestBundleResponse,
   ServerStreamEvent,
+  SkillsResponse,
+  SkillsTarget,
 } from './api.js';
 import { APP_VERSION } from './version.js';
 
@@ -32,6 +38,8 @@ interface DemoStoreState {
   dataset: DemoDataset;
   watchedRepos: string[];
   stats: HarnessPrecisionStats[];
+  defaultReviewSkill: ReviewSkillSelection;
+  extraSkillDirs: string[];
   listeners: Set<(event: ServerStreamEvent) => void>;
 }
 
@@ -44,6 +52,8 @@ function getState(): DemoStoreState {
       dataset,
       watchedRepos: [...dataset.config.watchedRepos],
       stats: dataset.precisionStats.map((s) => ({ ...s })),
+      defaultReviewSkill: dataset.config.defaultReviewSkill ?? { mode: 'auto' },
+      extraSkillDirs: [...(dataset.config.extraSkillDirs ?? [])],
       listeners: new Set(),
     };
   }
@@ -325,11 +335,48 @@ export async function demoSetPrStarred(
   return { localState: { ...fixture.localState } };
 }
 
+function applyDemoReviewSkillContext(
+  existing: ReviewContextSource[] | undefined,
+  selection: ReviewSkillSelection,
+  target?: SkillsTarget,
+): ReviewContextSource[] {
+  if (selection.mode === 'auto') {
+    return existing ? [...existing] : [];
+  }
+  const base = (existing ?? []).filter((s) => s.kind !== 'skill');
+  if (selection.mode === 'builtin') {
+    return base;
+  }
+  const repoSkills =
+    target?.kind === 'pr'
+      ? (DEMO_REPO_SKILLS_BY_SLUG[`${target.owner}/${target.repo}`] ?? [])
+      : [];
+  const catalog = [...repoSkills, ...DEMO_LOCAL_SKILLS];
+  const matched = catalog.find(
+    (item) => item.source === selection.source && item.path === selection.path,
+  );
+  const pathParts = selection.path.split('/').filter(Boolean);
+  const fileName = pathParts[pathParts.length - 1] ?? selection.path;
+  const fallbackLabel =
+    fileName.toLowerCase() === 'skill.md' && pathParts.length >= 2
+      ? pathParts[pathParts.length - 2]!
+      : fileName.replace(/\.(md|mdc|txt)$/i, '');
+  const selectedSource: ReviewContextSource = {
+    path: selection.path,
+    source: selection.source === 'repo' ? 'repo' : 'user',
+    kind: 'skill',
+    label: matched?.label ?? fallbackLabel,
+    reason: 'selected review skill',
+    truncated: false,
+  };
+  return [selectedSource, ...base.filter((s) => s.path !== selectedSource.path)];
+}
+
 export async function demoTriggerPrReview(
   owner: string,
   repo: string,
   number: number,
-  input: { harnessId?: string; model?: string; focus?: string },
+  input: { harnessId?: string; model?: string; focus?: string; reviewSkill?: ReviewSkillSelection },
   opts?: { markVerified?: boolean },
 ): Promise<{ started: boolean; jobId: string; prId: string }> {
   const fixture = findPr(owner, repo, number);
@@ -339,6 +386,7 @@ export async function demoTriggerPrReview(
   const jobId = `demo-job-${Date.now()}`;
   const harnessId = input.harnessId ?? 'codex';
   const model = input.model?.trim() || undefined;
+  const effectiveSkill = input.reviewSkill ?? getState().defaultReviewSkill;
   const existing = fixture.sessions[0];
   const sessionId = `demo-sess-${Date.now()}`;
 
@@ -379,7 +427,11 @@ export async function demoTriggerPrReview(
         { kind: 'tool', toolName: 'read_file', detail: fixture.diff.files[0]?.path ?? 'diff' },
         { kind: 'perm', toolName: 'read_file', detail: "Allowed read-only 'read' tool", granted: true },
       ],
-      contextSources: existing?.contextSources ?? [],
+      contextSources: applyDemoReviewSkillContext(
+        existing?.contextSources,
+        effectiveSkill,
+        { kind: 'pr', owner, repo, number },
+      ),
       createdAt: now,
       updatedAt: now,
     };
@@ -444,7 +496,7 @@ export async function demoTriggerCrossCheck(
   owner: string,
   repo: string,
   number: number,
-  input: { harnessIds: string[]; focus?: string },
+  input: { harnessIds: string[]; focus?: string; reviewSkill?: ReviewSkillSelection },
 ): Promise<{ started: boolean; jobId: string; prId: string; harnessIds: string[] }> {
   const fixture = findPr(owner, repo, number);
   if (!fixture) {
@@ -815,4 +867,35 @@ export async function demoSendLocalChat(): Promise<never> {
 
 export async function demoCreateLocalHumanDraft(): Promise<never> {
   throw new Error('Local repositories are unavailable in static demo mode.');
+}
+
+function buildDemoSkillsResponse(target?: SkillsTarget): SkillsResponse {
+  const state = getState();
+  const repoSkills =
+    target?.kind === 'pr'
+      ? (DEMO_REPO_SKILLS_BY_SLUG[`${target.owner}/${target.repo}`] ?? [])
+      : [];
+  return {
+    defaultReviewSkill: state.defaultReviewSkill,
+    extraSkillDirs: [...state.extraSkillDirs],
+    skills: [...repoSkills, ...DEMO_LOCAL_SKILLS].map((s) => ({ ...s })),
+  };
+}
+
+export async function demoFetchSkills(target?: SkillsTarget): Promise<SkillsResponse> {
+  return buildDemoSkillsResponse(target);
+}
+
+export async function demoUpdateSkillsConfig(patch: {
+  defaultReviewSkill?: ReviewSkillSelection;
+  extraSkillDirs?: string[];
+}): Promise<SkillsResponse> {
+  const state = getState();
+  if (patch.defaultReviewSkill !== undefined) {
+    state.defaultReviewSkill = patch.defaultReviewSkill;
+  }
+  if (patch.extraSkillDirs !== undefined) {
+    state.extraSkillDirs = [...patch.extraSkillDirs];
+  }
+  return buildDemoSkillsResponse();
 }
