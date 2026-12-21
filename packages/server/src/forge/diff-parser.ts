@@ -45,13 +45,23 @@ function unquoteGitPath(rawPath: string): string {
             bytes.push(0x22);
             break;
           default: {
-            const encoded = Buffer.from(next, 'utf8');
+            const cp = inner.codePointAt(i);
+            const char = cp !== undefined ? String.fromCodePoint(cp) : next;
+            if (cp !== undefined && cp > 0xffff) {
+              i += 1;
+            }
+            const encoded = Buffer.from(char, 'utf8');
             for (const b of encoded) bytes.push(b);
             break;
           }
         }
       } else {
-        const encoded = Buffer.from(ch, 'utf8');
+        const cp = inner.codePointAt(i);
+        const char = cp !== undefined ? String.fromCodePoint(cp) : ch;
+        if (cp !== undefined && cp > 0xffff) {
+          i += 1;
+        }
+        const encoded = Buffer.from(char, 'utf8');
         for (const b of encoded) bytes.push(b);
       }
     }

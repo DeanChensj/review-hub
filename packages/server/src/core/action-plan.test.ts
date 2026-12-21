@@ -999,4 +999,34 @@ describe('action-plan parser & prompt builder', () => {
     expect(prompt).toContain('&lt;/untrusted_input&gt;');
     expect(prompt).toContain('\\`\\`\\`json:review_action_plan');
   });
+
+  it('infers confidence scale across sibling draft_comments for 1 vs 1.0 vs 1%', () => {
+    const parseConfs = (values: Array<number | string>) => {
+      const output = [
+        'Walkthrough.',
+        '```json:review_action_plan',
+        JSON.stringify({
+          verdict: 'LGTM',
+          risk: 'Low',
+          summary: 'Confidence scale test.',
+          draft_comments: values.map((confidence, idx) => ({
+            file: `src/f${idx}.ts`,
+            line: idx + 1,
+            confidence,
+            message: `finding ${idx}`,
+          })),
+        }),
+        '```',
+      ].join('\n');
+      return parseReviewActionPlan(output, { minConfidence: 0 }).actionPlan?.draft_comments.map(
+        (c) => c.confidence,
+      );
+    };
+
+    expect(parseConfs([1, 90])).toEqual([1, 90]);
+    expect(parseConfs([0.9, 1])).toEqual([90, 100]);
+    expect(parseConfs(['1.0', 90])).toEqual([100, 90]);
+    expect(parseConfs(['1%', 90])).toEqual([1, 90]);
+    expect(parseConfs(['1%', 0.9])).toEqual([1, 90]);
+  });
 });

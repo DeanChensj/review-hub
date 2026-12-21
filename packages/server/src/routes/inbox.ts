@@ -10,6 +10,7 @@ import {
   parseRepoRef,
 } from '../forge/github.js';
 import {
+  assertNoActiveReviewJob,
   decodeRouteParam,
   HttpError,
   readJsonBody,
@@ -48,13 +49,11 @@ async function runBatchReviews(
   prs: Array<{ owner: string; repo: string; number: number }>,
   harnessId?: string,
   model?: string,
-  batchSignal?: AbortSignal,
 ): Promise<void> {
   const concurrency = 2;
   let index = 0;
 
-  const isAborted = (): boolean =>
-    Boolean(batchSignal?.aborted || ctx.shutdownSignal?.aborted);
+  const isAborted = (): boolean => Boolean(ctx.shutdownSignal?.aborted);
 
   const worker = async (): Promise<void> => {
     while (index < prs.length) {
@@ -64,18 +63,28 @@ async function runBatchReviews(
       const itemIndex = index++;
       const item = prs[itemIndex];
       if (!item) break;
+      const prId = makePrId(item.owner, item.repo, item.number);
+      try {
+        assertNoActiveReviewJob(ctx, prId);
+      } catch {
+        ctx.broadcast({
+          type: 'batch_progress',
+          batchId,
+          prId,
+          status: 'failed',
+        });
+        continue;
+      }
+
       const jobId = `${batchId}:${item.owner}/${item.repo}#${item.number}:${itemIndex}:${crypto.randomUUID().slice(0, 8)}`;
       const controller = new AbortController();
       const onExternalAbort = (): void => controller.abort();
-      batchSignal?.addEventListener('abort', onExternalAbort, { once: true });
       ctx.shutdownSignal?.addEventListener('abort', onExternalAbort, { once: true });
       if (isAborted()) {
-        batchSignal?.removeEventListener('abort', onExternalAbort);
         ctx.shutdownSignal?.removeEventListener('abort', onExternalAbort);
         break;
       }
 
-      const prId = makePrId(item.owner, item.repo, item.number);
       ctx.activeJobs.set(jobId, {
         controller,
         sessionIds: new Set<string>(),
@@ -105,7 +114,6 @@ async function runBatchReviews(
           });
         });
       } finally {
-        batchSignal?.removeEventListener('abort', onExternalAbort);
         ctx.shutdownSignal?.removeEventListener('abort', onExternalAbort);
       }
 
@@ -289,7 +297,6 @@ export async function handleInboxRoutes(
       }
     }
     const batchId = crypto.randomUUID();
-    const batchController = new AbortController();
     sendJson(res, 202, {
       started: true,
       batchId,
@@ -302,7 +309,6 @@ export async function handleInboxRoutes(
         validatedPrs,
         body.harnessId,
         body.model,
-        batchController.signal,
       );
     });
     return true;

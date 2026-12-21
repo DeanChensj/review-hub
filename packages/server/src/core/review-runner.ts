@@ -689,6 +689,11 @@ export class ReviewRunner {
       currentDrafts,
     });
 
+    if (this.store.getSession(existing.id)?.status === 'running') {
+      throw new Error(
+        `Review session '${opts.sessionId}' already has a running turn`,
+      );
+    }
     this.store.appendSessionMessage(existing.id, 'user', opts.question);
     this.store.updateSession(existing.id, { status: 'running' });
 
@@ -947,7 +952,9 @@ export class ReviewRunner {
 
     const hasActionPlan = successes.some((s) => s.result.actionPlan !== null);
     if (hasActionPlan) {
-      const primarySessionId = successes[0]!.result.session.id;
+      const primarySessionId = (
+        successes.find((s) => s.result.actionPlan !== null) ?? successes[0]!
+      ).result.session.id;
       const allFindings = [...consensusFindings, ...singleHarnessFindings];
       this.store.syncCrossCheckDrafts(
         target.id,
@@ -1004,6 +1011,9 @@ export class ReviewRunner {
   async crossCheckPullRequest(
     opts: CrossCheckPullRequestOptions,
   ): Promise<CrossCheckResult> {
+    if (opts.signal?.aborted) {
+      throw new Error('Cross-check cancelled before start');
+    }
     const uniqueHarnesses = Array.from(
       new Set(opts.harnessIds.map((h) => h.trim()).filter(Boolean)),
     );
@@ -1032,6 +1042,9 @@ export class ReviewRunner {
   async crossCheckLocalTarget(
     opts: CrossCheckLocalTargetOptions,
   ): Promise<CrossCheckResult> {
+    if (opts.signal?.aborted) {
+      throw new Error('Cross-check cancelled before start');
+    }
     const uniqueHarnesses = Array.from(
       new Set(opts.harnessIds.map((h) => h.trim()).filter(Boolean)),
     );

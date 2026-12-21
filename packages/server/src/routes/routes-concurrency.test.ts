@@ -13,7 +13,7 @@ import type { ForgeProvider } from '../forge/provider.js';
 import { HarnessRegistry } from '../harness/driver.js';
 import type { LocalGitSource } from '../local/git.js';
 import { ReviewHubStore } from '../store/db.js';
-import { ActiveJob, decodeRouteParam, RouteContext, runTrackedJob } from './context.js';
+import { ActiveJob, decodeRouteParam, RouteContext, runTrackedJob, withConfigMutationLock } from './context.js';
 import { handleDraftRoutes } from './drafts.js';
 import { handleInboxRoutes } from './inbox.js';
 import { handleLocalRoutes } from './local.js';
@@ -502,5 +502,184 @@ describe('route concurrency, locking, and cancellation', () => {
     await expect(
       handleDraftRoutes(ctx, 'DELETE', '/api/drafts/%E0%A4%A', makeReq(), makeRes().res),
     ).rejects.toMatchObject({ status: 400, message: 'Invalid URL encoding' });
+  });
+
+  it('blocks exclusive routes during an active batch job and skips conflicting PRs in runBatchReviews', async () => {
+    const events: Array<StreamEvent | Record<string, unknown>> = [];
+    const reviewed: number[] = [];
+    const ctx = makeBaseContext(tmpHome, store, {
+      broadcast: (ev) => events.push(ev),
+      runner: {
+        ...makeBaseContext(tmpHome, store).runner,
+        async reviewPullRequest(opts) {
+          reviewed.push(opts.number);
+          return {} as never;
+        },
+      } as unknown as ReviewRunner,
+    });
+
+    ctx.activeJobs.set('batch-existing', {
+      controller: new AbortController(),
+      prId: 'github:acme/app#10',
+      kind: 'batch',
+      startedAt: new Date().toISOString(),
+    });
+
+    // Active 'batch' job must block review/crosscheck/verify-fixes with 409
+    await expect(
+      handlePrRoutes(ctx, 'POST', '/api/prs/acme/app/10/review', makeReq({}), makeRes().res),
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(
+      handlePrRoutes(
+        ctx,
+        'POST',
+        '/api/prs/acme/app/10/crosscheck',
+        makeReq({ harnessIds: ['agy', 'codex'] }),
+        makeRes().res,
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(
+      handlePrRoutes(
+        ctx,
+        'POST',
+        '/api/prs/acme/app/10/verify-fixes',
+        makeReq({ baseSha: '1111111' }),
+        makeRes().res,
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+
+    // Batch review skips PR #10 (marked failed) and proceeds with PR #11
+    const batchRes = makeRes();
+    await handleInboxRoutes(
+      ctx,
+      'POST',
+      '/api/inbox/batch-review',
+      new URL('http://127.0.0.1/api/inbox/batch-review'),
+      makeReq({
+        prs: [
+          { owner: 'acme', repo: 'app', number: 10 },
+          { owner: 'acme', repo: 'app', number: 11 },
+        ],
+      }),
+      batchRes.res,
+    );
+    expect(batchRes.status).toBe(202);
+
+    await new Promise((r) => setTimeout(r, 40));
+    expect(reviewed).toEqual([11]);
+    expect(events).toContainEqual({
+      type: 'batch_progress',
+      batchId: (batchRes.body as { batchId: string }).batchId,
+      prId: 'github:acme/app#10',
+      status: 'failed',
+    });
+    expect(events).toContainEqual({
+      type: 'batch_progress',
+      batchId: (batchRes.body as { batchId: string }).batchId,
+      prId: 'github:acme/app#11',
+      status: 'completed',
+    });
+  });
+
+  it('serializes config mutations across distinct RouteContext objects sharing the same home dir', async () => {
+    const ctx1 = makeBaseContext(tmpHome, store, {
+      configHomeDir: tmpHome,
+    });
+    const ctx2 = makeBaseContext(tmpHome, store, {
+      configHomeDir: path.join(tmpHome, '.'),
+    });
+
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    const firstBlocked = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const p1 = withConfigMutationLock(ctx1, async () => {
+      events.push('start-1');
+      await firstBlocked;
+      events.push('end-1');
+    });
+    const p2 = withConfigMutationLock(ctx2, async () => {
+      events.push('start-2');
+      events.push('end-2');
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(events).toEqual(['start-1']);
+    releaseFirst();
+    await Promise.all([p1, p2]);
+    expect(events).toEqual(['start-1', 'end-1', 'start-2', 'end-2']);
+
+    // Also verify distinct contexts sharing the same config object persist both mutations
+    const sharedConfig = ctx1.config;
+    const ctxB = makeBaseContext(tmpHome, store, {
+      config: sharedConfig,
+      configHomeDir: path.join(tmpHome, '.'),
+    });
+    await Promise.all([
+      handleInboxRoutes(
+        ctx1,
+        'POST',
+        '/api/inbox/watched-repos',
+        new URL('http://127.0.0.1/api/inbox/watched-repos'),
+        makeReq({ ref: 'acme/alpha' }),
+        makeRes().res,
+      ),
+      handleLocalRoutes(
+        ctxB,
+        'POST',
+        '/api/local/repos',
+        new URL('http://127.0.0.1/api/local/repos'),
+        makeReq({ path: '/tmp/repo-gamma' }),
+        makeRes().res,
+      ),
+    ]);
+
+    const saved = await loadConfig(tmpHome);
+    expect(saved.watchedRepos).toEqual(['acme/alpha']);
+    expect(saved.localRepos).toEqual(['/tmp/repo-gamma']);
+  });
+
+  it('rejects verify-fixes synchronously with 400 when short SHA matches headSha/snapshotId', async () => {
+    const fullHead = '2222222aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const fullSnap = 'abcd1234ef567890abcd1234ef567890abcd1234';
+    const baseCtx = makeBaseContext(tmpHome, store);
+    const ctx = makeBaseContext(tmpHome, store, {
+      forge: {
+        ...baseCtx.forge,
+        async getPullRequest(owner, repo, number) {
+          const pr = await baseCtx.forge.getPullRequest(owner, repo, number);
+          return { ...pr, headSha: fullHead };
+        },
+      },
+      localGit: {
+        ...baseCtx.localGit,
+        async inspectWorktree(repoPath: string) {
+          const res = await baseCtx.localGit.inspectWorktree(repoPath);
+          return {
+            ...res,
+            target: { ...res.target, snapshotId: fullSnap },
+          };
+        },
+      } as unknown as LocalGitSource,
+    });
+
+    store.upsertPrState('github:acme/app#7', { lastReviewedSha: fullHead.slice(0, 7) });
+    await expect(
+      handlePrRoutes(ctx, 'POST', '/api/prs/acme/app/7/verify-fixes', makeReq({}), makeRes().res),
+    ).rejects.toMatchObject({ status: 400 });
+
+    store.upsertPrState('local:abcdef012345:12345678', { lastReviewedSha: fullSnap.slice(0, 7).toUpperCase() });
+    await expect(
+      handleLocalRoutes(
+        ctx,
+        'POST',
+        '/api/local/targets/abcdef012345/verify-fixes',
+        new URL('http://127.0.0.1/api/local/targets/abcdef012345/verify-fixes'),
+        makeReq({}),
+        makeRes().res,
+      ),
+    ).rejects.toMatchObject({ status: 400 });
   });
 });

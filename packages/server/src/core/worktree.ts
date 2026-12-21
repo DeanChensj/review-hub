@@ -469,12 +469,16 @@ export class WorktreeManager {
     owner: string,
     repo: string,
     prNumber: number,
+    opts?: { shouldSkip?: () => boolean },
   ): Promise<boolean> {
     const bareRepoPath = this.getBareRepoPath(owner, repo);
     const worktreePath = this.getWorktreePath(owner, repo, prNumber);
 
     return this.withLock(this.bareRepoLocks, bareRepoPath, () =>
       this.withLock(this.worktreeLocks, worktreePath, async () => {
+        if (opts?.shouldSkip?.()) {
+          return false;
+        }
         if (!(await this.pathExists(worktreePath))) {
           return false;
         }
@@ -591,7 +595,8 @@ export class WorktreeManager {
 
     const removedPaths: string[] = [];
     for (const item of toRemove) {
-      // Re-check live protection right before deletion to close the async listWorktrees() race window.
+      // Re-check live protection right before deletion to close the async listWorktrees() race window
+      // and again inside bareRepoLocks + worktreeLocks to close the lock-wait TOCTOU window.
       if (isProtected(item)) {
         continue;
       }
@@ -599,6 +604,7 @@ export class WorktreeManager {
         item.owner,
         item.repo,
         item.prNumber,
+        { shouldSkip: () => isProtected(item) },
       );
       if (removed) {
         removedPaths.push(item.path);

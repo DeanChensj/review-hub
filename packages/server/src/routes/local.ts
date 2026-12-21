@@ -10,7 +10,7 @@ import {
 } from '@review-hub/shared';
 import { z } from 'zod';
 import { saveConfig } from '../config.js';
-import { computeDeltaStatus } from '../core/delta.js';
+import { computeDeltaStatus, shasMatch } from '../core/delta.js';
 import { assertValidGitRef, computeWorkspaceId } from '../local/git.js';
 import {
   assertNoActiveReviewJob,
@@ -486,7 +486,7 @@ export async function handleLocalRoutes(
         `No prior review recorded for ${target.id}. Run an initial review first.`,
       );
     }
-    if (fromSha.toLowerCase() === target.snapshotId.toLowerCase()) {
+    if (shasMatch(fromSha, target.snapshotId)) {
       throw new HttpError(
         400,
         `Local workspace ${target.repoName} (${target.branch}) has no changes since last review.`,

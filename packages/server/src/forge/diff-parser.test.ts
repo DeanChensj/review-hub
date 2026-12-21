@@ -252,6 +252,40 @@ describe('parseUnifiedDiff', () => {
     });
   });
 
+  it('preserves emoji and astral Unicode surrogate pairs in C-quoted paths', () => {
+    const diff = [
+      'diff --git "a/dir/\\360\\237\\230\\200.ts" "b/dir/😀\\"name\\".ts"',
+      'similarity index 95%',
+      'rename from "dir/😀.ts"',
+      'rename to "dir/😀\\"name\\".ts"',
+      '--- "a/dir/😀.ts"',
+      '+++ "b/dir/😀\\"name\\".ts"',
+      '@@ -1 +1 @@',
+      '-old',
+      '+new',
+      'diff --git a/src.ts "b/dir/\\🚀file.ts"',
+      'new file mode 100644',
+      '--- /dev/null',
+      '+++ "b/dir/\\🚀file.ts"',
+      '@@ -0,0 +1 @@',
+      '+export const rocket = true;',
+    ].join('\n');
+
+    const files = parseUnifiedDiff(diff);
+    expect(files).toHaveLength(2);
+    expect(files[0]).toMatchObject({
+      oldPath: 'dir/😀.ts',
+      path: 'dir/😀"name".ts',
+      status: 'renamed',
+    });
+    expect(files[0]?.path).not.toContain('\uFFFD');
+    expect(files[1]).toMatchObject({
+      path: 'dir/🚀file.ts',
+      status: 'added',
+    });
+    expect(files[1]?.path).not.toContain('\uFFFD');
+  });
+
   it('never overwrites an existing file.path with another file oldPath and remaps renamed threads to file.path', () => {
     const diff = [
       'diff --git a/a.ts b/a.ts',

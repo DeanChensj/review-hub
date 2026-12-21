@@ -246,6 +246,56 @@ describe('WorktreeManager', () => {
     expect(remaining.map((w) => w.path)).toEqual([wt1.worktreePath]);
   });
 
+  it('re-checks protection inside bareRepoLocks + worktreeLocks to close the lock-wait TOCTOU window', async () => {
+    const originRepo = path.join(tmpRoot, 'origin-source-toctou');
+    const { c1 } = await initRepoWithCommits(originRepo);
+    const bareRemote = path.join(tmpRoot, 'remote-toctou.git');
+    await execFile('git', ['clone', '--bare', originRepo, bareRemote]);
+
+    const manager = new WorktreeManager({ homeDir });
+    const wt1 = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'demo',
+      prNumber: 1,
+      headSha: c1,
+      remoteUrl: bareRemote,
+    });
+
+    const stale = new Date(Date.now() - 900_000);
+    await fs.utimes(wt1.worktreePath, stale, stale);
+
+    // Hold the bare repo lock while gcWorktrees() starts and waits on it.
+    const bareRepoLocks = (
+      manager as unknown as { bareRepoLocks: Map<string, Promise<void>> }
+    ).bareRepoLocks;
+    let releaseLock!: () => void;
+    const heldLock = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    const bareKey = path.resolve(manager.getBareRepoPath('acme', 'demo'));
+    bareRepoLocks.set(bareKey, heldLock);
+
+    let becameProtected = false;
+    const gcPromise = manager.gcWorktrees({
+      maxAgeMs: 100_000,
+      nowMs: Date.now(),
+      isProtectedPath: (p) =>
+        becameProtected && path.resolve(p) === path.resolve(wt1.worktreePath),
+    });
+
+    // Wait until gcWorktrees() has passed listWorktrees() and the pre-lock isProtected() check
+    // and is now blocked awaiting bareRepoLocks.
+    await new Promise((r) => setTimeout(r, 30));
+    becameProtected = true;
+    releaseLock();
+
+    const gc = await gcPromise;
+    expect(gc.removedPaths).toEqual([]);
+    expect(gc.keptCount).toBe(1);
+    const remaining = await manager.listWorktrees();
+    expect(remaining.map((w) => w.path)).toEqual([wt1.worktreePath]);
+  });
+
   it('reports cache source after removal and skips auth token lookup for non-HTTP remotes', async () => {
     const originRepo = path.join(tmpRoot, 'origin-source-2');
     const { c1 } = await initRepoWithCommits(originRepo);

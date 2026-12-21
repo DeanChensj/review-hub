@@ -48,15 +48,27 @@ export interface DeltaStatus {
   headSha: string;
 }
 
+export function shasMatch(a: string, b: string): boolean {
+  const left = a.trim().toLowerCase();
+  const right = b.trim().toLowerCase();
+  if (!left || !right) {
+    return false;
+  }
+  if (left.length === right.length) {
+    return left === right;
+  }
+  const [shorter, longer] =
+    left.length < right.length ? [left, right] : [right, left];
+  return longer.startsWith(shorter);
+}
+
 export function computeDeltaStatus(
   localState: PrLocalState | null,
   headSha: string,
 ): DeltaStatus {
   const lastReviewedSha = localState?.lastReviewedSha ?? null;
   const available = Boolean(
-    lastReviewedSha &&
-      headSha &&
-      lastReviewedSha.toLowerCase() !== headSha.toLowerCase(),
+    lastReviewedSha && headSha && !shasMatch(lastReviewedSha, headSha),
   );
   return {
     available,
@@ -89,7 +101,7 @@ export function hasExternalReviewDelta(
   }
 
   if (pr.viewerReviewedSha && pr.headSha) {
-    return pr.viewerReviewedSha.toLowerCase() !== pr.headSha.toLowerCase();
+    return !shasMatch(pr.viewerReviewedSha, pr.headSha);
   }
 
   if (pr.viewerReviewedAt) {
@@ -337,7 +349,7 @@ export class DeltaVerifier {
         `No last_reviewed_sha recorded for ${pr.id}. Run an initial review first or pass --base <sha>.`,
       );
     }
-    if (pr.headSha.toLowerCase().startsWith(fromSha.toLowerCase())) {
+    if (shasMatch(pr.headSha, fromSha)) {
       throw new Error(
         `PR ${pr.id} is already at reviewed SHA ${pr.headSha}; no new commits to verify.`,
       );
@@ -615,7 +627,7 @@ export class DeltaVerifier {
         `No prior review recorded for ${target.id}. Run an initial review first.`,
       );
     }
-    if (target.snapshotId.toLowerCase().startsWith(fromSha.toLowerCase())) {
+    if (shasMatch(target.snapshotId, fromSha)) {
       throw new Error(
         `Local workspace ${target.repoName} (${target.branch}) has no changes since last review.`,
       );

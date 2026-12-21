@@ -552,9 +552,9 @@ function normalizeActionPlanInput(raw: unknown): unknown {
   }
 
   if (Array.isArray(obj.draft_comments)) {
-    obj.draft_comments = obj.draft_comments.map((item) => {
+    const parsedComments = obj.draft_comments.map((item) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) {
-        return item;
+        return { kind: 'raw' as const, value: item };
       }
       const c = { ...(item as Record<string, unknown>) };
       if (typeof c.side === 'string') {
@@ -572,17 +572,22 @@ function normalizeActionPlanInput(raw: unknown): unknown {
       if (typeof c.line === 'string' && /^\d+$/.test(c.line.trim())) {
         c.line = Number(c.line.trim());
       }
-      if (c.confidence === null || c.confidence === undefined) {
-        delete c.confidence;
-      } else {
+      let rawConf = Number.NaN;
+      let hadPercent = false;
+      let hasDecimalPoint = false;
+      if (c.confidence !== null && c.confidence !== undefined) {
         const trimmedConf =
           typeof c.confidence === 'string' ? c.confidence.trim() : '';
-        const hadPercent =
+        hadPercent =
           typeof c.confidence === 'string' && /%\s*$/.test(trimmedConf);
         const numericStr = hadPercent
           ? trimmedConf.replace(/%\s*$/, '').trim()
           : trimmedConf;
-        const rawConf =
+        hasDecimalPoint =
+          typeof c.confidence === 'string' &&
+          !hadPercent &&
+          numericStr.includes('.');
+        rawConf =
           typeof c.confidence === 'string'
             ? numericStr !== ''
               ? Number(numericStr)
@@ -590,17 +595,49 @@ function normalizeActionPlanInput(raw: unknown): unknown {
             : typeof c.confidence === 'number'
               ? c.confidence
               : Number.NaN;
-        if (Number.isFinite(rawConf)) {
-          if (!hadPercent && rawConf > 0 && rawConf <= 1) {
-            c.confidence = Math.round(rawConf * 100);
-          } else if (rawConf >= 0 && rawConf <= 100) {
+      }
+      return {
+        kind: 'comment' as const,
+        comment: c,
+        rawConf,
+        hadPercent,
+        hasDecimalPoint,
+      };
+    });
+
+    const usesPercentScale = parsedComments.some(
+      (entry) =>
+        entry.kind === 'comment' &&
+        Number.isFinite(entry.rawConf) &&
+        entry.rawConf > 1 &&
+        entry.rawConf <= 100,
+    );
+
+    obj.draft_comments = parsedComments.map((entry) => {
+      if (entry.kind === 'raw') {
+        return entry.value;
+      }
+      const { comment: c, rawConf, hadPercent, hasDecimalPoint } = entry;
+      if (c.confidence === null || c.confidence === undefined) {
+        delete c.confidence;
+      } else if (Number.isFinite(rawConf)) {
+        if (hadPercent) {
+          if (rawConf >= 0 && rawConf <= 100) {
             c.confidence = Math.round(rawConf);
           } else {
             delete c.confidence;
           }
+        } else if (rawConf > 0 && rawConf < 1) {
+          c.confidence = Math.round(rawConf * 100);
+        } else if (rawConf === 1) {
+          c.confidence = hasDecimalPoint || !usesPercentScale ? 100 : 1;
+        } else if (rawConf >= 0 && rawConf <= 100) {
+          c.confidence = Math.round(rawConf);
         } else {
           delete c.confidence;
         }
+      } else {
+        delete c.confidence;
       }
       return c;
     });

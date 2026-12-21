@@ -1,10 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
 import type {
   ActiveJobInfo,
   ActiveJobKind,
   ReviewHubConfig,
   StreamEvent,
 } from '@review-hub/shared';
+import { getReviewHubHome } from '../config.js';
 import type { DeltaVerifier } from '../core/delta.js';
 import type { ReviewRunner } from '../core/review-runner.js';
 import type { WorktreeManager } from '../core/worktree.js';
@@ -44,7 +46,6 @@ export interface RouteContext {
   harnesses: HarnessRegistry;
   config: ReviewHubConfig;
   configHomeDir?: string;
-  configMutationLock?: Promise<void>;
   shutdownSignal?: AbortSignal;
   runner: ReviewRunner;
   deltaVerifier: DeltaVerifier;
@@ -70,30 +71,27 @@ export class HttpError extends Error {
   }
 }
 
-const configMutationLocks = new WeakMap<ReviewHubConfig, Promise<void>>();
+const configMutationLocks = new Map<string, Promise<void>>();
 
 export async function withConfigMutationLock<T>(
   ctx: RouteContext,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const prev =
-    configMutationLocks.get(ctx.config) ??
-    ctx.configMutationLock ??
-    Promise.resolve();
+  const lockKey = path.resolve(getReviewHubHome(ctx.configHomeDir));
+  const prev = configMutationLocks.get(lockKey) ?? Promise.resolve();
   let release!: () => void;
   const current = new Promise<void>((resolve) => {
     release = resolve;
   });
   const tail = prev.then(() => current);
-  configMutationLocks.set(ctx.config, tail);
-  ctx.configMutationLock = tail;
+  configMutationLocks.set(lockKey, tail);
   await prev;
   try {
     return await fn();
   } finally {
     release();
-    if (configMutationLocks.get(ctx.config) === tail) {
-      configMutationLocks.delete(ctx.config);
+    if (configMutationLocks.get(lockKey) === tail) {
+      configMutationLocks.delete(lockKey);
     }
   }
 }
@@ -110,6 +108,7 @@ const EXCLUSIVE_TARGET_JOB_KINDS = new Set<ActiveJobKind>([
   'review',
   'verify',
   'crosscheck',
+  'batch',
 ]);
 
 export function assertNoActiveReviewJob(ctx: RouteContext, prId: string): void {

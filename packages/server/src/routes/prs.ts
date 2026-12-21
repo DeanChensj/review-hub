@@ -10,7 +10,11 @@ import {
   type ReviewCapabilities,
 } from '@review-hub/shared';
 import { z } from 'zod';
-import { computeDeltaStatus, hasExternalReviewDelta } from '../core/delta.js';
+import {
+  computeDeltaStatus,
+  hasExternalReviewDelta,
+  shasMatch,
+} from '../core/delta.js';
 import {
   appendDegradedThreadsToBody,
   partitionThreadsAgainstDiff,
@@ -406,7 +410,7 @@ export async function handlePrRoutes(
         `No last_reviewed_sha recorded for ${prId}. Run an initial review first or provide baseSha.`,
       );
     }
-    if (fromSha.toLowerCase() === pr.headSha.toLowerCase()) {
+    if (shasMatch(fromSha, pr.headSha)) {
       throw new HttpError(
         400,
         `PR ${prId} has no new commits since ${fromSha.slice(0, 7)}.`,

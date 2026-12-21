@@ -13,6 +13,7 @@ import {
   computeDeltaStatus,
   DeltaVerifier,
   hasExternalReviewDelta,
+  shasMatch,
 } from './delta.js';
 import { WorktreeManager } from './worktree.js';
 
@@ -49,6 +50,19 @@ describe('Delta Verify Fixes', () => {
   afterEach(async () => {
     store.close();
     await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('matches SHAs case-insensitively with prefix support and safe empty handling', () => {
+    const full = 'abcdef0123456789abcdef0123456789abcdef01';
+    expect(shasMatch(full, full.toUpperCase())).toBe(true);
+    expect(shasMatch(full.slice(0, 7), full)).toBe(true);
+    expect(shasMatch(full, full.slice(0, 7).toUpperCase())).toBe(true);
+    expect(shasMatch(` ${full.slice(0, 8)} `, full)).toBe(true);
+    expect(shasMatch('abcdef0', 'abcdef1')).toBe(false);
+    expect(shasMatch('abcdef0', '1234567890')).toBe(false);
+    expect(shasMatch('', full)).toBe(false);
+    expect(shasMatch(full, '   ')).toBe(false);
+    expect(shasMatch('', '')).toBe(false);
   });
 
   it('computes delta status based on lastReviewedSha and headSha', () => {
