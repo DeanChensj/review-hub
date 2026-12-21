@@ -444,4 +444,35 @@ describe('ReviewHubStore', () => {
     expect(updated).toHaveLength(1);
     expect(updated[0]?.confidence).toBe(97);
   });
+
+  it('configures PRAGMA busy_timeout and degrades gracefully on corrupted JSON columns', () => {
+    const rawDb = (store as unknown as { db: { prepare: (sql: string) => { get: (...args: unknown[]) => unknown; run: (...args: unknown[]) => unknown } } }).db;
+    const timeoutRow = rawDb.prepare('PRAGMA busy_timeout;').get() as { timeout?: number };
+    expect(timeoutRow?.timeout).toBe(5000);
+
+    const session = store.createSession({
+      prId: 'github:acme/api#28',
+      headSha: '9999999',
+      harnessId: 'codex',
+      mode: 'full',
+    });
+    rawDb.prepare('UPDATE review_sessions SET action_plan_json = ? WHERE id = ?').run('{not-json', session.id);
+    expect(store.getSession(session.id)?.actionPlan).toBeNull();
+
+    rawDb
+      .prepare('UPDATE review_sessions SET action_plan_json = ? WHERE id = ?')
+      .run(JSON.stringify({ verdict: 'INVALID', risk: 'Low', summary: 'bad', draft_comments: [] }), session.id);
+    expect(store.getSession(session.id)?.actionPlan).toBeNull();
+
+    const draft = store.createDraft({
+      prId: 'github:acme/api#28',
+      file: 'a.ts',
+      line: 1,
+      source: 'ai',
+      harnessIds: ['codex'],
+      body: 'msg',
+    });
+    rawDb.prepare('UPDATE draft_comments SET harness_ids_json = ? WHERE id = ?').run('{broken', draft.id);
+    expect(store.getDraft(draft.id)?.harnessIds).toEqual([]);
+  });
 });

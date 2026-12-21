@@ -860,6 +860,7 @@ export class GitHubForgeProvider implements ForgeProvider {
         const res = await execFileAsync(file, args, {
           env: options?.env,
           maxBuffer: options?.maxBuffer ?? 20 * 1024 * 1024,
+          timeout: options?.timeout,
         });
         return { stdout: res.stdout, stderr: res.stderr };
       });
@@ -1537,100 +1538,117 @@ export class GitHubForgeProvider implements ForgeProvider {
       assertValidSha(input.commitOid, 'commitOid');
     }
     if (
-      input.action === 'COMMENT' &&
+      (input.action === 'COMMENT' || input.action === 'REQUEST_CHANGES') &&
       !input.body.trim() &&
       input.threads.length === 0
     ) {
       throw new Error(
-        'Cannot publish an empty COMMENT review without a body or inline comments.',
+        `Cannot publish an empty ${input.action} review without a body or inline comments.`,
       );
     }
     if (input.diffFiles && input.threads.length > 0) {
       validateThreadsAgainstDiff(input.threads, input.diffFiles);
     }
 
-    const { pullRequestId } = await this.cleanupViewerPendingReviews(
-      input.owner,
-      input.repo,
-      input.number,
-      Boolean(input.replaceExistingPending),
-    );
+    const { pullRequestId, deletedCount } =
+      await this.cleanupViewerPendingReviews(
+        input.owner,
+        input.repo,
+        input.number,
+        Boolean(input.replaceExistingPending),
+      );
 
     let reviewId: string;
     let state: string;
     let url: string | undefined;
 
-    if (input.threads.length > 0) {
-      const addInput: Record<string, unknown> = {
-        pullRequestId,
-        threads: input.threads.map((t) => ({
-          path: t.path,
-          line: t.line,
-          side: t.side,
-          body: t.body,
-        })),
-      };
-      if (input.commitOid) {
-        addInput.commitOID = input.commitOid;
-      }
-
-      const added = await this.graphql<{
-        addPullRequestReview: {
-          pullRequestReview: { id: string; state: string; url?: string | null };
+    try {
+      if (input.threads.length > 0) {
+        const addInput: Record<string, unknown> = {
+          pullRequestId,
+          threads: input.threads.map((t) => ({
+            path: t.path,
+            line: t.line,
+            side: t.side,
+            body: t.body,
+          })),
         };
-      }>(ADD_REVIEW_MUTATION, { input: addInput });
+        if (input.commitOid) {
+          addInput.commitOID = input.commitOid;
+        }
 
-      const pendingId = added.addPullRequestReview.pullRequestReview.id;
-      let submitted: {
-        submitPullRequestReview: {
-          pullRequestReview: { id: string; state: string; url?: string | null };
+        const added = await this.graphql<{
+          addPullRequestReview: {
+            pullRequestReview: { id: string; state: string; url?: string | null };
+          };
+        }>(ADD_REVIEW_MUTATION, { input: addInput });
+
+        const pendingId = added.addPullRequestReview.pullRequestReview.id;
+        let submitted: {
+          submitPullRequestReview: {
+            pullRequestReview: { id: string; state: string; url?: string | null };
+          };
         };
-      };
-      try {
-        submitted = await this.graphql(SUBMIT_REVIEW_MUTATION, {
-          input: {
-            pullRequestReviewId: pendingId,
-            event: input.action,
-            body: input.body,
-          },
-        });
-      } catch (err) {
-        // Best-effort rollback so an unsubmitted pending review isn't left orphaned on GitHub.
-        await this.graphql(DELETE_REVIEW_MUTATION, {
-          reviewId: pendingId,
-        }).catch(() => undefined);
-        throw err;
-      }
+        try {
+          submitted = await this.graphql(SUBMIT_REVIEW_MUTATION, {
+            input: {
+              pullRequestReviewId: pendingId,
+              event: input.action,
+              body: input.body,
+            },
+          });
+        } catch (err) {
+          // Best-effort rollback so an unsubmitted pending review isn't left orphaned on GitHub.
+          await this.graphql(DELETE_REVIEW_MUTATION, {
+            reviewId: pendingId,
+          }).catch(() => undefined);
+          throw err;
+        }
 
-      const finalReview = submitted.submitPullRequestReview.pullRequestReview;
-      reviewId = finalReview.id;
-      state = finalReview.state;
-      url = finalReview.url ?? undefined;
-    } else {
-      const directInput: Record<string, unknown> = {
-        pullRequestId,
-        event: input.action,
-        body: input.body,
-      };
-      if (input.commitOid) {
-        directInput.commitOID = input.commitOid;
-      }
-
-      const added = await this.graphql<{
-        addPullRequestReview: {
-          pullRequestReview: { id: string; state: string; url?: string | null };
+        const finalReview = submitted.submitPullRequestReview.pullRequestReview;
+        reviewId = finalReview.id;
+        state = finalReview.state;
+        url = finalReview.url ?? undefined;
+      } else {
+        const directInput: Record<string, unknown> = {
+          pullRequestId,
+          event: input.action,
+          body: input.body,
         };
-      }>(ADD_REVIEW_MUTATION, { input: directInput });
+        if (input.commitOid) {
+          directInput.commitOID = input.commitOid;
+        }
 
-      const finalReview = added.addPullRequestReview.pullRequestReview;
-      reviewId = finalReview.id;
-      state = finalReview.state;
-      url = finalReview.url ?? undefined;
+        const added = await this.graphql<{
+          addPullRequestReview: {
+            pullRequestReview: { id: string; state: string; url?: string | null };
+          };
+        }>(ADD_REVIEW_MUTATION, { input: directInput });
+
+        const finalReview = added.addPullRequestReview.pullRequestReview;
+        reviewId = finalReview.id;
+        state = finalReview.state;
+        url = finalReview.url ?? undefined;
+      }
+    } catch (err) {
+      if (deletedCount > 0) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `${msg} (Note: your previous GitHub PENDING review was cleared before publishing; local drafts remain intact.)`,
+        );
+      }
+      throw err;
     }
 
     const threadIds = input.resolveThreadIds ?? [];
+    let resolvedThreadCount = 0;
     for (const threadId of threadIds) {
-      await this.resolveReviewThread(threadId);
+      try {
+        await this.resolveReviewThread(threadId);
+        resolvedThreadCount += 1;
+      } catch {
+        // Review is already published; isolate thread-resolution failures so callers never retry and duplicate the review.
+      }
     }
 
     return {
@@ -1638,7 +1656,7 @@ export class GitHubForgeProvider implements ForgeProvider {
       state,
       url,
       publishedCommentCount: input.threads.length,
-      resolvedThreadCount: threadIds.length,
+      resolvedThreadCount,
     };
   }
 

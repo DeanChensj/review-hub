@@ -89,4 +89,29 @@ describe('config', () => {
     );
     await expect(loadConfig(tmpHome)).rejects.toThrow();
   });
+
+  it('uses unique temp files for concurrent saves and cleans up temp file on rename failure', async () => {
+    const baseCfg = {
+      linkedRepos: {},
+      watchedRepos: [] as string[],
+      localRepos: [] as string[],
+      customAcpHarnesses: [],
+      rubricGlobs: ['AGENTS.md'],
+    };
+
+    await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        saveConfig({ ...baseCfg, watchedRepos: [`acme/repo-${i}`] }, tmpHome),
+      ),
+    );
+    const loaded = await loadConfig(tmpHome);
+    expect(loaded.watchedRepos).toHaveLength(1);
+    expect(await fs.readdir(tmpHome)).toEqual(['config.json']);
+
+    // Replace config.json with a directory so fs.rename fails and verify temp file cleanup
+    const failHome = path.join(tmpHome, 'fail-home');
+    await fs.mkdir(path.join(failHome, 'config.json'), { recursive: true });
+    await expect(saveConfig(baseCfg, failHome)).rejects.toThrow();
+    expect(await fs.readdir(failHome)).toEqual(['config.json']);
+  });
 });

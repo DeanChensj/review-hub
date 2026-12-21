@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -47,14 +48,19 @@ export async function saveConfig(
   const configPath = path.join(home, 'config.json');
   const tmpPath = path.join(
     home,
-    `.config.json.${process.pid}.${Date.now()}.tmp`,
+    `.config.json.${process.pid}.${crypto.randomUUID()}.tmp`,
   );
 
-  await fs.writeFile(tmpPath, `${JSON.stringify(validated, null, 2)}\n`, {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
-  await fs.rename(tmpPath, configPath);
+  try {
+    await fs.writeFile(tmpPath, `${JSON.stringify(validated, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    await fs.rename(tmpPath, configPath);
+  } catch (err) {
+    await fs.unlink(tmpPath).catch(() => undefined);
+    throw err;
+  }
 
   return validated;
 }

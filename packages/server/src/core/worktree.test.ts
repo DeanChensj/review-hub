@@ -246,6 +246,56 @@ describe('WorktreeManager', () => {
     expect(remaining.map((w) => w.path)).toEqual([wt1.worktreePath]);
   });
 
+  it('re-checks protection inside bareRepoLocks + worktreeLocks to close the lock-wait TOCTOU window', async () => {
+    const originRepo = path.join(tmpRoot, 'origin-source-toctou');
+    const { c1 } = await initRepoWithCommits(originRepo);
+    const bareRemote = path.join(tmpRoot, 'remote-toctou.git');
+    await execFile('git', ['clone', '--bare', originRepo, bareRemote]);
+
+    const manager = new WorktreeManager({ homeDir });
+    const wt1 = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'demo',
+      prNumber: 1,
+      headSha: c1,
+      remoteUrl: bareRemote,
+    });
+
+    const stale = new Date(Date.now() - 900_000);
+    await fs.utimes(wt1.worktreePath, stale, stale);
+
+    // Hold the bare repo lock while gcWorktrees() starts and waits on it.
+    const bareRepoLocks = (
+      manager as unknown as { bareRepoLocks: Map<string, Promise<void>> }
+    ).bareRepoLocks;
+    let releaseLock!: () => void;
+    const heldLock = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    const bareKey = path.resolve(manager.getBareRepoPath('acme', 'demo'));
+    bareRepoLocks.set(bareKey, heldLock);
+
+    let becameProtected = false;
+    const gcPromise = manager.gcWorktrees({
+      maxAgeMs: 100_000,
+      nowMs: Date.now(),
+      isProtectedPath: (p) =>
+        becameProtected && path.resolve(p) === path.resolve(wt1.worktreePath),
+    });
+
+    // Wait until gcWorktrees() has passed listWorktrees() and the pre-lock isProtected() check
+    // and is now blocked awaiting bareRepoLocks.
+    await new Promise((r) => setTimeout(r, 30));
+    becameProtected = true;
+    releaseLock();
+
+    const gc = await gcPromise;
+    expect(gc.removedPaths).toEqual([]);
+    expect(gc.keptCount).toBe(1);
+    const remaining = await manager.listWorktrees();
+    expect(remaining.map((w) => w.path)).toEqual([wt1.worktreePath]);
+  });
+
   it('reports cache source after removal and skips auth token lookup for non-HTTP remotes', async () => {
     const originRepo = path.join(tmpRoot, 'origin-source-2');
     const { c1 } = await initRepoWithCommits(originRepo);
@@ -282,5 +332,136 @@ describe('WorktreeManager', () => {
     });
     expect(fromCache.reused).toBe(false);
     expect(fromCache.source).toBe('cache');
+  });
+
+  it('serializes concurrent ensurePrWorktree calls and protects in-flight checkouts from GC', async () => {
+    const originRepo = path.join(tmpRoot, 'origin-concurrent');
+    const { c1, c2 } = await initRepoWithCommits(originRepo);
+    const bareRemote = path.join(tmpRoot, 'remote-concurrent.git');
+    await execFile('git', ['clone', '--bare', originRepo, bareRemote]);
+
+    const manager = new WorktreeManager({ homeDir });
+    const [r1, r2] = await Promise.all([
+      manager.ensurePrWorktree({
+        owner: 'acme',
+        repo: 'concurrent',
+        prNumber: 7,
+        headSha: c1,
+        remoteUrl: bareRemote,
+      }),
+      manager.ensurePrWorktree({
+        owner: 'acme',
+        repo: 'concurrent',
+        prNumber: 7,
+        headSha: c2,
+        remoteUrl: bareRemote,
+      }),
+    ]);
+
+    expect(r1.worktreePath).toBe(r2.worktreePath);
+    const head = await gitCmd(r2.worktreePath, ['rev-parse', 'HEAD']);
+    expect([c1, c2]).toContain(head);
+
+    // Simulate broken checkout by replacing .git marker file with garbage and ensuring recreation
+    const gitMarker = path.join(r2.worktreePath, '.git');
+    await fs.writeFile(gitMarker, 'gitdir: /nonexistent/broken/gitdir\n');
+    const recovered = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'concurrent',
+      prNumber: 7,
+      headSha: c1,
+      remoteUrl: bareRemote,
+    });
+    expect(await gitCmd(recovered.worktreePath, ['rev-parse', 'HEAD'])).toBe(c1);
+
+    // Verify in-place checkout bumps mtime
+    const stale = new Date(Date.now() - 600_000);
+    await fs.utimes(recovered.worktreePath, stale, stale);
+    const updated = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'concurrent',
+      prNumber: 7,
+      headSha: c2,
+      remoteUrl: bareRemote,
+    });
+    const stat = await fs.stat(updated.worktreePath);
+    expect(Date.now() - stat.mtimeMs).toBeLessThan(30_000);
+
+    // Verify internal active tracking prevents GC from deleting an in-flight worktree
+    await fs.utimes(updated.worktreePath, stale, stale);
+    let gcDuringCheckout!: Promise<{ removedPaths: string[]; keptCount: number }>;
+    let releaseGit!: () => void;
+    const gitBlocked = new Promise<void>((resolve) => {
+      releaseGit = resolve;
+    });
+    const origHasCommit = (manager as unknown as { hasCommit: (r: string, s: string) => Promise<boolean> }).hasCommit.bind(manager);
+    let blockedOnce = false;
+    (manager as unknown as { hasCommit: (r: string, s: string) => Promise<boolean> }).hasCommit = async (r, s) => {
+      if (!blockedOnce) {
+        blockedOnce = true;
+        gcDuringCheckout = manager.gcWorktrees({ maxAgeMs: 1000, nowMs: Date.now() });
+        await gitBlocked;
+      }
+      return origHasCommit(r, s);
+    };
+
+    const inFlight = manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'concurrent',
+      prNumber: 7,
+      headSha: c1,
+      remoteUrl: bareRemote,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    releaseGit();
+    const [, gcRes] = await Promise.all([inFlight, gcDuringCheckout]);
+    expect(gcRes.removedPaths).toEqual([]);
+  });
+
+  it('falls through on local mirror fetch failure and passes --unshallow for shallow bare repos', async () => {
+    const calls: string[][] = [];
+    const bareRepoDir = path.join(homeDir, 'repos', 'acme--shallow.git');
+    await fs.mkdir(bareRepoDir, { recursive: true });
+    await fs.writeFile(path.join(bareRepoDir, 'HEAD'), 'ref: refs/heads/main\n');
+    await fs.writeFile(path.join(bareRepoDir, 'shallow'), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n');
+
+    const sha = '1111111111111111111111111111111111111111';
+    let remoteUnshallowSeen = false;
+    let commitReady = false;
+    const manager = new WorktreeManager({
+      homeDir,
+      execFileFn: async (_file, args) => {
+        calls.push(args);
+        if (args.includes('cat-file')) {
+          if (args.includes(localRepoPath) || commitReady) {
+            return { stdout: '', stderr: '' };
+          }
+          throw new Error('missing commit');
+        }
+        if (args.includes('fetch') && args.includes('refs/local-mirror/*')) {
+          throw new Error('unborn local mirror conflict');
+        }
+        if (args.includes('fetch') && args.includes('--unshallow')) {
+          remoteUnshallowSeen = true;
+          commitReady = true;
+          return { stdout: '', stderr: '' };
+        }
+        if (args.includes('fetch')) {
+          throw new Error('shallow fetch incomplete');
+        }
+        return { stdout: '', stderr: '' };
+      },
+    });
+    const localRepoPath = '/mock/local/repo';
+
+    await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'shallow',
+      prNumber: 9,
+      headSha: sha,
+      localRepoPath,
+    });
+    expect(remoteUnshallowSeen).toBe(true);
+    expect(calls.some((a) => a.includes('worktree') && a.includes('add'))).toBe(true);
   });
 });

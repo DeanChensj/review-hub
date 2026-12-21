@@ -10,14 +10,17 @@ import {
 } from '@review-hub/shared';
 import { z } from 'zod';
 import { saveConfig } from '../config.js';
-import { computeDeltaStatus } from '../core/delta.js';
+import { computeDeltaStatus, shasMatch } from '../core/delta.js';
 import { assertValidGitRef, computeWorkspaceId } from '../local/git.js';
 import {
+  assertNoActiveReviewJob,
+  decodeRouteParam,
   HttpError,
   readJsonBody,
   RouteContext,
   runTrackedJob,
   sendJson,
+  withConfigMutationLock,
 } from './context.js';
 
 const WORKSPACE_ID_REGEX = /^[0-9a-f]{12}$/;
@@ -165,7 +168,7 @@ async function resolveWorkspacePath(
   ctx: RouteContext,
   rawWorkspaceId: string,
 ): Promise<string> {
-  const workspaceId = decodeURIComponent(rawWorkspaceId);
+  const workspaceId = decodeRouteParam(rawWorkspaceId);
   if (!WORKSPACE_ID_REGEX.test(workspaceId)) {
     throw new HttpError(400, `Invalid workspaceId '${workspaceId}'`);
   }
@@ -209,8 +212,11 @@ export async function handleLocalRoutes(
       throw new HttpError(400, err instanceof Error ? err.message : String(err));
     }
 
-    const exists = ctx.config.localRepos.some((p) => p === canonicalPath);
-    if (!exists) {
+    await withConfigMutationLock(ctx, async () => {
+      const exists = ctx.config.localRepos.some((p) => p === canonicalPath);
+      if (exists) {
+        return;
+      }
       if (ctx.config.localRepos.length >= MAX_LOCAL_REPOS) {
         throw new HttpError(
           400,
@@ -223,7 +229,7 @@ export async function handleLocalRoutes(
         ctx.configHomeDir,
       );
       ctx.config.localRepos = nextLocalRepos;
-    }
+    });
 
     const [targets, pinnedIds] = await Promise.all([
       refreshLocalWorkspaceIndex(ctx),
@@ -241,36 +247,41 @@ export async function handleLocalRoutes(
 
   const removeRepoMatch = /^\/api\/local\/repos\/([^/]+)$/.exec(pathname);
   if (method === 'DELETE' && removeRepoMatch?.[1]) {
-    const workspaceId = decodeURIComponent(removeRepoMatch[1]);
+    const workspaceId = decodeRouteParam(removeRepoMatch[1]);
     if (!WORKSPACE_ID_REGEX.test(workspaceId)) {
       throw new HttpError(400, `Invalid workspaceId '${workspaceId}'`);
     }
 
-    let removed: string | null = null;
-    const nextLocalRepos: string[] = [];
-    for (const configuredPath of ctx.config.localRepos) {
-      let id: string | null = null;
-      try {
-        id = computeWorkspaceId(await ctx.localGit.resolveGitRepoRoot(configuredPath));
-      } catch {
-        id = computeWorkspaceId(configuredPath);
+    const removed = await withConfigMutationLock(ctx, async () => {
+      let found: string | null = null;
+      const nextLocalRepos: string[] = [];
+      for (const configuredPath of ctx.config.localRepos) {
+        let id: string | null = null;
+        try {
+          id = computeWorkspaceId(
+            await ctx.localGit.resolveGitRepoRoot(configuredPath),
+          );
+        } catch {
+          id = computeWorkspaceId(configuredPath);
+        }
+        if (id === workspaceId) {
+          found = configuredPath;
+        } else {
+          nextLocalRepos.push(configuredPath);
+        }
       }
-      if (id === workspaceId) {
-        removed = configuredPath;
-      } else {
-        nextLocalRepos.push(configuredPath);
+
+      if (!found) {
+        throw new HttpError(404, `Pinned local repo '${workspaceId}' not found`);
       }
-    }
 
-    if (!removed) {
-      throw new HttpError(404, `Pinned local repo '${workspaceId}' not found`);
-    }
-
-    await saveConfig(
-      { ...ctx.config, localRepos: nextLocalRepos },
-      ctx.configHomeDir,
-    );
-    ctx.config.localRepos = nextLocalRepos;
+      await saveConfig(
+        { ...ctx.config, localRepos: nextLocalRepos },
+        ctx.configHomeDir,
+      );
+      ctx.config.localRepos = nextLocalRepos;
+      return found;
+    });
     await refreshLocalWorkspaceIndex(ctx);
 
     sendJson(res, 200, {
@@ -432,11 +443,13 @@ export async function handleLocalRoutes(
     if (diff.files.length === 0) {
       throw new HttpError(400, 'No local changes to review');
     }
+    assertNoActiveReviewJob(ctx, target.id);
 
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
     ctx.activeJobs.set(jobId, {
       controller,
+      sessionIds: new Set<string>(),
       prId: target.id,
       kind: 'review',
       startedAt: new Date().toISOString(),
@@ -473,17 +486,19 @@ export async function handleLocalRoutes(
         `No prior review recorded for ${target.id}. Run an initial review first.`,
       );
     }
-    if (fromSha.toLowerCase() === target.snapshotId.toLowerCase()) {
+    if (shasMatch(fromSha, target.snapshotId)) {
       throw new HttpError(
         400,
         `Local workspace ${target.repoName} (${target.branch}) has no changes since last review.`,
       );
     }
+    assertNoActiveReviewJob(ctx, target.id);
 
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
     ctx.activeJobs.set(jobId, {
       controller,
+      sessionIds: new Set<string>(),
       prId: target.id,
       kind: 'verify',
       startedAt: new Date().toISOString(),
@@ -520,11 +535,13 @@ export async function handleLocalRoutes(
     if (diff.files.length === 0) {
       throw new HttpError(400, 'No local changes to review');
     }
+    assertNoActiveReviewJob(ctx, target.id);
 
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
     ctx.activeJobs.set(jobId, {
       controller,
+      sessionIds: new Set<string>(),
       prId: target.id,
       kind: 'crosscheck',
       startedAt: new Date().toISOString(),

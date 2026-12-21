@@ -315,4 +315,73 @@ process.stdin.on('end', () => {
     }
     expect(events.some((e) => e.type === 'error')).toBe(true);
   });
+
+  it('catches synchronous spawn errors and closes queue cleanly', async () => {
+    const driver = new CodexHarnessDriver({
+      command: 'codex',
+      spawnFn: () => {
+        throw new Error('spawn ENOENT sync');
+      },
+    });
+
+    const events: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Test',
+      readOnly: true,
+    })) {
+      events.push(ev);
+    }
+    expect(events).toEqual([{ type: 'error', error: 'spawn ENOENT sync' }]);
+  });
+
+  it('treats ev.type="error" as non-terminal when turn.completed follows, and fails if exit lacks turn.completed', async () => {
+    const reconnectScript = path.join(tmpDir, 'mock-codex-reconnect.mjs');
+    await fs.writeFile(
+      reconnectScript,
+      `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'error', message: 'Reconnecting... 1/5' }));
+  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Recovered answer' } }));
+  console.log(JSON.stringify({ type: 'turn.completed' }));
+  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Ignored post-terminal' } }));
+});
+`,
+      'utf8',
+    );
+    const recoverDriver = new CodexHarnessDriver({
+      spawnFn: (_cmd, _args, opts) => spawn(process.execPath, [reconnectScript], opts),
+    });
+    const recoveredEvents: HarnessEvent[] = [];
+    for await (const ev of recoverDriver.startSession({ cwd: tmpDir, prompt: 'Hi', readOnly: true })) {
+      recoveredEvents.push(ev);
+    }
+    expect(recoveredEvents.some((e) => e.type === 'error')).toBe(false);
+    expect(recoveredEvents.find((e) => e.type === 'done')).toEqual({
+      type: 'done',
+      fullText: 'Recovered answer',
+      stopReason: 'end_turn',
+    });
+
+    const errorOnlyScript = path.join(tmpDir, 'mock-codex-error-only.mjs');
+    await fs.writeFile(
+      errorOnlyScript,
+      `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'error', message: 'Connection lost' }));
+});
+`,
+      'utf8',
+    );
+    const errorOnlyDriver = new CodexHarnessDriver({
+      spawnFn: (_cmd, _args, opts) => spawn(process.execPath, [errorOnlyScript], opts),
+    });
+    const errorOnlyEvents: HarnessEvent[] = [];
+    for await (const ev of errorOnlyDriver.startSession({ cwd: tmpDir, prompt: 'Hi', readOnly: true })) {
+      errorOnlyEvents.push(ev);
+    }
+    expect(errorOnlyEvents).toEqual([{ type: 'error', error: 'Connection lost' }]);
+  });
 });

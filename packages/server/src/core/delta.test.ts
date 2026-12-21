@@ -13,6 +13,7 @@ import {
   computeDeltaStatus,
   DeltaVerifier,
   hasExternalReviewDelta,
+  shasMatch,
 } from './delta.js';
 import { WorktreeManager } from './worktree.js';
 
@@ -49,6 +50,19 @@ describe('Delta Verify Fixes', () => {
   afterEach(async () => {
     store.close();
     await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('matches SHAs case-insensitively with prefix support and safe empty handling', () => {
+    const full = 'abcdef0123456789abcdef0123456789abcdef01';
+    expect(shasMatch(full, full.toUpperCase())).toBe(true);
+    expect(shasMatch(full.slice(0, 7), full)).toBe(true);
+    expect(shasMatch(full, full.slice(0, 7).toUpperCase())).toBe(true);
+    expect(shasMatch(` ${full.slice(0, 8)} `, full)).toBe(true);
+    expect(shasMatch('abcdef0', 'abcdef1')).toBe(false);
+    expect(shasMatch('abcdef0', '1234567890')).toBe(false);
+    expect(shasMatch('', full)).toBe(false);
+    expect(shasMatch(full, '   ')).toBe(false);
+    expect(shasMatch('', '')).toBe(false);
   });
 
   it('computes delta status based on lastReviewedSha and headSha', () => {
@@ -510,7 +524,7 @@ describe('Delta Verify Fixes', () => {
     expect(res2.resolveThreadIds).toEqual(['TH_UNRESOLVED']);
   });
 
-  it('falls back to startSession when sendFollowUp fails and advances lastReviewedSha without actionPlan', async () => {
+  it('falls back to startSession when sendFollowUp fails and does not advance lastReviewedSha without actionPlan', async () => {
     const forge: ForgeProvider = {
       name: 'github',
       async checkAuth() {
@@ -659,7 +673,7 @@ describe('Delta Verify Fixes', () => {
     expect(thrownFallback.warnings.some((w) => w.includes('Prior session resume failed'))).toBe(
       true,
     );
-    expect(store.getPrState('github:acme/app#8')?.lastReviewedSha).toBe(sha2);
+    expect(store.getPrState('github:acme/app#8')?.lastReviewedSha).toBe(sha1);
 
     // Also cover sendFollowUp yielding an explicit error event
     followUpMode = 'error_event';
@@ -674,6 +688,161 @@ describe('Delta Verify Fixes', () => {
     expect(errEventFallback.warnings.some((w) => w.includes('resume handle not found'))).toBe(
       true,
     );
-    expect(store.getPrState('github:acme/app#8')?.lastReviewedSha).toBe(sha2);
+    expect(store.getPrState('github:acme/app#8')?.lastReviewedSha).toBe(sha1);
+  });
+
+  it('validates baseSha upfront, matches short SHA prefixes, filters resumable sessions, and uses viewerReviewedSha fallback', async () => {
+    let seenFollowUpSession: string | null = null;
+    const forge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'tester', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'External delta PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/ext-delta',
+          baseSha: sha1,
+          headSha: sha2,
+          additions: 1,
+          deletions: 1,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'CHANGES_REQUESTED',
+          viewerReviewedSha: sha1,
+          createdAt: '2026-12-18T00:00:00Z',
+          updatedAt: '2026-12-18T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_9',
+          commitsCount: 2,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: sha1,
+          headSha: sha2,
+          rawDiff: '',
+          files: [],
+        };
+      },
+      async getCommitRangeDiff(owner, repo, base, head) {
+        return {
+          prId: `github:${owner}/${repo}#9`,
+          baseSha: base,
+          headSha: head,
+          rawDiff: 'diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n-export const a = 1;\n+export const a = 2;',
+          files: [
+            { path: 'a.ts', status: 'modified', additions: 1, deletions: 1, isBinary: false, patch: '' },
+          ],
+        };
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('unused');
+      },
+      async publishReview() {
+        throw new Error('unused');
+      },
+      async resolveReviewThread() {},
+      parsePrUrl() {
+        return null;
+      },
+    };
+
+    const driver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.5.17' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: 'ext-fresh' };
+        yield {
+          type: 'text_delta',
+          delta: 'OK\n```json:review_action_plan\n{"verdict":"LGTM","risk":"Low","summary":"OK","draft_comments":[]}\n```',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(opts): AsyncIterable<HarnessEvent> {
+        seenFollowUpSession = opts.sessionId;
+        yield {
+          type: 'text_delta',
+          delta: 'OK\n```json:review_action_plan\n{"verdict":"LGTM","risk":"Low","summary":"OK","draft_comments":[]}\n```',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+    };
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(driver);
+    const verifier = new DeltaVerifier({
+      forge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-home-3') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/app': localRepo },
+        watchedRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: ['AGENTS.md'],
+        discoverLocalContext: false,
+      },
+    });
+
+    await expect(
+      verifier.verifyFixes({ owner: 'acme', repo: 'app', number: 9, baseSha: 'not-a-sha!' }),
+    ).rejects.toThrow(/Invalid baseSha/);
+
+    await expect(
+      verifier.verifyFixes({ owner: 'acme', repo: 'app', number: 9, baseSha: sha2.slice(0, 7) }),
+    ).rejects.toThrow(/no new commits to verify/);
+
+    // Failed and chat sessions must be skipped; only completed non-chat sessions resume.
+    store.createSession({
+      prId: 'github:acme/app#9',
+      headSha: sha1,
+      harnessId: 'agy',
+      externalSessionId: 'ext-good',
+      mode: 'full',
+      status: 'completed',
+    });
+    store.createSession({
+      prId: 'github:acme/app#9',
+      headSha: sha1,
+      harnessId: 'agy',
+      externalSessionId: 'ext-failed',
+      mode: 'full',
+      status: 'failed',
+    });
+    store.createSession({
+      prId: 'github:acme/app#9',
+      headSha: sha1,
+      harnessId: 'agy',
+      externalSessionId: 'ext-chat',
+      mode: 'chat',
+      status: 'completed',
+    });
+
+    const res = await verifier.verifyFixes({ owner: 'acme', repo: 'app', number: 9, harnessId: 'agy' });
+    expect(res.fromSha).toBe(sha1);
+    expect(seenFollowUpSession).toBe('ext-good');
   });
 });

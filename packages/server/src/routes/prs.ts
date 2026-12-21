@@ -10,7 +10,11 @@ import {
   type ReviewCapabilities,
 } from '@review-hub/shared';
 import { z } from 'zod';
-import { computeDeltaStatus, hasExternalReviewDelta } from '../core/delta.js';
+import {
+  computeDeltaStatus,
+  hasExternalReviewDelta,
+  shasMatch,
+} from '../core/delta.js';
 import {
   appendDegradedThreadsToBody,
   partitionThreadsAgainstDiff,
@@ -21,6 +25,7 @@ import {
 } from '../forge/provider.js';
 import type { ReviewHubStore } from '../store/db.js';
 import {
+  assertNoActiveReviewJob,
   HttpError,
   parsePrRouteParams,
   readJsonBody,
@@ -284,11 +289,13 @@ export async function handlePrRoutes(
   }
 
   if (action === 'review') {
+    assertNoActiveReviewJob(ctx, prId);
     const body = TriggerReviewSchema.parse(await readJsonBody(req));
     const [pr, auth] = await Promise.all([
       ctx.forge.getPullRequest(owner, repo, number).catch(() => null),
       ctx.forge.checkAuth().catch(() => null),
     ]);
+    assertNoActiveReviewJob(ctx, prId);
     const isAuthoredByMe = Boolean(
       pr &&
         auth?.username &&
@@ -299,6 +306,7 @@ export async function handlePrRoutes(
     const controller = new AbortController();
     ctx.activeJobs.set(jobId, {
       controller,
+      sessionIds: new Set<string>(),
       prId,
       kind: 'review',
       startedAt: new Date().toISOString(),
@@ -351,11 +359,14 @@ export async function handlePrRoutes(
   }
 
   if (action === 'crosscheck') {
+    assertNoActiveReviewJob(ctx, prId);
     const body = CrossCheckSchema.parse(await readJsonBody(req));
+    assertNoActiveReviewJob(ctx, prId);
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
     ctx.activeJobs.set(jobId, {
       controller,
+      sessionIds: new Set<string>(),
       prId,
       kind: 'crosscheck',
       startedAt: new Date().toISOString(),
@@ -385,6 +396,7 @@ export async function handlePrRoutes(
   }
 
   if (action === 'verify-fixes') {
+    assertNoActiveReviewJob(ctx, prId);
     const body = VerifyFixesSchema.parse(await readJsonBody(req));
     const localState = ctx.store.getPrState(prId);
     const pr = await ctx.forge.getPullRequest(owner, repo, number);
@@ -398,17 +410,19 @@ export async function handlePrRoutes(
         `No last_reviewed_sha recorded for ${prId}. Run an initial review first or provide baseSha.`,
       );
     }
-    if (fromSha.toLowerCase() === pr.headSha.toLowerCase()) {
+    if (shasMatch(fromSha, pr.headSha)) {
       throw new HttpError(
         400,
         `PR ${prId} has no new commits since ${fromSha.slice(0, 7)}.`,
       );
     }
+    assertNoActiveReviewJob(ctx, prId);
 
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
     ctx.activeJobs.set(jobId, {
       controller,
+      sessionIds: new Set<string>(),
       prId,
       kind: 'verify',
       startedAt: new Date().toISOString(),

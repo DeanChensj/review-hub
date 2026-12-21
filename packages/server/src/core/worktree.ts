@@ -69,6 +69,53 @@ export class WorktreeManager {
   private readonly host: string;
   private readonly execFileFn: ExecFileFn;
   private readonly getAuthToken?: () => Promise<string | null>;
+  private readonly bareRepoLocks = new Map<string, Promise<void>>();
+  private readonly worktreeLocks = new Map<string, Promise<void>>();
+  private readonly activeWorktreeOps = new Map<string, number>();
+
+  private async withLock<T>(
+    lockMap: Map<string, Promise<void>>,
+    key: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const resolvedKey = path.resolve(key);
+    const prev = lockMap.get(resolvedKey) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => current);
+    lockMap.set(resolvedKey, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (lockMap.get(resolvedKey) === tail) {
+        lockMap.delete(resolvedKey);
+      }
+    }
+  }
+
+  private markWorktreeActive(worktreePath: string): () => void {
+    const resolved = path.resolve(worktreePath);
+    this.activeWorktreeOps.set(
+      resolved,
+      (this.activeWorktreeOps.get(resolved) ?? 0) + 1,
+    );
+    return () => {
+      const next = (this.activeWorktreeOps.get(resolved) ?? 1) - 1;
+      if (next <= 0) {
+        this.activeWorktreeOps.delete(resolved);
+      } else {
+        this.activeWorktreeOps.set(resolved, next);
+      }
+    };
+  }
+
+  private isWorktreeActive(worktreePath: string): boolean {
+    return (this.activeWorktreeOps.get(path.resolve(worktreePath)) ?? 0) > 0;
+  }
 
   constructor(opts: WorktreeManagerOptions = {}) {
     this.homeDir = getReviewHubHome(opts.homeDir);
@@ -192,230 +239,271 @@ export class WorktreeManager {
 
     const bareRepoPath = this.getBareRepoPath(owner, repo);
     const worktreePath = this.getWorktreePath(owner, repo, prNumber);
+    const releaseActive = this.markWorktreeActive(worktreePath);
 
-    // Fast path: existing detached worktree already at the exact PR head SHA.
-    if (await this.pathExists(worktreePath)) {
-      const currentSha = await this.getCurrentHeadSha(worktreePath);
-      const normalizedTarget = headSha.toLowerCase();
-      if (
-        currentSha &&
-        (currentSha.toLowerCase() === normalizedTarget ||
-          currentSha.toLowerCase().startsWith(normalizedTarget))
-      ) {
-        const now = new Date();
-        await fs.utimes(worktreePath, now, now).catch(() => undefined);
-        return {
-          worktreePath,
-          bareRepoPath,
-          headSha: currentSha,
-          reused: true,
-          source: 'existing',
-        };
-      }
-    }
+    try {
+      return await this.withLock(this.bareRepoLocks, bareRepoPath, () =>
+        this.withLock(this.worktreeLocks, worktreePath, async () => {
+          // Fast path: existing detached worktree already at the exact PR head SHA.
+          if (await this.pathExists(worktreePath)) {
+            const currentSha = await this.getCurrentHeadSha(worktreePath);
+            const normalizedTarget = headSha.toLowerCase();
+            if (
+              currentSha &&
+              (currentSha.toLowerCase() === normalizedTarget ||
+                currentSha.toLowerCase().startsWith(normalizedTarget))
+            ) {
+              const now = new Date();
+              await fs.utimes(worktreePath, now, now).catch(() => undefined);
+              return {
+                worktreePath,
+                bareRepoPath,
+                headSha: currentSha,
+                reused: true,
+                source: 'existing',
+              };
+            }
+          }
 
-    await this.ensureBareRepo(bareRepoPath);
+          await this.ensureBareRepo(bareRepoPath);
 
-    let commitReady = await this.hasCommit(bareRepoPath, headSha);
-    let source: EnsurePrWorktreeResult['source'] = commitReady
-      ? 'cache'
-      : 'remote';
+          let commitReady = await this.hasCommit(bareRepoPath, headSha);
+          let source: EnsurePrWorktreeResult['source'] = commitReady
+            ? 'cache'
+            : 'remote';
 
-    if (!commitReady && input.localRepoPath) {
-      const localHasCommit = await this.hasCommit(input.localRepoPath, headSha);
-      if (localHasCommit) {
-        // Fetch read-only from the user's local repo into our managed bare cache.
-        await this.git([
-          '-C',
-          bareRepoPath,
-          'fetch',
-          '--no-tags',
-          '--force',
-          input.localRepoPath,
-          'refs/heads/*:refs/local-mirror/*',
-          'HEAD:refs/local-mirror/HEAD',
-        ]);
-        commitReady = await this.hasCommit(bareRepoPath, headSha);
-        if (!commitReady) {
-          await this.git([
-            '-C',
-            bareRepoPath,
-            'fetch',
-            '--no-tags',
-            '--force',
-            input.localRepoPath,
-            headSha,
-          ]).catch(() => undefined);
-          commitReady = await this.hasCommit(bareRepoPath, headSha);
-        }
-        if (commitReady) {
-          source = 'local';
-        }
-      }
-    }
+          if (!commitReady && input.localRepoPath) {
+            const localHasCommit = await this.hasCommit(
+              input.localRepoPath,
+              headSha,
+            );
+            if (localHasCommit) {
+              // Fetch read-only from the user's local repo into our managed bare cache.
+              try {
+                await this.git([
+                  '-C',
+                  bareRepoPath,
+                  'fetch',
+                  '--no-tags',
+                  '--force',
+                  input.localRepoPath,
+                  'refs/heads/*:refs/local-mirror/*',
+                  'HEAD:refs/local-mirror/HEAD',
+                ]);
+              } catch {
+                // Unborn HEAD or ref conflict in local mirror should fall through cleanly.
+              }
+              commitReady = await this.hasCommit(bareRepoPath, headSha);
+              if (!commitReady) {
+                await this.git([
+                  '-C',
+                  bareRepoPath,
+                  'fetch',
+                  '--no-tags',
+                  '--force',
+                  input.localRepoPath,
+                  headSha,
+                ]).catch(() => undefined);
+                commitReady = await this.hasCommit(bareRepoPath, headSha);
+              }
+              if (commitReady) {
+                source = 'local';
+              }
+            }
+          }
 
-    if (!commitReady) {
-      const remoteUrl =
-        input.remoteUrl ?? `https://${this.host}/${owner}/${repo}.git`;
-      const prRef = `refs/pull/${prNumber}/head`;
-      try {
-        await this.git(
-          [
-            '-C',
-            bareRepoPath,
-            'fetch',
-            '--no-tags',
-            '--force',
-            '--depth=1',
-            remoteUrl,
-            `${prRef}:refs/remotes/pr/${prNumber}`,
-          ],
-          { withAuth: true, remoteUrl },
-        );
-      } catch {
-        // Fallback below when remote doesn't expose PR refs or rejects shallow fetch
-      }
+          if (!commitReady) {
+            const remoteUrl =
+              input.remoteUrl ?? `https://${this.host}/${owner}/${repo}.git`;
+            const prRef = `refs/pull/${prNumber}/head`;
+            try {
+              await this.git(
+                [
+                  '-C',
+                  bareRepoPath,
+                  'fetch',
+                  '--no-tags',
+                  '--force',
+                  '--depth=1',
+                  remoteUrl,
+                  `${prRef}:refs/remotes/pr/${prNumber}`,
+                ],
+                { withAuth: true, remoteUrl },
+              );
+            } catch {
+              // Fallback below when remote doesn't expose PR refs or rejects shallow fetch
+            }
 
-      commitReady = await this.hasCommit(bareRepoPath, headSha);
-      if (!commitReady) {
-        try {
-          await this.git(
-            [
+            commitReady = await this.hasCommit(bareRepoPath, headSha);
+            if (!commitReady) {
+              const isShallow = await this.pathExists(
+                path.join(bareRepoPath, 'shallow'),
+              );
+              try {
+                await this.git(
+                  [
+                    '-C',
+                    bareRepoPath,
+                    'fetch',
+                    '--no-tags',
+                    '--force',
+                    ...(isShallow ? ['--unshallow'] : []),
+                    remoteUrl,
+                    `${prRef}:refs/remotes/pr/${prNumber}`,
+                  ],
+                  { withAuth: true, remoteUrl },
+                );
+              } catch {
+                // Fallback when remote doesn't expose GitHub PR refs (e.g. local bare mirror or direct SHA fetch).
+                await this.git(
+                  [
+                    '-C',
+                    bareRepoPath,
+                    'fetch',
+                    '--no-tags',
+                    '--force',
+                    remoteUrl,
+                    'refs/heads/*:refs/remotes/origin/*',
+                    'HEAD:refs/remotes/origin/HEAD',
+                  ],
+                  { withAuth: true, remoteUrl },
+                ).catch(() => undefined);
+              }
+              commitReady = await this.hasCommit(bareRepoPath, headSha);
+            }
+
+            if (!commitReady) {
+              await this.git(
+                [
+                  '-C',
+                  bareRepoPath,
+                  'fetch',
+                  '--no-tags',
+                  '--force',
+                  remoteUrl,
+                  headSha,
+                ],
+                { withAuth: true, remoteUrl },
+              );
+              commitReady = await this.hasCommit(bareRepoPath, headSha);
+            }
+            source = 'remote';
+          }
+
+          if (!commitReady) {
+            throw new Error(
+              `Commit ${headSha} could not be fetched for ${owner}/${repo}#${prNumber}`,
+            );
+          }
+
+          await fs.mkdir(path.dirname(worktreePath), {
+            recursive: true,
+            mode: 0o700,
+          });
+
+          const recreateWorktree = async (): Promise<void> => {
+            await fs.rm(worktreePath, { recursive: true, force: true });
+            await this.git(['-C', bareRepoPath, 'worktree', 'prune']);
+            await this.git([
               '-C',
               bareRepoPath,
-              'fetch',
-              '--no-tags',
+              'worktree',
+              'add',
+              '--detach',
               '--force',
-              remoteUrl,
-              `${prRef}:refs/remotes/pr/${prNumber}`,
-            ],
-            { withAuth: true, remoteUrl },
-          );
-        } catch {
-          // Fallback when remote doesn't expose GitHub PR refs (e.g. local bare mirror or direct SHA fetch).
-          await this.git(
-            [
+              worktreePath,
+              headSha,
+            ]);
+          };
+
+          if (await this.pathExists(worktreePath)) {
+            const gitMarker = path.join(worktreePath, '.git');
+            if (await this.pathExists(gitMarker)) {
+              try {
+                await this.git([
+                  '-C',
+                  worktreePath,
+                  'checkout',
+                  '--detach',
+                  '--force',
+                  headSha,
+                ]);
+                await this.git(['-C', worktreePath, 'clean', '-fdq']);
+                const now = new Date();
+                await fs.utimes(worktreePath, now, now).catch(() => undefined);
+              } catch {
+                await recreateWorktree();
+              }
+            } else {
+              await recreateWorktree();
+            }
+          } else {
+            await this.git(['-C', bareRepoPath, 'worktree', 'prune']);
+            await this.git([
               '-C',
               bareRepoPath,
-              'fetch',
-              '--no-tags',
+              'worktree',
+              'add',
+              '--detach',
               '--force',
-              remoteUrl,
-              'refs/heads/*:refs/remotes/origin/*',
-              'HEAD:refs/remotes/origin/HEAD',
-            ],
-            { withAuth: true, remoteUrl },
-          ).catch(() => undefined);
-        }
-        commitReady = await this.hasCommit(bareRepoPath, headSha);
-      }
+              worktreePath,
+              headSha,
+            ]);
+          }
 
-      if (!commitReady) {
-        await this.git(
-          [
-            '-C',
+          return {
+            worktreePath,
             bareRepoPath,
-            'fetch',
-            '--no-tags',
-            '--force',
-            remoteUrl,
             headSha,
-          ],
-          { withAuth: true, remoteUrl },
-        );
-        commitReady = await this.hasCommit(bareRepoPath, headSha);
-      }
-      source = 'remote';
-    }
-
-    if (!commitReady) {
-      throw new Error(
-        `Commit ${headSha} could not be fetched for ${owner}/${repo}#${prNumber}`,
+            reused: false,
+            source,
+          };
+        }),
       );
+    } finally {
+      releaseActive();
     }
-
-    await fs.mkdir(path.dirname(worktreePath), { recursive: true, mode: 0o700 });
-
-    if (await this.pathExists(worktreePath)) {
-      const gitMarker = path.join(worktreePath, '.git');
-      if (await this.pathExists(gitMarker)) {
-        await this.git([
-          '-C',
-          worktreePath,
-          'checkout',
-          '--detach',
-          '--force',
-          headSha,
-        ]);
-        await this.git(['-C', worktreePath, 'clean', '-fdq']);
-      } else {
-        await fs.rm(worktreePath, { recursive: true, force: true });
-        await this.git(['-C', bareRepoPath, 'worktree', 'prune']);
-        await this.git([
-          '-C',
-          bareRepoPath,
-          'worktree',
-          'add',
-          '--detach',
-          '--force',
-          worktreePath,
-          headSha,
-        ]);
-      }
-    } else {
-      await this.git(['-C', bareRepoPath, 'worktree', 'prune']);
-      await this.git([
-        '-C',
-        bareRepoPath,
-        'worktree',
-        'add',
-        '--detach',
-        '--force',
-        worktreePath,
-        headSha,
-      ]);
-    }
-
-    return {
-      worktreePath,
-      bareRepoPath,
-      headSha,
-      reused: false,
-      source,
-    };
   }
 
   async removePrWorktree(
     owner: string,
     repo: string,
     prNumber: number,
+    opts?: { shouldSkip?: () => boolean },
   ): Promise<boolean> {
     const bareRepoPath = this.getBareRepoPath(owner, repo);
     const worktreePath = this.getWorktreePath(owner, repo, prNumber);
 
-    if (!(await this.pathExists(worktreePath))) {
-      return false;
-    }
+    return this.withLock(this.bareRepoLocks, bareRepoPath, () =>
+      this.withLock(this.worktreeLocks, worktreePath, async () => {
+        if (opts?.shouldSkip?.()) {
+          return false;
+        }
+        if (!(await this.pathExists(worktreePath))) {
+          return false;
+        }
 
-    if (await this.pathExists(bareRepoPath)) {
-      await this.git([
-        '-C',
-        bareRepoPath,
-        'worktree',
-        'remove',
-        '--force',
-        worktreePath,
-      ]).catch(async () => {
-        await fs.rm(worktreePath, { recursive: true, force: true });
-      });
-      await this.git(['-C', bareRepoPath, 'worktree', 'prune']).catch(
-        () => undefined,
-      );
-    } else {
-      await fs.rm(worktreePath, { recursive: true, force: true });
-    }
+        if (await this.pathExists(bareRepoPath)) {
+          await this.git([
+            '-C',
+            bareRepoPath,
+            'worktree',
+            'remove',
+            '--force',
+            worktreePath,
+          ]).catch(async () => {
+            await fs.rm(worktreePath, { recursive: true, force: true });
+          });
+          await this.git(['-C', bareRepoPath, 'worktree', 'prune']).catch(
+            () => undefined,
+          );
+        } else {
+          await fs.rm(worktreePath, { recursive: true, force: true });
+        }
 
-    return true;
+        return true;
+      }),
+    );
   }
 
   async listWorktrees(): Promise<ManagedWorktreeInfo[]> {
@@ -477,6 +565,7 @@ export class WorktreeManager {
     const isProtected = (item: ManagedWorktreeInfo): boolean => {
       const resolved = path.resolve(item.path);
       return (
+        this.isWorktreeActive(resolved) ||
         protectedResolved.has(resolved) ||
         Boolean(opts.isProtectedPath?.(resolved))
       );
@@ -506,7 +595,8 @@ export class WorktreeManager {
 
     const removedPaths: string[] = [];
     for (const item of toRemove) {
-      // Re-check live protection right before deletion to close the async listWorktrees() race window.
+      // Re-check live protection right before deletion to close the async listWorktrees() race window
+      // and again inside bareRepoLocks + worktreeLocks to close the lock-wait TOCTOU window.
       if (isProtected(item)) {
         continue;
       }
@@ -514,6 +604,7 @@ export class WorktreeManager {
         item.owner,
         item.repo,
         item.prNumber,
+        { shouldSkip: () => isProtected(item) },
       );
       if (removed) {
         removedPaths.push(item.path);

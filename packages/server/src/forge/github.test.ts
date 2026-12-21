@@ -1194,4 +1194,111 @@ describe('GitHubForgeProvider', () => {
       },
     ]);
   });
+
+  it('isolates per-thread resolve failures after publish, guards empty REQUEST_CHANGES, and notes cleared pending reviews', async () => {
+    let deleteCalled = false;
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+        if (body.query.includes('ViewerPendingReviews')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'reviewer1' },
+                repository: {
+                  pullRequest: {
+                    id: 'PR_NODE_77',
+                    reviews: {
+                      nodes: [
+                        { id: 'REV_OLD', author: { login: 'reviewer1' } },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+          );
+        }
+        if (body.query.includes('DeletePendingReview')) {
+          deleteCalled = true;
+          return new Response(
+            JSON.stringify({
+              data: { deletePullRequestReview: { pullRequestReview: { id: 'REV_OLD' } } },
+            }),
+          );
+        }
+        if (body.query.includes('AddPullRequestReview')) {
+          if (body.variables.input && (body.variables.input as { body?: string }).body === 'FAIL_PUBLISH') {
+            return new Response(JSON.stringify({ errors: [{ message: 'GraphQL boom' }] }));
+          }
+          return new Response(
+            JSON.stringify({
+              data: {
+                addPullRequestReview: {
+                  pullRequestReview: {
+                    id: 'REV_PUBLISHED',
+                    state: 'APPROVED',
+                    url: 'https://github.com/acme/core/pull/77#pullrequestreview-1',
+                  },
+                },
+              },
+            }),
+          );
+        }
+        if (body.query.includes('ResolveReviewThread')) {
+          if (body.variables.threadId === 'TH_BAD') {
+            return new Response(JSON.stringify({ errors: [{ message: 'already resolved' }] }));
+          }
+          return new Response(
+            JSON.stringify({
+              data: { resolveReviewThread: { thread: { id: body.variables.threadId, isResolved: true } } },
+            }),
+          );
+        }
+        throw new Error(`Unexpected query: ${body.query}`);
+      }),
+    });
+
+    await expect(
+      provider.publishReview({
+        owner: 'acme',
+        repo: 'core',
+        number: 77,
+        action: 'REQUEST_CHANGES',
+        body: '   ',
+        threads: [],
+        replaceExistingPending: true,
+      }),
+    ).rejects.toThrow(/empty REQUEST_CHANGES review/);
+    expect(deleteCalled).toBe(false);
+
+    const published = await provider.publishReview({
+      owner: 'acme',
+      repo: 'core',
+      number: 77,
+      action: 'APPROVE',
+      body: 'LGTM',
+      threads: [],
+      resolveThreadIds: ['TH_OK', 'TH_BAD'],
+      replaceExistingPending: true,
+    });
+    expect(published).toMatchObject({
+      reviewId: 'REV_PUBLISHED',
+      state: 'APPROVED',
+      resolvedThreadCount: 1,
+    });
+
+    await expect(
+      provider.publishReview({
+        owner: 'acme',
+        repo: 'core',
+        number: 77,
+        action: 'COMMENT',
+        body: 'FAIL_PUBLISH',
+        threads: [],
+        replaceExistingPending: true,
+      }),
+    ).rejects.toThrow(/previous GitHub PENDING review was cleared/);
+  });
 });

@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { makePrId } from '@review-hub/shared';
 import { z } from 'zod';
 import {
+  decodeRouteParam,
   HttpError,
   parsePrRouteParams,
   readJsonBody,
@@ -58,7 +59,7 @@ export async function handleDraftRoutes(
 
   const draftMatch = /^\/api\/drafts\/([^/]+)$/.exec(pathname);
   if (draftMatch?.[1]) {
-    const draftId = decodeURIComponent(draftMatch[1]);
+    const draftId = decodeRouteParam(draftMatch[1]);
     if (method === 'PATCH') {
       const patch = UpdateDraftBodySchema.parse(await readJsonBody(req));
       const updated = ctx.store.updateDraft(draftId, patch);

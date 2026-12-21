@@ -263,4 +263,35 @@ describe('LocalGitSource', () => {
     expect(refsRes.refs).toContain('release/v1');
     expect(refsRes.refs).not.toContain('feat/progressive');
   });
+
+  it('handles quoted untracked paths, CRLF trailing newlines, unborn staged diffs, and explicit origin/<branch> baseRef', async () => {
+    const repoDir = await initTempRepo(tmpRoot, 'special-repo');
+    await fs.writeFile(path.join(repoDir, 'crlf.txt'), 'line1\r\nline2\r\n');
+    await fs.writeFile(path.join(repoDir, 'quote"name.txt'), 'hello\n');
+    const specialRes = await source.inspectWorktree(repoDir);
+    const crlfFile = specialRes.diff.files.find((f) => f.path === 'crlf.txt');
+    expect(crlfFile?.additions).toBe(2);
+    expect(crlfFile?.patch).not.toContain('\r');
+    const quoteFile = specialRes.diff.files.find((f) => f.path === 'quote"name.txt');
+    expect(quoteFile?.status).toBe('added');
+    expect(quoteFile?.additions).toBe(1);
+
+    // Explicit --base origin/main while on branch main should not mark isDefaultBranch=true
+    const headSha = (await execFile('git', ['-C', repoDir, 'rev-parse', 'HEAD'])).stdout.trim();
+    await execFile('git', ['-C', repoDir, 'update-ref', 'refs/remotes/origin/main', headSha]);
+    const explicitBaseRes = await source.inspectWorktree(repoDir, { baseRef: 'origin/main' });
+    expect(explicitBaseRes.target.isDefaultBranch).toBe(false);
+
+    // Unborn repository with staged file uses empty tree SHA for uncommitted mode
+    const unbornDir = path.join(tmpRoot, 'unborn-staged');
+    await fs.mkdir(unbornDir, { recursive: true });
+    await execFile('git', ['init', '-b', 'main', unbornDir]);
+    await fs.writeFile(path.join(unbornDir, 'staged.ts'), 'export const s = 1;\n');
+    await execFile('git', ['-C', unbornDir, 'add', 'staged.ts']);
+    const unbornRes = await source.inspectWorktree(unbornDir, { mode: 'uncommitted' });
+    expect(unbornRes.diff.files.map((f) => f.path)).toEqual(['staged.ts']);
+    const unbornSummary = await source.inspectWorktreeSummary(unbornDir, { mode: 'uncommitted' });
+    expect(unbornSummary.changedFiles).toBe(1);
+    expect(unbornSummary.additions).toBe(1);
+  });
 });

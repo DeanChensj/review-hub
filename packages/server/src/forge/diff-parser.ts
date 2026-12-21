@@ -4,12 +4,78 @@ import type { DraftThreadInput } from './provider.js';
 function unquoteGitPath(rawPath: string): string {
   const trimmed = rawPath.trim();
   if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-    return trimmed
-      .slice(1, -1)
-      .replace(/\\"/g, '"')
-      .replace(/\\\\/g, '\\');
+    const inner = trimmed.slice(1, -1);
+    const bytes: number[] = [];
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner[i]!;
+      if (ch === '\\' && i + 1 < inner.length) {
+        const next = inner[i + 1]!;
+        if (/^[0-7]{3}$/.test(inner.slice(i + 1, i + 4))) {
+          bytes.push(Number.parseInt(inner.slice(i + 1, i + 4), 8));
+          i += 3;
+          continue;
+        }
+        i += 1;
+        switch (next) {
+          case 'a':
+            bytes.push(0x07);
+            break;
+          case 'b':
+            bytes.push(0x08);
+            break;
+          case 'f':
+            bytes.push(0x0c);
+            break;
+          case 'n':
+            bytes.push(0x0a);
+            break;
+          case 'r':
+            bytes.push(0x0d);
+            break;
+          case 't':
+            bytes.push(0x09);
+            break;
+          case 'v':
+            bytes.push(0x0b);
+            break;
+          case '\\':
+            bytes.push(0x5c);
+            break;
+          case '"':
+            bytes.push(0x22);
+            break;
+          default: {
+            const cp = inner.codePointAt(i);
+            const char = cp !== undefined ? String.fromCodePoint(cp) : next;
+            if (cp !== undefined && cp > 0xffff) {
+              i += 1;
+            }
+            const encoded = Buffer.from(char, 'utf8');
+            for (const b of encoded) bytes.push(b);
+            break;
+          }
+        }
+      } else {
+        const cp = inner.codePointAt(i);
+        const char = cp !== undefined ? String.fromCodePoint(cp) : ch;
+        if (cp !== undefined && cp > 0xffff) {
+          i += 1;
+        }
+        const encoded = Buffer.from(char, 'utf8');
+        for (const b of encoded) bytes.push(b);
+      }
+    }
+    return Buffer.from(bytes).toString('utf8');
   }
   return trimmed;
+}
+
+function stripDiffPathPrefix(rawToken: string, prefix: 'a/' | 'b/'): string | null {
+  const unquoted = unquoteGitPath(rawToken);
+  if (unquoted.startsWith(prefix)) {
+    return unquoted.slice(prefix.length);
+  }
+  return null;
 }
 
 function parseDiffGitHeader(line: string): { oldPath: string; newPath: string } | null {
@@ -19,12 +85,28 @@ function parseDiffGitHeader(line: string): { oldPath: string; newPath: string } 
   }
   const rest = line.slice(prefix.length).trim();
 
-  // Handle standard `a/<path> b/<path>` as well as quoted paths with spaces.
-  const quotedMatch = /^"a\/((?:[^"\\]|\\.)+)"\s+"b\/((?:[^"\\]|\\.)+)"$/.exec(rest);
-  if (quotedMatch?.[1] && quotedMatch[2]) {
+  // Handle all quote combinations: quoted/quoted, quoted/unquoted, unquoted/quoted, unquoted/unquoted.
+  const quotedQuoted = /^"a\/((?:[^"\\]|\\.)*)"\s+"b\/((?:[^"\\]|\\.)*)"$/.exec(rest);
+  if (quotedQuoted && quotedQuoted[1] !== undefined && quotedQuoted[2] !== undefined) {
     return {
-      oldPath: unquoteGitPath(`"${quotedMatch[1]}"`),
-      newPath: unquoteGitPath(`"${quotedMatch[2]}"`),
+      oldPath: unquoteGitPath(`"${quotedQuoted[1]}"`),
+      newPath: unquoteGitPath(`"${quotedQuoted[2]}"`),
+    };
+  }
+
+  const quotedUnquoted = /^"a\/((?:[^"\\]|\\.)*)"\s+b\/(.+)$/.exec(rest);
+  if (quotedUnquoted && quotedUnquoted[1] !== undefined && quotedUnquoted[2] !== undefined) {
+    return {
+      oldPath: unquoteGitPath(`"${quotedUnquoted[1]}"`),
+      newPath: unquoteGitPath(quotedUnquoted[2]),
+    };
+  }
+
+  const unquotedQuoted = /^a\/(.+?)\s+"b\/((?:[^"\\]|\\.)*)"$/.exec(rest);
+  if (unquotedQuoted && unquotedQuoted[1] !== undefined && unquotedQuoted[2] !== undefined) {
+    return {
+      oldPath: unquoteGitPath(unquotedQuoted[1]),
+      newPath: unquoteGitPath(`"${unquotedQuoted[2]}"`),
     };
   }
 
@@ -111,8 +193,11 @@ export function parseUnifiedDiff(rawDiff: string): DiffFile[] {
             if (status === 'modified') {
               status = 'added';
             }
-          } else if (candidate.startsWith('a/')) {
-            oldPath = unquoteGitPath(candidate.slice(2));
+          } else {
+            const stripped = stripDiffPathPrefix(candidate, 'a/');
+            if (stripped !== null) {
+              oldPath = stripped;
+            }
           }
           continue;
         }
@@ -122,8 +207,11 @@ export function parseUnifiedDiff(rawDiff: string): DiffFile[] {
             if (status === 'modified') {
               status = 'removed';
             }
-          } else if (candidate.startsWith('b/')) {
-            newPath = unquoteGitPath(candidate.slice(2));
+          } else {
+            const stripped = stripDiffPathPrefix(candidate, 'b/');
+            if (stripped !== null) {
+              newPath = stripped;
+            }
           }
           continue;
         }
@@ -174,14 +262,16 @@ export interface ValidDiffFileLines {
 
 const HUNK_HEADER_REGEX = /^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/;
 
-/**
- * Extracts all line numbers visible inside unified diff hunks for each file,
- * keyed by file path (and `oldPath` for renames), split by `LEFT` and `RIGHT` side.
- */
-export function extractValidDiffLines(
-  files: DiffFile[],
-): Map<string, ValidDiffFileLines> {
-  const result = new Map<string, ValidDiffFileLines>();
+function buildValidDiffLineIndex(files: DiffFile[]): {
+  validLines: Map<string, ValidDiffFileLines>;
+  oldPathToNewPath: Map<string, string>;
+} {
+  const validLines = new Map<string, ValidDiffFileLines>();
+  const renameFallbacks: Array<{
+    oldPath: string;
+    newPath: string;
+    entry: ValidDiffFileLines;
+  }> = [];
 
   for (const file of files) {
     if (file.isBinary || !file.patch) {
@@ -227,13 +317,36 @@ export function extractValidDiffLines(
     }
 
     const entry: ValidDiffFileLines = { left, right };
-    result.set(file.path, entry);
-    if (file.oldPath) {
-      result.set(file.oldPath, entry);
+    validLines.set(file.path, entry);
+    if (file.oldPath && file.oldPath !== file.path) {
+      renameFallbacks.push({
+        oldPath: file.oldPath,
+        newPath: file.path,
+        entry,
+      });
     }
   }
 
-  return result;
+  const oldPathToNewPath = new Map<string, string>();
+  for (const fallback of renameFallbacks) {
+    // Never overwrite an existing destination file.path entry with another file's oldPath.
+    if (!validLines.has(fallback.oldPath)) {
+      validLines.set(fallback.oldPath, fallback.entry);
+      oldPathToNewPath.set(fallback.oldPath, fallback.newPath);
+    }
+  }
+
+  return { validLines, oldPathToNewPath };
+}
+
+/**
+ * Extracts all line numbers visible inside unified diff hunks for each file,
+ * keyed by file path (and `oldPath` fallback for renames), split by `LEFT` and `RIGHT` side.
+ */
+export function extractValidDiffLines(
+  files: DiffFile[],
+): Map<string, ValidDiffFileLines> {
+  return buildValidDiffLineIndex(files).validLines;
 }
 
 export type InvalidThreadReason = 'file_not_in_diff' | 'line_outside_hunk';
@@ -260,7 +373,7 @@ export function partitionThreadsAgainstDiff(
     return { valid: [], invalid: [] };
   }
 
-  const validLines = extractValidDiffLines(files);
+  const { validLines, oldPathToNewPath } = buildValidDiffLineIndex(files);
   const valid: DraftThreadInput[] = [];
   const invalid: InvalidDiffThread[] = [];
 
@@ -275,7 +388,8 @@ export function partitionThreadsAgainstDiff(
       invalid.push({ thread, reason: 'line_outside_hunk' });
       continue;
     }
-    valid.push(thread);
+    const remappedPath = oldPathToNewPath.get(thread.path);
+    valid.push(remappedPath ? { ...thread, path: remappedPath } : thread);
   }
 
   return { valid, invalid };

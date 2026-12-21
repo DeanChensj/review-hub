@@ -287,7 +287,8 @@ function formatTargetMetadataSection(target: ReviewPromptTarget): string {
   }
 
   const safeTitle = sanitizeUntrustedText(target.title.replace(/\r?\n+/g, ' ').trim());
-  return `## Pull Request Metadata\n- Repository: \`${target.owner}/${target.repo}#${target.number}\`\n- Title: <untrusted_input source="pr_title">${safeTitle}</untrusted_input>\n- Author: @${target.authorLogin ?? 'unknown'}\n- Branch: \`${target.headRef}\` -> \`${target.baseRef}\`\n- Diff Stats: +${target.additions} -${target.deletions} across ${target.changedFiles} files`;
+  const safeHeadRef = sanitizeUntrustedText(target.headRef);
+  return `## Pull Request Metadata\n- Repository: \`${target.owner}/${target.repo}#${target.number}\`\n- Title: <untrusted_input source="pr_title">${safeTitle}</untrusted_input>\n- Author: @${target.authorLogin ?? 'unknown'}\n- Branch: \`${safeHeadRef}\` -> \`${target.baseRef}\`\n- Diff Stats: +${target.additions} -${target.deletions} across ${target.changedFiles} files`;
 }
 
 export function buildInitialReviewPrompt(
@@ -551,9 +552,9 @@ function normalizeActionPlanInput(raw: unknown): unknown {
   }
 
   if (Array.isArray(obj.draft_comments)) {
-    obj.draft_comments = obj.draft_comments.map((item) => {
+    const parsedComments = obj.draft_comments.map((item) => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) {
-        return item;
+        return { kind: 'raw' as const, value: item };
       }
       const c = { ...(item as Record<string, unknown>) };
       if (typeof c.side === 'string') {
@@ -571,30 +572,72 @@ function normalizeActionPlanInput(raw: unknown): unknown {
       if (typeof c.line === 'string' && /^\d+$/.test(c.line.trim())) {
         c.line = Number(c.line.trim());
       }
-      if (c.confidence === null || c.confidence === undefined) {
-        delete c.confidence;
-      } else {
+      let rawConf = Number.NaN;
+      let hadPercent = false;
+      let hasDecimalPoint = false;
+      if (c.confidence !== null && c.confidence !== undefined) {
         const trimmedConf =
           typeof c.confidence === 'string' ? c.confidence.trim() : '';
-        const hadPercent =
+        hadPercent =
           typeof c.confidence === 'string' && /%\s*$/.test(trimmedConf);
-        const rawConf =
-          typeof c.confidence === 'string' && trimmedConf !== ''
-            ? Number(trimmedConf.replace(/%\s*$/, ''))
+        const numericStr = hadPercent
+          ? trimmedConf.replace(/%\s*$/, '').trim()
+          : trimmedConf;
+        hasDecimalPoint =
+          typeof c.confidence === 'string' &&
+          !hadPercent &&
+          numericStr.includes('.');
+        rawConf =
+          typeof c.confidence === 'string'
+            ? numericStr !== ''
+              ? Number(numericStr)
+              : Number.NaN
             : typeof c.confidence === 'number'
               ? c.confidence
               : Number.NaN;
-        if (Number.isFinite(rawConf)) {
-          if (!hadPercent && rawConf > 0 && rawConf < 1) {
-            c.confidence = Math.round(rawConf * 100);
-          } else if (rawConf >= 0 && rawConf <= 100) {
+      }
+      return {
+        kind: 'comment' as const,
+        comment: c,
+        rawConf,
+        hadPercent,
+        hasDecimalPoint,
+      };
+    });
+
+    const usesPercentScale = parsedComments.some(
+      (entry) =>
+        entry.kind === 'comment' &&
+        Number.isFinite(entry.rawConf) &&
+        entry.rawConf > 1 &&
+        entry.rawConf <= 100,
+    );
+
+    obj.draft_comments = parsedComments.map((entry) => {
+      if (entry.kind === 'raw') {
+        return entry.value;
+      }
+      const { comment: c, rawConf, hadPercent, hasDecimalPoint } = entry;
+      if (c.confidence === null || c.confidence === undefined) {
+        delete c.confidence;
+      } else if (Number.isFinite(rawConf)) {
+        if (hadPercent) {
+          if (rawConf >= 0 && rawConf <= 100) {
             c.confidence = Math.round(rawConf);
           } else {
             delete c.confidence;
           }
+        } else if (rawConf > 0 && rawConf < 1) {
+          c.confidence = Math.round(rawConf * 100);
+        } else if (rawConf === 1) {
+          c.confidence = hasDecimalPoint || !usesPercentScale ? 100 : 1;
+        } else if (rawConf >= 0 && rawConf <= 100) {
+          c.confidence = Math.round(rawConf);
         } else {
           delete c.confidence;
         }
+      } else {
+        delete c.confidence;
       }
       return c;
     });
@@ -603,20 +646,18 @@ function normalizeActionPlanInput(raw: unknown): unknown {
   return obj;
 }
 
-function findLastFenceMatch(
-  text: string,
-  regex: RegExp,
-): { index: number; endIndex: number } | null {
-  let last: { index: number; endIndex: number } | null = null;
-  for (const match of text.matchAll(regex)) {
-    if (match.index !== undefined) {
-      last = {
-        index: match.index,
-        endIndex: match.index + match[0].length,
-      };
-    }
+function extractJsonObjectImmediatelyAfterFence(
+  source: string,
+  fenceEndIdx: number,
+): { json: string; endIdx: number } | null {
+  let cursor = fenceEndIdx;
+  while (cursor < source.length && /\s/.test(source[cursor]!)) {
+    cursor += 1;
   }
-  return last;
+  if (source[cursor] !== '{') {
+    return null;
+  }
+  return extractBalancedJsonObject(source, cursor);
 }
 
 /**
@@ -640,20 +681,71 @@ export function parseReviewActionPlan(
     };
   }
 
-  const targetMatch = findLastFenceMatch(
-    trimmed,
-    /```\s*json\s*:\s*review_action_plan\b/gi,
+  let fenceStart = -1;
+  let extracted: { json: string; endIdx: number } | null = null;
+  let parsedJson: unknown;
+  let foundTargetFence = false;
+  let lastTargetFailure: {
+    fenceStart: number;
+    rawJson: string | null;
+    warning: string;
+  } | null = null;
+
+  const targetMatches = Array.from(
+    trimmed.matchAll(/^[ \t]*`{3,}\s*json\s*:\s*review_action_plan\b[^\r\n]*$/gim),
   );
-  let fenceStart = targetMatch ? targetMatch.index : -1;
-  let searchFrom = targetMatch ? targetMatch.endIndex : -1;
+  for (let i = targetMatches.length - 1; i >= 0; i--) {
+    const m = targetMatches[i];
+    if (!m || m.index === undefined) continue;
+    foundTargetFence = true;
+    const candidate = extractJsonObjectImmediatelyAfterFence(
+      trimmed,
+      m.index + m[0].length,
+    );
+    if (!candidate) {
+      lastTargetFailure ??= {
+        fenceStart: m.index,
+        rawJson: null,
+        warning: 'Found review_action_plan fence but JSON object was incomplete',
+      };
+      continue;
+    }
+    try {
+      const candidateParsed: unknown = JSON.parse(candidate.json);
+      if (
+        !candidateParsed ||
+        typeof candidateParsed !== 'object' ||
+        Array.isArray(candidateParsed)
+      ) {
+        lastTargetFailure ??= {
+          fenceStart: m.index,
+          rawJson: candidate.json,
+          warning: 'review_action_plan JSON must be an object',
+        };
+        continue;
+      }
+      fenceStart = m.index;
+      extracted = candidate;
+      parsedJson = candidateParsed;
+      break;
+    } catch (err) {
+      lastTargetFailure ??= {
+        fenceStart: m.index,
+        rawJson: candidate.json,
+        warning: `Failed to parse review_action_plan JSON: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
 
   // Fallback to the last ```json fence that looks like a review action plan
-  if (fenceStart === -1) {
-    const jsonMatches = Array.from(trimmed.matchAll(/```\s*json\b/gi));
+  if (!extracted && !foundTargetFence) {
+    const jsonMatches = Array.from(
+      trimmed.matchAll(/^[ \t]*`{3,}\s*json\b[^\r\n]*$/gim),
+    );
     for (let i = jsonMatches.length - 1; i >= 0; i--) {
       const m = jsonMatches[i];
       if (!m || m.index === undefined) continue;
-      const candidate = extractBalancedJsonObject(
+      const candidate = extractJsonObjectImmediatelyAfterFence(
         trimmed,
         m.index + m[0].length,
       );
@@ -662,46 +754,43 @@ export function parseReviewActionPlan(
         candidate.json.includes('"verdict"') &&
         candidate.json.includes('"draft_comments"')
       ) {
-        fenceStart = m.index;
-        searchFrom = m.index + m[0].length;
-        warnings.push(
-          'Used fallback ```json block because ```json:review_action_plan marker was omitted',
-        );
-        break;
+        try {
+          const candidateParsed: unknown = JSON.parse(candidate.json);
+          if (
+            !candidateParsed ||
+            typeof candidateParsed !== 'object' ||
+            Array.isArray(candidateParsed)
+          ) {
+            continue;
+          }
+          fenceStart = m.index;
+          extracted = candidate;
+          parsedJson = candidateParsed;
+          warnings.push(
+            'Used fallback ```json block because ```json:review_action_plan marker was omitted',
+          );
+          break;
+        } catch {
+          // Keep looking at earlier fallback candidates
+        }
       }
     }
   }
 
-  if (fenceStart === -1 || searchFrom === -1) {
+  if (!extracted) {
+    if (lastTargetFailure) {
+      return {
+        actionPlan: null,
+        walkthroughMarkdown: trimmed.slice(0, lastTargetFailure.fenceStart).trim(),
+        rawJson: lastTargetFailure.rawJson,
+        warnings: [lastTargetFailure.warning],
+      };
+    }
     return {
       actionPlan: null,
       walkthroughMarkdown: trimmed,
       rawJson: null,
       warnings: ['No ```json:review_action_plan block found in agent output'],
-    };
-  }
-
-  const extracted = extractBalancedJsonObject(trimmed, searchFrom);
-  if (!extracted) {
-    return {
-      actionPlan: null,
-      walkthroughMarkdown: trimmed.slice(0, fenceStart).trim(),
-      rawJson: null,
-      warnings: ['Found review_action_plan fence but JSON object was incomplete'],
-    };
-  }
-
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(extracted.json);
-  } catch (err) {
-    return {
-      actionPlan: null,
-      walkthroughMarkdown: trimmed.slice(0, fenceStart).trim(),
-      rawJson: extracted.json,
-      warnings: [
-        `Failed to parse review_action_plan JSON: ${err instanceof Error ? err.message : String(err)}`,
-      ],
     };
   }
 
@@ -753,13 +842,12 @@ export function parseReviewActionPlan(
     };
   }
 
-  // Strip the trailing action-plan fence (and any closing ```) from walkthroughMarkdown
+  // Strip the trailing action-plan fence (and any closing ```) only when immediately following the JSON object
   const afterObject = trimmed.slice(extracted.endIdx);
-  const closingFenceOffset = afterObject.indexOf('```');
-  const tailAfterFence =
-    closingFenceOffset !== -1
-      ? afterObject.slice(closingFenceOffset + 3).trim()
-      : afterObject.trim();
+  const closingFenceMatch = /^\s*`{3,}[ \t]*(?:\r?\n|$)/.exec(afterObject);
+  const tailAfterFence = closingFenceMatch
+    ? afterObject.slice(closingFenceMatch[0].length).trim()
+    : afterObject.trim();
 
   const beforeFence = trimmed.slice(0, fenceStart).trim();
   const walkthroughMarkdown = tailAfterFence

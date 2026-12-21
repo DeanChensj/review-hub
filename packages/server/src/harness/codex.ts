@@ -128,6 +128,7 @@ export class CodexHarnessDriver implements HarnessDriver {
         const res = await execFileAsync(file, args, {
           env: options?.env,
           maxBuffer: options?.maxBuffer ?? 5 * 1024 * 1024,
+          timeout: options?.timeout,
         });
         return { stdout: res.stdout, stderr: res.stderr };
       });
@@ -278,24 +279,17 @@ export class CodexHarnessDriver implements HarnessDriver {
       return;
     }
 
-    const proc = this.spawnFn(this.resolvedCommand, args, {
-      cwd,
-      env: { ...process.env, ...(this.env ?? {}) },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-
-    proc.stdin.on('error', () => undefined);
-
-    const rl = readline.createInterface({ input: proc.stdout });
-    const stderrChunks: string[] = [];
-    let fullText = '';
-    let terminalEmitted = false;
+    let proc: ReturnType<SpawnFn> | null = null;
+    let rl: readline.Interface | null = null;
+    let idleTimer: NodeJS.Timeout | null = null;
+    let killGraceTimer: NodeJS.Timeout | null = null;
     let exited = false;
     let aborted = false;
     let timedOut = false;
-    const effectiveIdleTimeoutMs = resolveIdleTimeoutMs(this.idleTimeoutMs);
-    let idleTimer: NodeJS.Timeout | null = null;
-    let killGraceTimer: NodeJS.Timeout | null = null;
+    let terminalEmitted = false;
+    let sawTurnCompleted = false;
+    let lastErrorEventMessage: string | null = null;
+    let onAbort: (() => void) | null = null;
 
     const clearTimers = (): void => {
       if (idleTimer) {
@@ -308,167 +302,222 @@ export class CodexHarnessDriver implements HarnessDriver {
       }
     };
 
-    const scheduleKillGrace = (): void => {
-      if (killGraceTimer || exited) return;
-      killGraceTimer = setTimeout(() => {
-        if (!exited) {
-          proc.kill('SIGKILL');
-        }
-      }, HARNESS_KILL_GRACE_MS);
-      killGraceTimer.unref();
-    };
+    try {
+      proc = this.spawnFn(this.resolvedCommand, args, {
+        cwd,
+        env: { ...process.env, ...(this.env ?? {}) },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const spawned = proc;
 
-    const resetIdleTimer = (): void => {
-      if (effectiveIdleTimeoutMs <= 0 || exited || terminalEmitted || timedOut || aborted) {
-        return;
-      }
-      if (idleTimer) {
-        clearTimeout(idleTimer);
-      }
-      idleTimer = setTimeout(() => {
-        if (exited || terminalEmitted || aborted) return;
-        timedOut = true;
-        terminalEmitted = true;
-        queue.push({
-          type: 'error',
-          error: `Codex idle timeout: no output for ${formatIdleTimeoutDuration(effectiveIdleTimeoutMs)}`,
-        });
-        proc.kill('SIGTERM');
-        scheduleKillGrace();
-      }, effectiveIdleTimeoutMs);
-      idleTimer.unref();
-    };
+      spawned.stdin.on('error', () => undefined);
+      spawned.stderr.setEncoding('utf8');
 
-    const onAbort = (): void => {
-      aborted = true;
-      clearTimers();
-      if (!exited) {
-        proc.kill('SIGTERM');
-        scheduleKillGrace();
-      }
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-    resetIdleTimer();
+      rl = readline.createInterface({ input: spawned.stdout });
+      const stderrChunks: string[] = [];
+      let fullText = '';
+      const effectiveIdleTimeoutMs = resolveIdleTimeoutMs(this.idleTimeoutMs);
 
-    proc.stderr.on('data', (chunk: Buffer) => {
-      resetIdleTimer();
-      stderrChunks.push(chunk.toString('utf8'));
-      if (stderrChunks.length > 40) {
-        stderrChunks.shift();
-      }
-    });
+      const scheduleKillGrace = (): void => {
+        if (killGraceTimer || exited) return;
+        killGraceTimer = setTimeout(() => {
+          if (!exited) {
+            spawned.kill('SIGKILL');
+          }
+        }, HARNESS_KILL_GRACE_MS);
+        killGraceTimer.unref();
+      };
 
-    rl.on('line', (line) => {
-      resetIdleTimer();
-      const trimmed = line.trim();
-      if (!trimmed) {
-        return;
-      }
-      let ev: Record<string, unknown>;
-      try {
-        ev = JSON.parse(trimmed) as Record<string, unknown>;
-      } catch {
-        return;
-      }
-
-      if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
-        queue.push({ type: 'session_id', sessionId: ev.thread_id });
-        return;
-      }
-
-      if (ev.type === 'item.started' || ev.type === 'item.completed') {
-        const item = ev.item as Record<string, unknown> | undefined;
-        if (!item) {
+      const resetIdleTimer = (): void => {
+        if (
+          effectiveIdleTimeoutMs <= 0 ||
+          exited ||
+          terminalEmitted ||
+          timedOut ||
+          aborted
+        ) {
           return;
         }
-        if (
-          ev.type === 'item.completed' &&
-          item.type === 'agent_message' &&
-          typeof item.text === 'string'
-        ) {
-          const delta = fullText.length > 0 ? `\n${item.text}` : item.text;
-          fullText += delta;
-          queue.push({ type: 'text_delta', delta });
-        } else if (
-          ev.type === 'item.started' &&
-          (item.type === 'command_execution' || item.type === 'mcp_tool_call')
-        ) {
-          const toolName =
-            typeof item.tool === 'string'
-              ? item.tool
-              : typeof item.command === 'string'
-                ? 'command_execution'
-                : String(item.type);
-          queue.push({
-            type: 'tool_call',
-            toolName,
-            inputSummary: summarizeToolInput(item.command ?? item.arguments, cwd),
-          });
+        if (idleTimer) {
+          clearTimeout(idleTimer);
         }
-        return;
+        idleTimer = setTimeout(() => {
+          if (exited || terminalEmitted || aborted) return;
+          timedOut = true;
+          terminalEmitted = true;
+          queue.push({
+            type: 'error',
+            error: `Codex idle timeout: no output for ${formatIdleTimeoutDuration(effectiveIdleTimeoutMs)}`,
+          });
+          spawned.kill('SIGTERM');
+          scheduleKillGrace();
+        }, effectiveIdleTimeoutMs);
+        idleTimer.unref();
+      };
+
+      onAbort = (): void => {
+        aborted = true;
+        clearTimers();
+        if (!exited) {
+          spawned.kill('SIGTERM');
+          scheduleKillGrace();
+        }
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      resetIdleTimer();
+
+      spawned.stderr.on('data', (chunk: string | Buffer) => {
+        resetIdleTimer();
+        stderrChunks.push(
+          typeof chunk === 'string' ? chunk : chunk.toString('utf8'),
+        );
+        if (stderrChunks.length > 40) {
+          stderrChunks.shift();
+        }
+      });
+
+      rl.on('line', (line) => {
+        if (timedOut || aborted || terminalEmitted) {
+          return;
+        }
+        resetIdleTimer();
+        const trimmed = line.trim();
+        if (!trimmed) {
+          return;
+        }
+        let ev: Record<string, unknown>;
+        try {
+          ev = JSON.parse(trimmed) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+
+        if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
+          queue.push({ type: 'session_id', sessionId: ev.thread_id });
+          return;
+        }
+
+        if (ev.type === 'item.started' || ev.type === 'item.completed') {
+          const item = ev.item as Record<string, unknown> | undefined;
+          if (!item) {
+            return;
+          }
+          if (
+            ev.type === 'item.completed' &&
+            item.type === 'agent_message' &&
+            typeof item.text === 'string'
+          ) {
+            const delta = fullText.length > 0 ? `\n${item.text}` : item.text;
+            fullText += delta;
+            queue.push({ type: 'text_delta', delta });
+          } else if (
+            ev.type === 'item.started' &&
+            (item.type === 'command_execution' || item.type === 'mcp_tool_call')
+          ) {
+            const toolName =
+              typeof item.tool === 'string'
+                ? item.tool
+                : typeof item.command === 'string'
+                  ? 'command_execution'
+                  : String(item.type);
+            queue.push({
+              type: 'tool_call',
+              toolName,
+              inputSummary: summarizeToolInput(item.command ?? item.arguments, cwd),
+            });
+          }
+          return;
+        }
+
+        if (ev.type === 'turn.completed') {
+          sawTurnCompleted = true;
+          terminalEmitted = true;
+          queue.push({ type: 'done', fullText, stopReason: 'end_turn' });
+          return;
+        }
+
+        if (ev.type === 'turn.failed') {
+          const errObj = ev.error as { message?: string } | undefined;
+          const msg =
+            (typeof ev.message === 'string' && ev.message) ||
+            errObj?.message ||
+            'Codex turn failed';
+          terminalEmitted = true;
+          queue.push({ type: 'error', error: msg });
+          return;
+        }
+
+        if (ev.type === 'error') {
+          const errObj = ev.error as { message?: string } | undefined;
+          const msg =
+            (typeof ev.message === 'string' && ev.message) ||
+            errObj?.message ||
+            'Codex error';
+          lastErrorEventMessage = msg;
+        }
+      });
+
+      const exitPromise = new Promise<{ code: number | null; err?: Error }>(
+        (resolve) => {
+          spawned.on('error', (err) => {
+            exited = true;
+            resolve({ code: null, err });
+          });
+          spawned.on('close', (code) => {
+            exited = true;
+            resolve({ code });
+          });
+        },
+      );
+
+      if (!spawned.stdin.destroyed) {
+        spawned.stdin.write(prompt);
+        spawned.stdin.end();
       }
 
-      if (ev.type === 'turn.completed') {
-        terminalEmitted = true;
-        queue.push({ type: 'done', fullText, stopReason: 'end_turn' });
-        return;
-      }
-
-      if (ev.type === 'turn.failed' || ev.type === 'error') {
-        const errObj = ev.error as { message?: string } | undefined;
-        const msg =
-          (typeof ev.message === 'string' && ev.message) ||
-          errObj?.message ||
-          'Codex turn failed';
-        terminalEmitted = true;
-        queue.push({ type: 'error', error: msg });
-      }
-    });
-
-    const exitPromise = new Promise<{ code: number | null; err?: Error }>(
-      (resolve) => {
-        proc.on('error', (err) => {
-          exited = true;
-          resolve({ code: null, err });
-        });
-        proc.on('close', (code) => {
-          exited = true;
-          resolve({ code });
-        });
-      },
-    );
-
-    if (!proc.stdin.destroyed) {
-      proc.stdin.write(prompt);
-      proc.stdin.end();
-    }
-
-    try {
       const exit = await exitPromise;
       await new Promise((r) => setImmediate(r));
 
       if (!terminalEmitted) {
         if (aborted) {
+          terminalEmitted = true;
           queue.push({
             type: 'error',
             error: 'Review session aborted by caller',
           });
         } else if (exit.err) {
+          terminalEmitted = true;
           queue.push({ type: 'error', error: exit.err.message });
         } else if (exit.code !== 0) {
+          terminalEmitted = true;
           const stderrTail = stderrChunks.join('').trim().slice(-400);
+          const detail = stderrTail || lastErrorEventMessage;
           queue.push({
             type: 'error',
-            error: `Codex exited with code ${exit.code}${stderrTail ? `: ${stderrTail}` : ''}`,
+            error: `Codex exited with code ${exit.code}${detail ? `: ${detail}` : ''}`,
           });
+        } else if (!sawTurnCompleted && lastErrorEventMessage) {
+          terminalEmitted = true;
+          queue.push({ type: 'error', error: lastErrorEventMessage });
         } else {
+          terminalEmitted = true;
           queue.push({ type: 'done', fullText, stopReason: 'end_turn' });
         }
       }
+    } catch (err) {
+      if (!terminalEmitted) {
+        terminalEmitted = true;
+        queue.push({
+          type: 'error',
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     } finally {
       clearTimers();
-      signal?.removeEventListener('abort', onAbort);
-      rl.close();
+      if (onAbort) {
+        signal?.removeEventListener('abort', onAbort);
+      }
+      rl?.close();
       queue.close();
     }
   }

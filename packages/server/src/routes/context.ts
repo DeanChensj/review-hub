@@ -1,10 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
 import type {
   ActiveJobInfo,
   ActiveJobKind,
   ReviewHubConfig,
   StreamEvent,
 } from '@review-hub/shared';
+import { getReviewHubHome } from '../config.js';
 import type { DeltaVerifier } from '../core/delta.js';
 import type { ReviewRunner } from '../core/review-runner.js';
 import type { WorktreeManager } from '../core/worktree.js';
@@ -17,6 +19,7 @@ import type { ReviewHubStore } from '../store/db.js';
 export interface ActiveJob {
   controller: AbortController;
   sessionId?: string;
+  sessionIds?: Set<string>;
   prId: string;
   kind: ActiveJobKind;
   startedAt: string;
@@ -43,6 +46,7 @@ export interface RouteContext {
   harnesses: HarnessRegistry;
   config: ReviewHubConfig;
   configHomeDir?: string;
+  shutdownSignal?: AbortSignal;
   runner: ReviewRunner;
   deltaVerifier: DeltaVerifier;
   activeJobs: Map<string, ActiveJob>;
@@ -67,15 +71,68 @@ export class HttpError extends Error {
   }
 }
 
+const configMutationLocks = new Map<string, Promise<void>>();
+
+export async function withConfigMutationLock<T>(
+  ctx: RouteContext,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const lockKey = path.resolve(getReviewHubHome(ctx.configHomeDir));
+  const prev = configMutationLocks.get(lockKey) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => current);
+  configMutationLocks.set(lockKey, tail);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (configMutationLocks.get(lockKey) === tail) {
+      configMutationLocks.delete(lockKey);
+    }
+  }
+}
+
+export function decodeRouteParam(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new HttpError(400, 'Invalid URL encoding');
+  }
+}
+
+const EXCLUSIVE_TARGET_JOB_KINDS = new Set<ActiveJobKind>([
+  'review',
+  'verify',
+  'crosscheck',
+  'batch',
+]);
+
+export function assertNoActiveReviewJob(ctx: RouteContext, prId: string): void {
+  for (const job of ctx.activeJobs.values()) {
+    if (job.prId === prId && EXCLUSIVE_TARGET_JOB_KINDS.has(job.kind)) {
+      throw new HttpError(
+        409,
+        `A '${job.kind}' job is already running for '${prId}'`,
+      );
+    }
+  }
+}
+
 export function parsePrRouteParams(
   rawOwner: string,
   rawRepo: string,
   rawNumber: string,
 ): { owner: string; repo: string; number: number } {
+  const ownerDecoded = decodeRouteParam(rawOwner);
+  const repoDecoded = decodeRouteParam(rawRepo);
   try {
     return {
-      owner: assertValidSlug(decodeURIComponent(rawOwner), 'owner'),
-      repo: assertValidSlug(decodeURIComponent(rawRepo), 'repo'),
+      owner: assertValidSlug(ownerDecoded, 'owner'),
+      repo: assertValidSlug(repoDecoded, 'repo'),
       number: assertValidPrNumber(Number(rawNumber)),
     };
   } catch (err) {
@@ -145,6 +202,10 @@ export async function runTrackedJob(
         const job = ctx.activeJobs.get(jobId);
         if (job) {
           job.sessionId = ev.sessionId;
+          if (!job.sessionIds) {
+            job.sessionIds = new Set<string>();
+          }
+          job.sessionIds.add(ev.sessionId);
         }
       }
       ctx.broadcast(ev);
