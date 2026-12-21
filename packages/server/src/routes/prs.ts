@@ -21,6 +21,7 @@ import {
 } from '../forge/provider.js';
 import type { ReviewHubStore } from '../store/db.js';
 import {
+  assertNoActiveReviewJob,
   HttpError,
   parsePrRouteParams,
   readJsonBody,
@@ -284,11 +285,13 @@ export async function handlePrRoutes(
   }
 
   if (action === 'review') {
+    assertNoActiveReviewJob(ctx, prId);
     const body = TriggerReviewSchema.parse(await readJsonBody(req));
     const [pr, auth] = await Promise.all([
       ctx.forge.getPullRequest(owner, repo, number).catch(() => null),
       ctx.forge.checkAuth().catch(() => null),
     ]);
+    assertNoActiveReviewJob(ctx, prId);
     const isAuthoredByMe = Boolean(
       pr &&
         auth?.username &&
@@ -299,6 +302,7 @@ export async function handlePrRoutes(
     const controller = new AbortController();
     ctx.activeJobs.set(jobId, {
       controller,
+      sessionIds: new Set<string>(),
       prId,
       kind: 'review',
       startedAt: new Date().toISOString(),
@@ -351,11 +355,14 @@ export async function handlePrRoutes(
   }
 
   if (action === 'crosscheck') {
+    assertNoActiveReviewJob(ctx, prId);
     const body = CrossCheckSchema.parse(await readJsonBody(req));
+    assertNoActiveReviewJob(ctx, prId);
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
     ctx.activeJobs.set(jobId, {
       controller,
+      sessionIds: new Set<string>(),
       prId,
       kind: 'crosscheck',
       startedAt: new Date().toISOString(),
@@ -385,6 +392,7 @@ export async function handlePrRoutes(
   }
 
   if (action === 'verify-fixes') {
+    assertNoActiveReviewJob(ctx, prId);
     const body = VerifyFixesSchema.parse(await readJsonBody(req));
     const localState = ctx.store.getPrState(prId);
     const pr = await ctx.forge.getPullRequest(owner, repo, number);
@@ -404,11 +412,13 @@ export async function handlePrRoutes(
         `PR ${prId} has no new commits since ${fromSha.slice(0, 7)}.`,
       );
     }
+    assertNoActiveReviewJob(ctx, prId);
 
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
     ctx.activeJobs.set(jobId, {
       controller,
+      sessionIds: new Set<string>(),
       prId,
       kind: 'verify',
       startedAt: new Date().toISOString(),

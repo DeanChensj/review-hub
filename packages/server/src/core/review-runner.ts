@@ -641,6 +641,11 @@ export class ReviewRunner {
     if (!existing) {
       throw new Error(`Review session '${opts.sessionId}' not found`);
     }
+    if (existing.status === 'running') {
+      throw new Error(
+        `Review session '${opts.sessionId}' already has a running turn`,
+      );
+    }
     if (!existing.externalSessionId) {
       throw new Error(
         `Review session '${opts.sessionId}' has no external harness sessionId to resume`,
@@ -687,6 +692,7 @@ export class ReviewRunner {
     this.store.appendSessionMessage(existing.id, 'user', opts.question);
     this.store.updateSession(existing.id, { status: 'running' });
 
+    let nextExternalSessionId: string | null = existing.externalSessionId;
     let fullText = '';
     let errorMessage: string | null = null;
     let followUpTrace: ToolTraceEntry[] = [];
@@ -705,12 +711,17 @@ export class ReviewRunner {
         existing.id,
         opts.onEvent,
       );
+      nextExternalSessionId =
+        consumed.externalSessionId ?? existing.externalSessionId;
       fullText = consumed.fullText;
       errorMessage = consumed.errorMessage;
       followUpTrace = consumed.toolTrace;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.store.updateSession(existing.id, { status: existing.status });
+      this.store.updateSession(existing.id, {
+        status: existing.status,
+        externalSessionId: nextExternalSessionId,
+      });
       opts.onEvent?.({
         type: 'session_error',
         sessionId: existing.id,
@@ -720,7 +731,10 @@ export class ReviewRunner {
     }
 
     if (errorMessage) {
-      this.store.updateSession(existing.id, { status: existing.status });
+      this.store.updateSession(existing.id, {
+        status: existing.status,
+        externalSessionId: nextExternalSessionId,
+      });
       opts.onEvent?.({
         type: 'session_error',
         sessionId: existing.id,
@@ -736,27 +750,29 @@ export class ReviewRunner {
       parsed.walkthroughMarkdown || parsed.actionPlan?.summary || fullText;
     this.store.appendSessionMessage(existing.id, 'assistant', answerMarkdown);
 
-    const updatedActionPlan = parsed.actionPlan ?? existing.actionPlan;
-    const combinedTrace = [...(existing.toolTrace ?? []), ...followUpTrace];
+    const latest = this.store.getSession(existing.id) ?? existing;
+    const updatedActionPlan = parsed.actionPlan ?? latest.actionPlan;
+    const combinedTrace = [...(latest.toolTrace ?? []), ...followUpTrace];
     const nextWalkthrough =
-      existing.mode !== 'chat' || parsed.actionPlan !== null
+      latest.mode !== 'chat' || parsed.actionPlan !== null
         ? appendFollowUpToWalkthrough(
-            existing.walkthroughMarkdown,
+            latest.walkthroughMarkdown,
             opts.question,
             answerMarkdown,
           )
-        : existing.walkthroughMarkdown;
+        : latest.walkthroughMarkdown;
     // Preserve Turn 1's walkthrough while incorporating follow-up findings into the review report.
     const updatedSession =
       this.store.updateSession(existing.id, {
+        externalSessionId: nextExternalSessionId ?? latest.externalSessionId,
         status: 'completed',
-        verdict: updatedActionPlan?.verdict ?? existing.verdict,
-        risk: updatedActionPlan?.risk ?? existing.risk,
-        summary: updatedActionPlan?.summary ?? existing.summary,
+        verdict: updatedActionPlan?.verdict ?? latest.verdict,
+        risk: updatedActionPlan?.risk ?? latest.risk,
+        summary: updatedActionPlan?.summary ?? latest.summary,
         walkthroughMarkdown: nextWalkthrough,
         actionPlan: updatedActionPlan,
         toolTrace: combinedTrace,
-      }) ?? existing;
+      }) ?? latest;
 
     let drafts = currentDrafts;
     if (parsed.actionPlan) {
@@ -812,7 +828,15 @@ export class ReviewRunner {
       throw new Error('Cross-check requires at least 2 distinct harnesses');
     }
 
+    if (opts.signal?.aborted) {
+      throw new Error('Cross-check cancelled before start');
+    }
+
     await Promise.all(uniqueHarnesses.map((id) => this.resolveDriver(id)));
+
+    if (opts.signal?.aborted) {
+      throw new Error('Cross-check cancelled before start');
+    }
 
     const { target } = preparedContext;
 
@@ -868,6 +892,10 @@ export class ReviewRunner {
       }
     }
 
+    if (opts.signal?.aborted) {
+      throw new Error('Cross-check cancelled');
+    }
+
     if (successes.length === 0) {
       throw new Error(
         `All cross-check harnesses failed: ${failures.join('; ')}`,
@@ -917,35 +945,40 @@ export class ReviewRunner {
       }
     }
 
-    const primarySessionId = successes[0]!.result.session.id;
-    const allFindings = [...consensusFindings, ...singleHarnessFindings];
-    this.store.syncCrossCheckDrafts(
-      target.id,
-      primarySessionId,
-      allFindings.map((f) => ({
-        file: f.file,
-        line: f.line,
-        side: f.side,
-        severity: f.severity,
-        ...(typeof f.confidence === 'number' ? { confidence: f.confidence } : {}),
-        message: f.message,
-        source: f.consensus ? 'consensus' : 'ai',
-        harnessIds: f.harnessIds,
-        harnessMessages: f.perHarnessMessages,
-      })),
-    );
+    const hasActionPlan = successes.some((s) => s.result.actionPlan !== null);
+    if (hasActionPlan) {
+      const primarySessionId = successes[0]!.result.session.id;
+      const allFindings = [...consensusFindings, ...singleHarnessFindings];
+      this.store.syncCrossCheckDrafts(
+        target.id,
+        primarySessionId,
+        allFindings.map((f) => ({
+          file: f.file,
+          line: f.line,
+          side: f.side,
+          severity: f.severity,
+          ...(typeof f.confidence === 'number'
+            ? { confidence: f.confidence }
+            : {}),
+          message: f.message,
+          source: f.consensus ? 'consensus' : 'ai',
+          harnessIds: f.harnessIds,
+          harnessMessages: f.perHarnessMessages,
+        })),
+      );
 
-    const combinedSummary =
-      summaries[0]?.replace(/^\[[^\]]+\]\s*/, '') ??
-      `Cross-check across ${successes.map((s) => s.harnessId).join(' + ')}`;
+      const combinedSummary =
+        summaries[0]?.replace(/^\[[^\]]+\]\s*/, '') ??
+        `Cross-check across ${successes.map((s) => s.harnessId).join(' + ')}`;
 
-    this.store.upsertPrState(target.id, {
-      lastReviewedSha: target.headSha,
-      lastReviewedAt: new Date().toISOString(),
-      latestVerdict: combinedVerdict,
-      latestRisk: combinedRisk,
-      latestSummary: combinedSummary,
-    });
+      this.store.upsertPrState(target.id, {
+        lastReviewedSha: target.headSha,
+        lastReviewedAt: new Date().toISOString(),
+        latestVerdict: combinedVerdict,
+        latestRisk: combinedRisk,
+        latestSummary: combinedSummary,
+      });
+    }
 
     const crossCheckResult: CrossCheckResult = {
       prId: target.id,

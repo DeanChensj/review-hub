@@ -17,6 +17,7 @@ import type { ReviewHubStore } from '../store/db.js';
 export interface ActiveJob {
   controller: AbortController;
   sessionId?: string;
+  sessionIds?: Set<string>;
   prId: string;
   kind: ActiveJobKind;
   startedAt: string;
@@ -43,6 +44,8 @@ export interface RouteContext {
   harnesses: HarnessRegistry;
   config: ReviewHubConfig;
   configHomeDir?: string;
+  configMutationLock?: Promise<void>;
+  shutdownSignal?: AbortSignal;
   runner: ReviewRunner;
   deltaVerifier: DeltaVerifier;
   activeJobs: Map<string, ActiveJob>;
@@ -67,15 +70,70 @@ export class HttpError extends Error {
   }
 }
 
+const configMutationLocks = new WeakMap<ReviewHubConfig, Promise<void>>();
+
+export async function withConfigMutationLock<T>(
+  ctx: RouteContext,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev =
+    configMutationLocks.get(ctx.config) ??
+    ctx.configMutationLock ??
+    Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => current);
+  configMutationLocks.set(ctx.config, tail);
+  ctx.configMutationLock = tail;
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (configMutationLocks.get(ctx.config) === tail) {
+      configMutationLocks.delete(ctx.config);
+    }
+  }
+}
+
+export function decodeRouteParam(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new HttpError(400, 'Invalid URL encoding');
+  }
+}
+
+const EXCLUSIVE_TARGET_JOB_KINDS = new Set<ActiveJobKind>([
+  'review',
+  'verify',
+  'crosscheck',
+]);
+
+export function assertNoActiveReviewJob(ctx: RouteContext, prId: string): void {
+  for (const job of ctx.activeJobs.values()) {
+    if (job.prId === prId && EXCLUSIVE_TARGET_JOB_KINDS.has(job.kind)) {
+      throw new HttpError(
+        409,
+        `A '${job.kind}' job is already running for '${prId}'`,
+      );
+    }
+  }
+}
+
 export function parsePrRouteParams(
   rawOwner: string,
   rawRepo: string,
   rawNumber: string,
 ): { owner: string; repo: string; number: number } {
+  const ownerDecoded = decodeRouteParam(rawOwner);
+  const repoDecoded = decodeRouteParam(rawRepo);
   try {
     return {
-      owner: assertValidSlug(decodeURIComponent(rawOwner), 'owner'),
-      repo: assertValidSlug(decodeURIComponent(rawRepo), 'repo'),
+      owner: assertValidSlug(ownerDecoded, 'owner'),
+      repo: assertValidSlug(repoDecoded, 'repo'),
       number: assertValidPrNumber(Number(rawNumber)),
     };
   } catch (err) {
@@ -145,6 +203,10 @@ export async function runTrackedJob(
         const job = ctx.activeJobs.get(jobId);
         if (job) {
           job.sessionId = ev.sessionId;
+          if (!job.sessionIds) {
+            job.sessionIds = new Set<string>();
+          }
+          job.sessionIds.add(ev.sessionId);
         }
       }
       ctx.broadcast(ev);

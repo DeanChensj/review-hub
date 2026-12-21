@@ -1238,4 +1238,276 @@ describe('ReviewRunner', () => {
       res.session.contextSources,
     );
   });
+
+  it('persists rotated externalSessionId, rejects concurrent follow-ups, and preserves latest session state', async () => {
+    let releaseFollowUp!: () => void;
+    const followUpGate = new Promise<void>((resolve) => {
+      releaseFollowUp = resolve;
+    });
+    let followUpStarted!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      followUpStarted = resolve;
+    });
+
+    const driver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.0.0' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: 'ext-initial' };
+        yield {
+          type: 'text_delta',
+          delta:
+            'Initial.\n```json:review_action_plan\n{"verdict":"LGTM","risk":"Low","summary":"Initial","draft_comments":[]}\n```',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        followUpStarted();
+        await followUpGate;
+        yield { type: 'session_id', sessionId: 'ext-rotated-2' };
+        yield { type: 'tool_call', toolName: 'read_file', inputSummary: 'index.ts' };
+        yield { type: 'text_delta', delta: 'Follow-up answer.' };
+        yield { type: 'done', fullText: '' };
+      },
+    };
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(driver);
+
+    const mockForge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'dev', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/rot',
+          baseSha: headSha,
+          headSha,
+          additions: 1,
+          deletions: 0,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'NONE',
+          createdAt: '2026-12-17T00:00:00Z',
+          updatedAt: '2026-12-17T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_ROT',
+          commitsCount: 1,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: headSha,
+          headSha,
+          rawDiff: 'diff --git a/index.ts b/index.ts\n+export const x = 1;',
+          files: [
+            { path: 'index.ts', status: 'modified', additions: 1, deletions: 0, patch: '', isBinary: false },
+          ],
+        };
+      },
+      async getCommitRangeDiff() {
+        throw new Error('unused');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('unused');
+      },
+      async publishReview() {
+        throw new Error('unused');
+      },
+      async resolveReviewThread() {},
+      parsePrUrl() {
+        return { owner: 'acme', repo: 'demo', number: 30, host: 'github.com' };
+      },
+    };
+
+    const runner = new ReviewRunner({
+      forge: mockForge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-rot') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/demo': localRepo },
+        watchedRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: ['AGENTS.md'],
+        discoverLocalContext: false,
+      },
+    });
+
+    const turn1 = await runner.reviewPullRequest({ owner: 'acme', repo: 'demo', number: 30 });
+    const pFollowUp = runner.sendFollowUp({ sessionId: turn1.session.id, question: 'Check rotation?' });
+    await startedPromise;
+
+    await expect(
+      runner.sendFollowUp({ sessionId: turn1.session.id, question: 'Concurrent?' }),
+    ).rejects.toThrow(/already has a running turn/);
+
+    // Mutate walkthrough/toolTrace while follow-up is in flight to verify latest row is re-read
+    store.updateSession(turn1.session.id, {
+      walkthroughMarkdown: 'Latest walkthrough.',
+      toolTrace: [{ kind: 'tool', toolName: 'grep', detail: 'foo' }],
+    });
+
+    releaseFollowUp();
+    const turn2 = await pFollowUp;
+    expect(turn2.session.externalSessionId).toBe('ext-rotated-2');
+    expect(turn2.session.walkthroughMarkdown).toContain('Latest walkthrough.');
+    expect(turn2.session.toolTrace?.map((t) => t.toolName)).toEqual(['grep', 'read_file']);
+  });
+
+  it('aborts crossCheck when signal is pre-aborted and skips draft/state writes when no actionPlan exists', async () => {
+    const makePlainDriver = (id: string): HarnessDriver => ({
+      id,
+      label: id,
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.0.0' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'text_delta', delta: 'Plain prose with no action plan JSON.' };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        yield { type: 'done', fullText: '' };
+      },
+    });
+
+    const harnesses = new HarnessRegistry();
+    harnesses.register(makePlainDriver('h1'));
+    harnesses.register(makePlainDriver('h2'));
+
+    const mockForge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'dev', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Plain crossCheck',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/plain',
+          baseSha: headSha,
+          headSha,
+          additions: 1,
+          deletions: 0,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'NONE',
+          createdAt: '2026-12-17T00:00:00Z',
+          updatedAt: '2026-12-17T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_CC_PLAIN',
+          commitsCount: 1,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: headSha,
+          headSha,
+          rawDiff: 'diff --git a/index.ts b/index.ts\n+export const x = 1;',
+          files: [
+            { path: 'index.ts', status: 'modified', additions: 1, deletions: 0, patch: '', isBinary: false },
+          ],
+        };
+      },
+      async getCommitRangeDiff() {
+        throw new Error('unused');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('unused');
+      },
+      async publishReview() {
+        throw new Error('unused');
+      },
+      async resolveReviewThread() {},
+      parsePrUrl() {
+        return null;
+      },
+    };
+
+    const runner = new ReviewRunner({
+      forge: mockForge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-cc-plain') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/demo': localRepo },
+        watchedRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: ['AGENTS.md'],
+        discoverLocalContext: false,
+      },
+    });
+
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      runner.crossCheckPullRequest({
+        owner: 'acme',
+        repo: 'demo',
+        number: 31,
+        harnessIds: ['h1', 'h2'],
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow(/cancelled/i);
+
+    store.createDraft({
+      prId: 'github:acme/demo#31',
+      file: 'index.ts',
+      line: 1,
+      source: 'ai',
+      harnessIds: ['h1'],
+      body: 'Existing draft should survive',
+    });
+
+    await runner.crossCheckPullRequest({
+      owner: 'acme',
+      repo: 'demo',
+      number: 31,
+      harnessIds: ['h1', 'h2'],
+    });
+    expect(store.getPrState('github:acme/demo#31')).toBeNull();
+    expect(store.listDraftsByPr('github:acme/demo#31')).toHaveLength(1);
+  });
 });

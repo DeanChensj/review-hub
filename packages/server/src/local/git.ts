@@ -16,6 +16,7 @@ import type { ExecFileFn } from '../forge/github.js';
 const execFileAsync = promisify(nodeExecFile);
 
 const UNBORN_SHA = '0000000000000000000000000000000000000000';
+const EMPTY_TREE_SHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const MAX_UNTRACKED_BYTES = 512 * 1024;
 const BINARY_SNIFF_BYTES = 8 * 1024;
 const VALID_GIT_REF_REGEX = /^[A-Za-z0-9._/@-]+$/;
@@ -273,13 +274,17 @@ export class LocalGitSource {
     repoPath: string,
     args: string[],
   ): Promise<{ stdout: string; stderr: string }> {
-    return this.execFileFn('git', ['-C', repoPath, ...args], {
-      env: {
-        ...process.env,
-        GIT_TERMINAL_PROMPT: '0',
+    return this.execFileFn(
+      'git',
+      ['-c', 'core.quotepath=false', '-C', repoPath, ...args],
+      {
+        env: {
+          ...process.env,
+          GIT_TERMINAL_PROMPT: '0',
+        },
+        maxBuffer: 20 * 1024 * 1024,
       },
-      maxBuffer: 20 * 1024 * 1024,
-    });
+    );
   }
 
   private async gitTry(repoPath: string, args: string[]): Promise<string | null> {
@@ -422,7 +427,6 @@ export class LocalGitSource {
 
     const aPath = formatDiffGitPath('a', relPath);
     const bPath = formatDiffGitPath('b', relPath);
-    const normalizedRel = relPath.split(path.sep).join('/');
 
     if (stat.size > MAX_UNTRACKED_BYTES) {
       return [
@@ -455,9 +459,9 @@ export class LocalGitSource {
     }
 
     let text = buf.toString('utf8');
-    const hadTrailingNewline = text.endsWith('\n');
+    const hadTrailingNewline = /\r?\n$/.test(text);
     if (hadTrailingNewline) {
-      text = text.slice(0, -1);
+      text = text.replace(/\r?\n$/, '');
     }
     const lines = text.split(/\r?\n/);
     const hunkLines = lines.map((line) => `+${line}`);
@@ -469,7 +473,7 @@ export class LocalGitSource {
       `diff --git ${aPath} ${bPath}`,
       'new file mode 100644',
       '--- /dev/null',
-      `+++ b/${normalizedRel}`,
+      `+++ ${bPath}`,
       `@@ -0,0 +1,${lines.length} @@`,
       ...hunkLines,
     ].join('\n');
@@ -525,11 +529,12 @@ export class LocalGitSource {
         : `detached@${headSha.slice(0, 7)}`;
 
     const baseRef = await this.resolveBaseRef(canonicalPath, unborn, opts.baseRef);
+    const hasExplicitBaseRef = Boolean(opts.baseRef?.trim());
     const isDefaultBranch =
       unborn ||
       baseRef === 'HEAD' ||
       branch === baseRef ||
-      `origin/${branch}` === baseRef;
+      (!hasExplicitBaseRef && `origin/${branch}` === baseRef);
 
     let baseSha = headSha;
     if (!isDefaultBranch && !unborn) {
@@ -612,7 +617,7 @@ export class LocalGitSource {
       numstatArgs = ['diff', '--no-color', '--no-ext-diff', '--numstat', '-M', meta.baseSha, '--'];
     } else if (meta.effectiveMode === 'uncommitted') {
       numstatArgs = meta.unborn
-        ? ['diff', '--no-color', '--no-ext-diff', '--numstat', '-M', '--cached', '--']
+        ? ['diff', '--no-color', '--no-ext-diff', '--numstat', '-M', EMPTY_TREE_SHA, '--']
         : ['diff', '--no-color', '--no-ext-diff', '--numstat', '-M', 'HEAD', '--'];
     } else {
       numstatArgs = ['diff', '--no-color', '--no-ext-diff', '--numstat', '-M', '--cached', '--'];
@@ -733,7 +738,7 @@ export class LocalGitSource {
       trackedDiff = res.stdout;
     } else if (effectiveMode === 'uncommitted') {
       const args = unborn
-        ? ['diff', '--no-color', '--no-ext-diff', '-M', '--cached', '--']
+        ? ['diff', '--no-color', '--no-ext-diff', '-M', EMPTY_TREE_SHA, '--']
         : ['diff', '--no-color', '--no-ext-diff', '-M', 'HEAD', '--'];
       const res = await this.git(canonicalPath, args);
       trackedDiff = res.stdout;

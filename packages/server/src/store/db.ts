@@ -189,8 +189,13 @@ function mapPrStateRow(row: PrStateRow): PrLocalState {
 function mapSessionRow(row: ReviewSessionRow): ReviewSession {
   let actionPlan: ReviewActionPlan | null = null;
   if (row.action_plan_json) {
-    const parsed: unknown = JSON.parse(row.action_plan_json);
-    actionPlan = ReviewActionPlanSchema.parse(parsed);
+    try {
+      const parsed: unknown = JSON.parse(row.action_plan_json);
+      const checked = ReviewActionPlanSchema.safeParse(parsed);
+      actionPlan = checked.success ? checked.data : null;
+    } catch {
+      actionPlan = null;
+    }
   }
 
   let toolTrace: ToolTraceEntry[] = [];
@@ -260,10 +265,15 @@ function mapMessageRow(row: SessionMessageRow): SessionMessage {
 }
 
 function mapDraftRow(row: DraftCommentRow): DraftComment {
-  const parsedHarnesses = JSON.parse(row.harness_ids_json) as unknown;
-  const harnessIds = Array.isArray(parsedHarnesses)
-    ? parsedHarnesses.filter((v): v is string => typeof v === 'string')
-    : [];
+  let harnessIds: string[] = [];
+  try {
+    const parsedHarnesses = JSON.parse(row.harness_ids_json) as unknown;
+    harnessIds = Array.isArray(parsedHarnesses)
+      ? parsedHarnesses.filter((v): v is string => typeof v === 'string')
+      : [];
+  } catch {
+    harnessIds = [];
+  }
 
   let harnessMessages: Record<string, string> | undefined;
   if (row.harness_messages_json) {
@@ -324,6 +334,7 @@ export class ReviewHubStore {
     }
 
     this.db = new DatabaseSync(this.dbPath);
+    this.db.exec('PRAGMA busy_timeout = 5000;');
     if (this.dbPath !== ':memory:') {
       this.db.exec('PRAGMA journal_mode = WAL;');
     }

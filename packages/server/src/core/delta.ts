@@ -13,6 +13,7 @@ import {
   StreamEvent,
   ToolTraceEntry,
 } from '@review-hub/shared';
+import { assertValidSha } from '../forge/github.js';
 import { ForgeProvider } from '../forge/provider.js';
 import { HarnessRegistry } from '../harness/driver.js';
 import { classifyHarnessError } from '../harness/errors.js';
@@ -309,6 +310,11 @@ export class DeltaVerifier {
   }
 
   async verifyFixes(opts: VerifyFixesOptions): Promise<VerifyFixesResult> {
+    const explicitBaseSha = opts.baseSha?.trim();
+    if (explicitBaseSha) {
+      assertValidSha(explicitBaseSha, 'baseSha');
+    }
+
     const driver = await resolveHarnessDriver(
       this.harnesses,
       opts.harnessId,
@@ -321,14 +327,17 @@ export class DeltaVerifier {
       opts.number,
     );
     const localState = this.store.getPrState(pr.id);
-    const fromSha = opts.baseSha?.trim() || localState?.lastReviewedSha || '';
+    const fromSha =
+      explicitBaseSha ||
+      localState?.lastReviewedSha ||
+      (hasExternalReviewDelta(pr) ? (pr.viewerReviewedSha ?? '') : '');
 
     if (!fromSha) {
       throw new Error(
         `No last_reviewed_sha recorded for ${pr.id}. Run an initial review first or pass --base <sha>.`,
       );
     }
-    if (fromSha.toLowerCase() === pr.headSha.toLowerCase()) {
+    if (pr.headSha.toLowerCase().startsWith(fromSha.toLowerCase())) {
       throw new Error(
         `PR ${pr.id} is already at reviewed SHA ${pr.headSha}; no new commits to verify.`,
       );
@@ -391,7 +400,11 @@ export class DeltaVerifier {
 
     const priorSessions = this.store.listSessionsByPr(pr.id);
     const resumableSession = priorSessions.find(
-      (s) => s.harnessId === driver.id && Boolean(s.externalSessionId),
+      (s) =>
+        s.harnessId === driver.id &&
+        s.status === 'completed' &&
+        s.mode !== 'chat' &&
+        Boolean(s.externalSessionId),
     );
 
     const session = this.store.createSession({
@@ -561,11 +574,6 @@ export class DeltaVerifier {
         sessionId: session.id,
         actionPlan: parsed.actionPlan,
       });
-    } else {
-      this.store.upsertPrState(pr.id, {
-        lastReviewedSha: pr.headSha,
-        lastReviewedAt: new Date().toISOString(),
-      });
     }
 
     opts.onEvent?.({
@@ -607,7 +615,7 @@ export class DeltaVerifier {
         `No prior review recorded for ${target.id}. Run an initial review first.`,
       );
     }
-    if (fromSha.toLowerCase() === target.snapshotId.toLowerCase()) {
+    if (target.snapshotId.toLowerCase().startsWith(fromSha.toLowerCase())) {
       throw new Error(
         `Local workspace ${target.repoName} (${target.branch}) has no changes since last review.`,
       );
@@ -639,7 +647,11 @@ export class DeltaVerifier {
 
     const priorSessions = this.store.listSessionsByPr(target.id);
     const resumableSession = priorSessions.find(
-      (s) => s.harnessId === driver.id && Boolean(s.externalSessionId),
+      (s) =>
+        s.harnessId === driver.id &&
+        s.status === 'completed' &&
+        s.mode !== 'chat' &&
+        Boolean(s.externalSessionId),
     );
 
     const session = this.store.createSession({
@@ -808,11 +820,6 @@ export class DeltaVerifier {
         type: 'action_plan_updated',
         sessionId: session.id,
         actionPlan: parsed.actionPlan,
-      });
-    } else {
-      this.store.upsertPrState(target.id, {
-        lastReviewedSha: target.snapshotId,
-        lastReviewedAt: new Date().toISOString(),
       });
     }
 

@@ -215,4 +215,89 @@ describe('parseUnifiedDiff', () => {
       `Summary\n\n${md}`,
     );
   });
+
+  it('decodes git C-quoted UTF-8 octal paths, escapes, mixed quotes, and quoted ---/+++ headers', () => {
+    const diff = [
+      'diff --git "a/docs/\\344\\270\\255\\346\\226\\207\\tfile.md" b/docs/renamed.md',
+      'similarity index 80%',
+      'rename from "docs/\\344\\270\\255\\346\\226\\207\\tfile.md"',
+      'rename to docs/renamed.md',
+      '--- "a/docs/\\344\\270\\255\\346\\226\\207\\tfile.md"',
+      '+++ b/docs/renamed.md',
+      '@@ -1 +1 @@',
+      '-old',
+      '+new',
+      'diff --git a/plain.ts "b/dir/quote \\"name\\".ts"',
+      'new file mode 100644',
+      '--- /dev/null',
+      '+++ "b/dir/quote \\"name\\".ts"',
+      '@@ -0,0 +1 @@',
+      '+export const ok = true;',
+    ].join('\n');
+
+    const files = parseUnifiedDiff(diff);
+    expect(files).toHaveLength(2);
+    expect(files[0]).toMatchObject({
+      path: 'docs/renamed.md',
+      oldPath: 'docs/中文\tfile.md',
+      status: 'renamed',
+      additions: 1,
+      deletions: 1,
+    });
+    expect(files[1]).toMatchObject({
+      path: 'dir/quote "name".ts',
+      status: 'added',
+      additions: 1,
+      deletions: 0,
+    });
+  });
+
+  it('never overwrites an existing file.path with another file oldPath and remaps renamed threads to file.path', () => {
+    const diff = [
+      'diff --git a/a.ts b/a.ts',
+      'new file mode 100644',
+      '--- /dev/null',
+      '+++ b/a.ts',
+      '@@ -0,0 +1,2 @@',
+      '+new a line 1',
+      '+new a line 2',
+      'diff --git a/a.ts b/b.ts',
+      'similarity index 90%',
+      'rename from a.ts',
+      'rename to b.ts',
+      '--- a/a.ts',
+      '+++ b/b.ts',
+      '@@ -10,1 +10,1 @@',
+      '-old line 10',
+      '+new line 10',
+      'diff --git a/legacy.ts b/modern.ts',
+      'similarity index 90%',
+      'rename from legacy.ts',
+      'rename to modern.ts',
+      '--- a/legacy.ts',
+      '+++ b/modern.ts',
+      '@@ -1,1 +1,1 @@',
+      '-old',
+      '+new',
+    ].join('\n');
+
+    const files = parseUnifiedDiff(diff);
+    const validMap = extractValidDiffLines(files);
+    // a.ts must keep its own added hunk lines [1, 2], NOT b.ts's line 10
+    expect(Array.from(validMap.get('a.ts')?.right ?? [])).toEqual([1, 2]);
+    expect(Array.from(validMap.get('b.ts')?.right ?? [])).toEqual([10]);
+
+    const partitioned = partitionThreadsAgainstDiff(
+      [
+        { path: 'a.ts', line: 1, side: 'RIGHT', body: 'New a.ts comment' },
+        { path: 'legacy.ts', line: 1, side: 'RIGHT', body: 'Comment on old rename path' },
+      ],
+      files,
+    );
+    expect(partitioned.invalid).toEqual([]);
+    expect(partitioned.valid).toEqual([
+      { path: 'a.ts', line: 1, side: 'RIGHT', body: 'New a.ts comment' },
+      { path: 'modern.ts', line: 1, side: 'RIGHT', body: 'Comment on old rename path' },
+    ]);
+  });
 });
