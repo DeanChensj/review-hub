@@ -504,24 +504,12 @@ export const ReviewSkillSelectionSchema = z.discriminatedUnion('mode', [
 export type ReviewSkillSelection = z.infer<typeof ReviewSkillSelectionSchema>;
 
 export const ReviewSkillCatalogItemSchema = z.object({
-  id: z.string().min(1),
   source: z.enum(['local', 'repo']),
   path: z.string().min(1),
   label: z.string().min(1),
-  description: z.string().optional(),
-  origin: z.string().optional(),
   reviewRelevant: z.boolean(),
 });
 export type ReviewSkillCatalogItem = z.infer<typeof ReviewSkillCatalogItemSchema>;
-
-export const RepoSkillScanSourceSchema = z.enum([
-  'worktree',
-  'linked_repo',
-  'local_workspace',
-  'forge',
-  'none',
-]);
-export type RepoSkillScanSource = z.infer<typeof RepoSkillScanSourceSchema>;
 
 export const ReviewHubConfigSchema = z.object({
   defaultHarness: z.string().optional(),

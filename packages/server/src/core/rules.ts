@@ -625,26 +625,15 @@ function expandHomePrefix(rawPath: string, userHomeDir: string): string {
   return path.resolve(rawPath);
 }
 
-function truncateDescription(raw: string | undefined, maxLen = 160): string | undefined {
-  if (!raw) return undefined;
-  const compact = raw.replace(/\s+/g, ' ').trim();
-  if (!compact) return undefined;
-  return compact.length > maxLen ? `${compact.slice(0, maxLen - 1)}…` : compact;
-}
-
-export function assertSafeRepoRelativeSkillPath(rawPath: string): string {
+function assertSafeRepoRelativeSkillPathImpl(rawPath: string): string {
   if (typeof rawPath !== 'string' || rawPath.includes('\0')) {
     throw new Error('Invalid repository review skill path');
   }
   const normalized = rawPath.trim().replace(/\\/g, '/').replace(/^\.\//, '');
-  if (!normalized) {
-    throw new Error('Repository review skill path must not be empty');
-  }
-  if (normalized.startsWith('/') || normalized.startsWith('~') || /^[A-Za-z]:/.test(normalized)) {
+  if (!normalized || normalized.startsWith('/') || normalized.startsWith('~') || /^[A-Za-z]:/.test(normalized)) {
     throw new Error('Repository review skill path must be relative to the repository root');
   }
-  const segments = normalized.split('/');
-  if (segments.some((seg) => seg === '..' || seg === '')) {
+  if (normalized.split('/').some((seg) => seg === '..' || seg === '')) {
     throw new Error('Repository review skill path must not contain ".." or empty segments');
   }
   const fileName = path.posix.basename(normalized);
@@ -654,116 +643,70 @@ export function assertSafeRepoRelativeSkillPath(rawPath: string): string {
   return normalized;
 }
 
-export async function assertSafeLocalSkillFilePath(
+export const assertSafeRepoRelativeSkillPath = assertSafeRepoRelativeSkillPathImpl;
+
+export async function resolveSafeLocalSkillPath(
   rawPath: string,
-  userHomeDir: string = os.homedir(),
-): Promise<{ realPath: string; displayPath: string }> {
-  if (typeof rawPath !== 'string' || rawPath.includes('\0')) {
+  opts: { userHomeDir?: string; allowDir?: boolean } = {},
+): Promise<{ realPath: string; displayPath: string; isDir: boolean }> {
+  if (typeof rawPath !== 'string' || rawPath.includes('\0') || !rawPath.trim()) {
     throw new Error('Invalid local review skill path');
   }
   const trimmed = rawPath.trim();
-  if (!trimmed) {
-    throw new Error('Local review skill path must not be empty');
-  }
-  const expanded = expandHomePrefix(trimmed, userHomeDir);
+  const userHomeDir = opts.userHomeDir ?? os.homedir();
   let realPath: string;
   let stat: Awaited<ReturnType<typeof fs.stat>>;
   try {
-    realPath = await fs.realpath(expanded);
+    realPath = await fs.realpath(expandHomePrefix(trimmed, userHomeDir));
     stat = await fs.stat(realPath);
   } catch {
-    throw new Error(`Local review skill file not found or unreadable: ${trimmed}`);
+    throw new Error(`Local review skill path not found or unreadable: ${trimmed}`);
+  }
+  if (stat.isDirectory()) {
+    if (!opts.allowDir) {
+      throw new Error(`Local review skill path must be a file: ${trimmed}`);
+    }
+    return { realPath, displayPath: trimmed, isDir: true };
   }
   if (!stat.isFile()) {
-    throw new Error(`Local review skill path must be a file: ${trimmed}`);
+    throw new Error(`Local review skill path must be a file${opts.allowDir ? ' or directory' : ''}: ${trimmed}`);
   }
   const fileName = path.basename(realPath);
   if (!isAllowedRuleFileName(fileName)) {
     throw new Error(`Unsupported review skill file extension for '${fileName}' (expected .md, .mdc, or .txt)`);
   }
   const realUserHome = await resolveSafeRealDir(userHomeDir);
-  return {
-    realPath,
-    displayPath: formatUserDisplayPath(realPath, realUserHome),
-  };
+  return { realPath, displayPath: formatUserDisplayPath(realPath, realUserHome), isDir: false };
 }
 
-export async function assertValidExtraSkillDirPath(
-  rawPath: string,
-  userHomeDir: string = os.homedir(),
-): Promise<string> {
-  if (typeof rawPath !== 'string' || rawPath.includes('\0')) {
-    throw new Error('Invalid local skill path');
-  }
-  const trimmed = rawPath.trim();
-  if (!trimmed) {
-    throw new Error('Local skill path must not be empty');
-  }
-  const expanded = expandHomePrefix(trimmed, userHomeDir);
-  let realPath: string;
-  let stat: Awaited<ReturnType<typeof fs.stat>>;
-  try {
-    realPath = await fs.realpath(expanded);
-    stat = await fs.stat(realPath);
-  } catch {
-    throw new Error(`Local skill path not found or unreadable: ${trimmed}`);
-  }
-  if (stat.isDirectory()) {
-    return trimmed;
-  }
-  if (stat.isFile()) {
-    const fileName = path.basename(realPath);
-    if (!isAllowedRuleFileName(fileName)) {
-      throw new Error(`Unsupported skill file extension for '${fileName}' (expected .md, .mdc, or .txt)`);
-    }
-    return trimmed;
-  }
-  throw new Error(`Local skill path must be a file or directory: ${trimmed}`);
-}
-
-function matchRepoSkillCandidate(relPath: string): {
-  matched: boolean;
-  origin: string;
-  isRootReviewDoc: boolean;
-  isCommand: boolean;
-} {
+function matchRepoSkillCandidate(relPath: string): { matched: boolean; forceRelevant: boolean } {
   const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
   if (!norm || norm.startsWith('/') || norm.split('/').includes('..')) {
-    return { matched: false, origin: '', isRootReviewDoc: false, isCommand: false };
+    return { matched: false, forceRelevant: false };
   }
-
-  for (const pattern of REPO_ROOT_REVIEW_DOC_PATTERNS) {
-    if (matchPathGlob(norm, pattern)) {
-      return { matched: true, origin: 'repo root', isRootReviewDoc: true, isCommand: false };
-    }
+  if (REPO_ROOT_REVIEW_DOC_PATTERNS.some((p) => matchPathGlob(norm, p))) {
+    return { matched: true, forceRelevant: true };
   }
-
   const base = path.posix.basename(norm).toLowerCase();
-  for (const dir of REPO_SKILL_DIRS) {
-    if (norm.startsWith(`${dir}/`) && base === 'skill.md') {
-      const rest = norm.slice(dir.length + 1);
-      const depth = rest.split('/').length - 1;
-      if (depth <= 3) {
-        return { matched: true, origin: dir, isRootReviewDoc: false, isCommand: false };
-      }
-    }
+  if (base === 'skill.md' && REPO_SKILL_DIRS.some((d) => norm.startsWith(`${d}/`) && norm.slice(d.length + 1).split('/').length - 1 <= 3)) {
+    return { matched: true, forceRelevant: false };
   }
-
-  for (const dir of REPO_COMMAND_DIRS) {
-    if (norm.startsWith(`${dir}/`) && path.posix.extname(base) === '.md') {
-      const rest = norm.slice(dir.length + 1);
-      const depth = rest.split('/').length - 1;
-      if (depth <= 2 && isReviewRelevantSkill({ filePath: norm })) {
-        return { matched: true, origin: dir, isRootReviewDoc: false, isCommand: true };
-      }
-    }
+  if (path.posix.extname(base) === '.md' && REPO_COMMAND_DIRS.some((d) => norm.startsWith(`${d}/`) && norm.slice(d.length + 1).split('/').length - 1 <= 2)) {
+    return isReviewRelevantSkill({ filePath: norm }) ? { matched: true, forceRelevant: true } : { matched: false, forceRelevant: false };
   }
-
-  return { matched: false, origin: '', isRootReviewDoc: false, isCommand: false };
+  return { matched: false, forceRelevant: false };
 }
 
 export function isRepoSkillCandidatePath(relPath: string): boolean {
   return matchRepoSkillCandidate(relPath).matched;
+}
+
+function sortSkillCatalogItems(items: ReviewSkillCatalogItem[]): ReviewSkillCatalogItem[] {
+  return [...items].sort((a, b) =>
+    a.reviewRelevant !== b.reviewRelevant
+      ? a.reviewRelevant ? -1 : 1
+      : a.label.localeCompare(b.label) || a.path.localeCompare(b.path),
+  );
 }
 
 export function classifyForgeRepoSkillPaths(paths: string[]): ReviewSkillCatalogItem[] {
@@ -775,42 +718,15 @@ export function classifyForgeRepoSkillPaths(paths: string[]): ReviewSkillCatalog
     const match = matchRepoSkillCandidate(norm);
     if (!match.matched) continue;
     seen.add(norm);
-    const label =
-      deriveSkillLabel(norm, {
-        globs: [],
-        applyTo: [],
-        paths: [],
-        tags: [],
-        body: '',
-      }) ?? path.posix.basename(norm);
-    const reviewRelevant =
-      match.isRootReviewDoc || match.isCommand || isReviewRelevantSkill({ filePath: norm });
+    const label = deriveSkillLabel(norm, { globs: [], applyTo: [], paths: [], tags: [], body: '' }) ?? path.posix.basename(norm);
     items.push({
-      id: `repo:${norm}`,
       source: 'repo',
       path: norm,
       label,
-      origin: match.origin,
-      reviewRelevant,
+      reviewRelevant: match.forceRelevant || isReviewRelevantSkill({ filePath: norm }),
     });
   }
   return sortSkillCatalogItems(items);
-}
-
-function sortSkillCatalogItems(items: ReviewSkillCatalogItem[]): ReviewSkillCatalogItem[] {
-  return [...items].sort((a, b) => {
-    if (a.reviewRelevant !== b.reviewRelevant) {
-      return a.reviewRelevant ? -1 : 1;
-    }
-    const aRh = a.origin?.startsWith('~/.review-hub') ? 0 : 1;
-    const bRh = b.origin?.startsWith('~/.review-hub') ? 0 : 1;
-    if (aRh !== bRh) {
-      return aRh - bRh;
-    }
-    const labelCmp = a.label.localeCompare(b.label);
-    if (labelCmp !== 0) return labelCmp;
-    return a.path.localeCompare(b.path);
-  });
 }
 
 async function resolveGlobCandidates(
@@ -1473,235 +1389,89 @@ export async function listAvailableReviewSkills(
   const userHomeDir = opts.userHomeDir ?? os.homedir();
   const reviewHubHomeDir = opts.reviewHubHomeDir ?? getReviewHubHome();
   const extraSkillDirs = opts.extraSkillDirs ?? [];
-  const includeUserLocal = opts.includeUserLocal !== false;
 
-  const readSkillMeta = async (
-    candidatePath: string,
-    allowedRoots: string[],
-    displayPath: (realFile: string) => string,
-    source: 'local' | 'repo',
-    origin: string,
-    forceReviewRelevant?: boolean,
-    requireReviewRelevant = false,
-    seenRealPaths?: Set<string>,
-    seenHashes?: Set<string>,
-  ): Promise<ReviewSkillCatalogItem | null> => {
-    let realFile: string;
-    try {
-      realFile = await fs.realpath(candidatePath);
-    } catch {
-      return null;
-    }
-    if (
-      allowedRoots.length > 0 &&
-      !allowedRoots.some((root) => isInsideRoot(root, realFile))
-    ) {
-      return null;
-    }
-    if (seenRealPaths?.has(realFile)) {
-      return null;
-    }
-    let stat: Awaited<ReturnType<typeof fs.stat>>;
-    try {
-      stat = await fs.stat(realFile);
-    } catch {
-      return null;
-    }
-    if (!stat.isFile() || !isAllowedRuleFileName(path.basename(realFile))) {
-      return null;
-    }
-    let rawContent: string;
-    try {
-      const bounded = await readFileBoundedUtf8(realFile, 16 * 1024);
-      rawContent = bounded.text;
-    } catch {
-      return null;
-    }
-    if (!rawContent.trim()) {
-      return null;
-    }
-
-    const parsed = parseMarkdownFrontmatter(rawContent);
-    const detectedRelevant = isReviewRelevantSkill({
-      filePath: realFile,
-      name: parsed.name,
-      description: parsed.description,
-      firstHeading: parsed.firstHeading,
-      tags: parsed.tags,
-    });
-    if (requireReviewRelevant && !detectedRelevant && !forceReviewRelevant) {
-      return null;
-    }
-
-    const hash = crypto.createHash('sha256').update(rawContent.trim()).digest('hex');
-    if (seenHashes?.has(hash)) {
-      seenRealPaths?.add(realFile);
-      return null;
-    }
-    seenRealPaths?.add(realFile);
-    seenHashes?.add(hash);
-
-    const relOrDisplay = displayPath(realFile);
-    const label = deriveSkillLabel(realFile, parsed) ?? path.basename(realFile);
-    const description = truncateDescription(parsed.description ?? parsed.firstHeading);
-    return {
-      id: `${source}:${relOrDisplay}`,
-      source,
-      path: relOrDisplay,
-      label,
-      ...(description ? { description } : {}),
-      origin,
-      reviewRelevant: forceReviewRelevant ?? detectedRelevant,
-    };
-  };
-
-  const localSkills: ReviewSkillCatalogItem[] = [];
-  if (includeUserLocal) {
-    const realUserHome = await resolveSafeRealDir(userHomeDir);
-    const realReviewHubHome = await resolveSafeRealDir(reviewHubHomeDir);
-    const allowedHomeRoots = [realUserHome, realReviewHubHome].filter(
-      (v): v is string => Boolean(v),
-    );
-    const displayUserPath = (realFile: string) =>
-      formatUserDisplayPath(realFile, realUserHome);
-    const seenPaths = new Set<string>();
-    const seenHashes = new Set<string>();
-
-    if (realReviewHubHome) {
-      const rhReview = await readSkillMeta(
-        path.join(realReviewHubHome, 'REVIEW.md'),
-        allowedHomeRoots,
-        displayUserPath,
-        'local',
-        '~/.review-hub',
-        true,
-        false,
-        seenPaths,
-        seenHashes,
-      );
-      if (rhReview) localSkills.push(rhReview);
-
-      const rhSkillFiles = await walkFilesUpToDepth(
-        path.join(realReviewHubHome, 'skills'),
-        3,
-        (name, depth) =>
-          name.toLowerCase() === 'skill.md' ||
-          (depth === 0 && path.extname(name).toLowerCase() === '.md'),
-        allowedHomeRoots,
-      );
-      for (const file of rhSkillFiles) {
-        const item = await readSkillMeta(
-          file,
-          allowedHomeRoots,
-          displayUserPath,
-          'local',
-          '~/.review-hub/skills',
-          true,
-          false,
-          seenPaths,
-          seenHashes,
-        );
-        if (item) localSkills.push(item);
-      }
-    }
-
-    for (const rawEntry of extraSkillDirs) {
-      const trimmed = rawEntry.trim();
-      if (!trimmed) continue;
-      const expanded = expandHomePrefix(trimmed, userHomeDir);
-      let realEntry: string;
-      let stat: Awaited<ReturnType<typeof fs.stat>>;
+  const addCatalogCandidates = async (
+    target: ReviewSkillCatalogItem[],
+    paths: string[],
+    cfg: {
+      source: 'local' | 'repo';
+      allowedRoots: string[];
+      displayPath: (realFile: string) => string;
+      seenPaths: Set<string>;
+      seenHashes: Set<string>;
+      forceRelevant?: boolean;
+      requireRelevant?: boolean;
+    },
+  ): Promise<void> => {
+    for (const candidatePath of paths) {
+      let realFile: string;
+      let rawContent: string;
       try {
-        realEntry = await fs.realpath(expanded);
-        stat = await fs.stat(realEntry);
+        realFile = await fs.realpath(candidatePath);
+        if (cfg.allowedRoots.length > 0 && !cfg.allowedRoots.some((r) => isInsideRoot(r, realFile))) continue;
+        if (cfg.seenPaths.has(realFile)) continue;
+        const stat = await fs.stat(realFile);
+        if (!stat.isFile() || !isAllowedRuleFileName(path.basename(realFile))) continue;
+        rawContent = (await readFileBoundedUtf8(realFile, 16 * 1024)).text;
       } catch {
         continue;
       }
-
-      if (stat.isFile()) {
-        const item = await readSkillMeta(
-          realEntry,
-          [realEntry],
-          displayUserPath,
-          'local',
-          'extraSkillDirs',
-          true,
-          false,
-          seenPaths,
-          seenHashes,
-        );
-        if (item) localSkills.push(item);
-      } else if (stat.isDirectory()) {
-        const candidates = await walkFilesUpToDepth(
-          realEntry,
-          3,
-          (name, depth) =>
-            name.toLowerCase() === 'skill.md' ||
-            (depth === 0 && path.extname(name).toLowerCase() === '.md'),
-          [realEntry],
-        );
-        for (const file of candidates) {
-          const item = await readSkillMeta(
-            file,
-            [realEntry],
-            displayUserPath,
-            'local',
-            trimmed,
-            undefined,
-            false,
-            seenPaths,
-            seenHashes,
-          );
-          if (item) localSkills.push(item);
-        }
-      }
+      if (!rawContent.trim()) continue;
+      const parsed = parseMarkdownFrontmatter(rawContent);
+      const reviewRelevant =
+        cfg.forceRelevant ??
+        isReviewRelevantSkill({
+          filePath: realFile,
+          name: parsed.name,
+          description: parsed.description,
+          firstHeading: parsed.firstHeading,
+          tags: parsed.tags,
+        });
+      if (cfg.requireRelevant && !reviewRelevant) continue;
+      const hash = crypto.createHash('sha256').update(rawContent.trim()).digest('hex');
+      cfg.seenPaths.add(realFile);
+      if (cfg.seenHashes.has(hash)) continue;
+      cfg.seenHashes.add(hash);
+      target.push({
+        source: cfg.source,
+        path: cfg.displayPath(realFile),
+        label: deriveSkillLabel(realFile, parsed) ?? path.basename(realFile),
+        reviewRelevant,
+      });
     }
+  };
 
+  const isSkillOrTopMd = (name: string, depth: number) =>
+    name.toLowerCase() === 'skill.md' || (depth === 0 && path.extname(name).toLowerCase() === '.md');
+  const isSkillMd = (name: string) => name.toLowerCase() === 'skill.md';
+  const isMd = (name: string) => path.extname(name).toLowerCase() === '.md';
+
+  const localSkills: ReviewSkillCatalogItem[] = [];
+  if (opts.includeUserLocal !== false) {
+    const realUserHome = await resolveSafeRealDir(userHomeDir);
+    const realRhHome = await resolveSafeRealDir(reviewHubHomeDir);
+    const allowedRoots = [realUserHome, realRhHome].filter((v): v is string => Boolean(v));
+    const displayUserPath = (f: string) => formatUserDisplayPath(f, realUserHome);
+    const seenPaths = new Set<string>();
+    const seenHashes = new Set<string>();
+
+    if (realRhHome) {
+      await addCatalogCandidates(localSkills, [path.join(realRhHome, 'REVIEW.md')], { source: 'local', allowedRoots, displayPath: displayUserPath, seenPaths, seenHashes, forceRelevant: true });
+      await addCatalogCandidates(localSkills, await walkFilesUpToDepth(path.join(realRhHome, 'skills'), 3, isSkillOrTopMd, allowedRoots), { source: 'local', allowedRoots, displayPath: displayUserPath, seenPaths, seenHashes, forceRelevant: true });
+    }
+    for (const rawEntry of extraSkillDirs) {
+      if (!rawEntry.trim()) continue;
+      const resolved = await resolveSafeLocalSkillPath(rawEntry, { userHomeDir, allowDir: true }).catch(() => null);
+      if (!resolved) continue;
+      const files = resolved.isDir ? await walkFilesUpToDepth(resolved.realPath, 3, isSkillOrTopMd, [resolved.realPath]) : [resolved.realPath];
+      await addCatalogCandidates(localSkills, files, { source: 'local', allowedRoots: [resolved.realPath], displayPath: displayUserPath, seenPaths, seenHashes, forceRelevant: resolved.isDir ? undefined : true });
+    }
     if (realUserHome) {
       for (const relDir of USER_SKILL_DIRS) {
-        const files = await walkFilesUpToDepth(
-          path.join(realUserHome, relDir),
-          3,
-          (name) => name.toLowerCase() === 'skill.md',
-          allowedHomeRoots,
-        );
-        for (const file of files) {
-          const item = await readSkillMeta(
-            file,
-            allowedHomeRoots,
-            displayUserPath,
-            'local',
-            `~/${relDir}`,
-            undefined,
-            false,
-            seenPaths,
-            seenHashes,
-          );
-          if (item) localSkills.push(item);
-        }
+        await addCatalogCandidates(localSkills, await walkFilesUpToDepth(path.join(realUserHome, relDir), 3, isSkillMd, allowedRoots), { source: 'local', allowedRoots, displayPath: displayUserPath, seenPaths, seenHashes });
       }
-
       for (const relDir of USER_COMMAND_DIRS) {
-        const files = await walkFilesUpToDepth(
-          path.join(realUserHome, relDir),
-          2,
-          (name) => path.extname(name).toLowerCase() === '.md',
-          allowedHomeRoots,
-        );
-        for (const file of files) {
-          const item = await readSkillMeta(
-            file,
-            allowedHomeRoots,
-            displayUserPath,
-            'local',
-            `~/${relDir}`,
-            true,
-            true,
-            seenPaths,
-            seenHashes,
-          );
-          if (item) localSkills.push(item);
-        }
+        await addCatalogCandidates(localSkills, await walkFilesUpToDepth(path.join(realUserHome, relDir), 2, isMd, allowedRoots), { source: 'local', allowedRoots, displayPath: displayUserPath, seenPaths, seenHashes, requireRelevant: true });
       }
     }
   }
@@ -1710,78 +1480,22 @@ export async function listAvailableReviewSkills(
   if (opts.worktreePath) {
     const realRoot = await resolveSafeRealDir(opts.worktreePath);
     if (realRoot) {
-      const displayRepoPath = (realFile: string) =>
-        path.relative(realRoot, realFile).replace(/\\/g, '/');
+      const displayRepoPath = (f: string) => path.relative(realRoot, f).replace(/\\/g, '/');
       const seenPaths = new Set<string>();
       const seenHashes = new Set<string>();
-
       for (const pattern of REPO_ROOT_REVIEW_DOC_PATTERNS) {
-        const candidates = await resolveGlobCandidates(realRoot, pattern);
-        for (const candidate of candidates) {
-          const item = await readSkillMeta(
-            candidate,
-            [realRoot],
-            displayRepoPath,
-            'repo',
-            'repo root',
-            true,
-            false,
-            seenPaths,
-            seenHashes,
-          );
-          if (item) repoSkills.push(item);
-        }
+        await addCatalogCandidates(repoSkills, await resolveGlobCandidates(realRoot, pattern), { source: 'repo', allowedRoots: [realRoot], displayPath: displayRepoPath, seenPaths, seenHashes, forceRelevant: true });
       }
-
       for (const relDir of REPO_SKILL_DIRS) {
-        const dirAbs = path.join(realRoot, relDir);
-        const st = await resolveSafeRealDir(dirAbs);
-        if (!st || !isInsideRoot(realRoot, st)) continue;
-        const files = await walkFilesUpToDepth(
-          st,
-          3,
-          (name) => name.toLowerCase() === 'skill.md',
-          [realRoot],
-        );
-        for (const file of files) {
-          const item = await readSkillMeta(
-            file,
-            [realRoot],
-            displayRepoPath,
-            'repo',
-            relDir,
-            undefined,
-            false,
-            seenPaths,
-            seenHashes,
-          );
-          if (item) repoSkills.push(item);
+        const st = await resolveSafeRealDir(path.join(realRoot, relDir));
+        if (st && isInsideRoot(realRoot, st)) {
+          await addCatalogCandidates(repoSkills, await walkFilesUpToDepth(st, 3, isSkillMd, [realRoot]), { source: 'repo', allowedRoots: [realRoot], displayPath: displayRepoPath, seenPaths, seenHashes });
         }
       }
-
       for (const relDir of REPO_COMMAND_DIRS) {
-        const dirAbs = path.join(realRoot, relDir);
-        const st = await resolveSafeRealDir(dirAbs);
-        if (!st || !isInsideRoot(realRoot, st)) continue;
-        const files = await walkFilesUpToDepth(
-          st,
-          2,
-          (name) => path.extname(name).toLowerCase() === '.md',
-          [realRoot],
-        );
-        for (const file of files) {
-          const item = await readSkillMeta(
-            file,
-            [realRoot],
-            displayRepoPath,
-            'repo',
-            relDir,
-            true,
-            true,
-            seenPaths,
-            seenHashes,
-          );
-          if (item) repoSkills.push(item);
+        const st = await resolveSafeRealDir(path.join(realRoot, relDir));
+        if (st && isInsideRoot(realRoot, st)) {
+          await addCatalogCandidates(repoSkills, await walkFilesUpToDepth(st, 2, isMd, [realRoot]), { source: 'repo', allowedRoots: [realRoot], displayPath: displayRepoPath, seenPaths, seenHashes, requireRelevant: true });
         }
       }
     }
@@ -1841,9 +1555,9 @@ export async function discoverRepoRules(
         );
       }
     } else {
-      const { realPath, displayPath } = await assertSafeLocalSkillFilePath(
+      const { realPath, displayPath } = await resolveSafeLocalSkillPath(
         reviewSkill.path,
-        userHomeDir,
+        { userHomeDir, allowDir: false },
       );
       const added = await collector.tryAddFile({
         candidatePath: realPath,

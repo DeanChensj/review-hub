@@ -591,11 +591,8 @@ export function App() {
               reviewSkill={hub.activeReviewSkill}
               globalDefaultReviewSkill={hub.globalDefaultReviewSkill}
               onChangeReviewSkill={hub.handleChangeReviewSkill}
-              localSkills={hub.activeLocalSkills}
-              repoSkills={hub.activeRepoSkills}
-              repoScanSource={hub.activeRepoScanSource}
-              skillsLoading={hub.activeSkillsLoading}
-              skillsError={hub.activeSkillsError}
+              skills={hub.activeSkills}
+              skillsLoading={hub.skillsLoading}
               onEnsureTargetSkills={() => void hub.ensureTargetSkillsLoaded()}
               onRefreshTargetSkills={hub.handleRefreshTargetSkills}
               onOpenManageSkills={() => {
@@ -637,11 +634,8 @@ export function App() {
                   reviewSkill={hub.activeReviewSkill}
                   globalDefaultReviewSkill={hub.globalDefaultReviewSkill}
                   onChangeReviewSkill={hub.handleChangeReviewSkill}
-                  localSkills={hub.activeLocalSkills}
-                  repoSkills={hub.activeRepoSkills}
-                  repoScanSource={hub.activeRepoScanSource}
-                  skillsLoading={hub.activeSkillsLoading}
-                  skillsError={hub.activeSkillsError}
+                  skills={hub.activeSkills}
+                  skillsLoading={hub.skillsLoading}
                   onEnsureTargetSkills={() => void hub.ensureTargetSkillsLoaded()}
                   onRefreshTargetSkills={hub.handleRefreshTargetSkills}
                   onOpenManageSkills={() => {
@@ -853,9 +847,8 @@ export function App() {
 
       {hub.showReviewSkillsModal && (
         <ReviewSkillsModal
-          config={hub.skillsConfig}
-          loading={hub.skillsConfigLoading}
-          error={hub.skillsConfigError}
+          skillsConfig={hub.skillsConfig}
+          loading={hub.skillsLoading}
           onRefresh={hub.loadSkillsConfig}
           onSaveConfig={hub.handleUpdateSkillsConfig}
           onClose={() => hub.setShowReviewSkillsModal(false)}

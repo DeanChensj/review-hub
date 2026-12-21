@@ -54,77 +54,21 @@ export const DEMO_MODELS_BY_HARNESS: Record<string, HarnessModelOption[]> = {
 };
 
 export const DEMO_LOCAL_SKILLS: ReviewSkillCatalogItem[] = [
-  {
-    id: 'local:~/.review-hub/REVIEW.md',
-    source: 'local',
-    path: '~/.review-hub/REVIEW.md',
-    label: 'REVIEW',
-    description: 'Global Review Hub rubric override with custom confidence & tone guidelines.',
-    origin: '~/.review-hub',
-    reviewRelevant: true,
-  },
-  {
-    id: 'local:~/.claude/skills/security-code-review/SKILL.md',
-    source: 'local',
-    path: '~/.claude/skills/security-code-review/SKILL.md',
-    label: 'security-code-review',
-    description: 'Audit auth boundaries, injection surfaces, crypto misuse, and secret handling.',
-    origin: '~/.claude/skills',
-    reviewRelevant: true,
-  },
-  {
-    id: 'local:~/.agents/skills/react-perf/SKILL.md',
-    source: 'local',
-    path: '~/.agents/skills/react-perf/SKILL.md',
-    label: 'react-perf',
-    description: 'React rendering, memoization, and bundle-size review checklist.',
-    origin: '~/.agents/skills',
-    reviewRelevant: false,
-  },
+  { source: 'local', path: '~/.review-hub/REVIEW.md', label: 'REVIEW', reviewRelevant: true },
+  { source: 'local', path: '~/.claude/skills/security-code-review/SKILL.md', label: 'security-code-review', reviewRelevant: true },
+  { source: 'local', path: '~/.agents/skills/react-perf/SKILL.md', label: 'react-perf', reviewRelevant: false },
 ];
 
 export const DEMO_REPO_SKILLS_BY_SLUG: Record<string, ReviewSkillCatalogItem[]> = {
   'acme/payments-api': [
-    {
-      id: 'repo:.claude/skills/payments-review/SKILL.md',
-      source: 'repo',
-      path: '.claude/skills/payments-review/SKILL.md',
-      label: 'payments-review',
-      description: 'Verify webhook signature checks, idempotency locks, and ledger transactions.',
-      origin: '.claude/skills',
-      reviewRelevant: true,
-    },
-    {
-      id: 'repo:REVIEW.md',
-      source: 'repo',
-      path: 'REVIEW.md',
-      label: 'REVIEW',
-      description: 'Payments API pull request review checklist and severity rubric.',
-      origin: 'repo',
-      reviewRelevant: true,
-    },
+    { source: 'repo', path: '.claude/skills/payments-review/SKILL.md', label: 'payments-review', reviewRelevant: true },
+    { source: 'repo', path: 'REVIEW.md', label: 'REVIEW', reviewRelevant: true },
   ],
   'acme/web-checkout': [
-    {
-      id: 'repo:.agents/skills/frontend-review/SKILL.md',
-      source: 'repo',
-      path: '.agents/skills/frontend-review/SKILL.md',
-      label: 'frontend-review',
-      description: 'Check accessibility, currency formatting, and checkout error states.',
-      origin: '.agents/skills',
-      reviewRelevant: true,
-    },
+    { source: 'repo', path: '.agents/skills/frontend-review/SKILL.md', label: 'frontend-review', reviewRelevant: true },
   ],
   'acme/auth-gateway': [
-    {
-      id: 'repo:.github/review-security.md',
-      source: 'repo',
-      path: '.github/review-security.md',
-      label: 'review-security',
-      description: 'JWKS rotation, key grace windows, and token verification invariants.',
-      origin: 'repo',
-      reviewRelevant: true,
-    },
+    { source: 'repo', path: '.github/review-security.md', label: 'review-security', reviewRelevant: true },
   ],
 };
 

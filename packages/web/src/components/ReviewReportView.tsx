@@ -9,7 +9,6 @@ import type {
   LocalWorkspaceTarget,
   PrLocalState,
   PullRequestDetail,
-  RepoSkillScanSource,
   ReviewContextSource,
   ReviewSession,
   ReviewSkillCatalogItem,
@@ -40,7 +39,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { confidenceBadgeClass } from '../lib/confidence.js';
 import { sanitizeUrl } from '../lib/markdown.js';
 import { getStaleReportInfo } from '../lib/publish-guardrails.js';
-import { formatReviewSkillShortLabel } from '../lib/review-skill.js';
+import { formatSkillLabel } from '../lib/review-skill.js';
 import { ReviewSkillSelector } from './ReviewSkillSelector.js';
 import {
   hasReviewReportContent,
@@ -80,11 +79,8 @@ interface ReviewReportViewProps {
   reviewSkill?: ReviewSkillSelection;
   globalDefaultReviewSkill?: ReviewSkillSelection;
   onChangeReviewSkill?: (next: ReviewSkillSelection) => void;
-  localSkills?: ReviewSkillCatalogItem[];
-  repoSkills?: ReviewSkillCatalogItem[];
-  repoScanSource?: RepoSkillScanSource;
+  skills?: ReviewSkillCatalogItem[];
   skillsLoading?: boolean;
-  skillsError?: string | null;
   onEnsureTargetSkills?: () => void;
   onRefreshTargetSkills?: () => void;
   onOpenManageSkills?: () => void;
@@ -215,11 +211,8 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   reviewSkill = { mode: 'auto' },
   globalDefaultReviewSkill,
   onChangeReviewSkill,
-  localSkills = [],
-  repoSkills = [],
-  repoScanSource = 'none',
+  skills = [],
   skillsLoading = false,
-  skillsError = null,
   onEnsureTargetSkills,
   onRefreshTargetSkills,
   onOpenManageSkills,
@@ -479,9 +472,8 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     Boolean(onCreateDraft) && !(localTarget && localTarget.changedFiles === 0);
   const showFocusInput = focusExpanded || reviewFocus.length > 0;
   const skillShortLabel = useMemo(
-    () =>
-      formatReviewSkillShortLabel(reviewSkill, [...repoSkills, ...localSkills]),
-    [reviewSkill, repoSkills, localSkills],
+    () => formatSkillLabel(reviewSkill, skills),
+    [reviewSkill, skills],
   );
   useEffect(() => {
     if (showLaunchCard && onEnsureTargetSkills) {
@@ -1059,11 +1051,8 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                           value={reviewSkill}
                           onChange={onChangeReviewSkill}
                           globalDefault={globalDefaultReviewSkill}
-                          localSkills={localSkills}
-                          repoSkills={repoSkills}
-                          repoScanSource={repoScanSource}
+                          skills={skills}
                           loading={skillsLoading}
-                          error={skillsError}
                           onRefresh={onRefreshTargetSkills}
                           onManageSkills={onOpenManageSkills}
                         />

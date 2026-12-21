@@ -4,11 +4,13 @@ import type {
   ActiveJobInfo,
   ActiveJobKind,
   ReviewHubConfig,
+  ReviewSkillSelection,
   StreamEvent,
 } from '@review-hub/shared';
 import { getReviewHubHome } from '../config.js';
 import type { DeltaVerifier } from '../core/delta.js';
 import type { ReviewRunner } from '../core/review-runner.js';
+import { assertSafeRepoRelativeSkillPath } from '../core/rules.js';
 import type { WorktreeManager } from '../core/worktree.js';
 import { assertValidPrNumber, assertValidSlug } from '../forge/github.js';
 import type { ForgeProvider } from '../forge/provider.js';
@@ -54,7 +56,6 @@ export interface RouteContext {
   localGit: LocalGitSource;
   initialLocalPaths: string[];
   localWorkspacePaths: Map<string, string>;
-  repoSkillCache: Map<string, { paths: string[]; fetchedAt: number }>;
   broadcast: (event: StreamEvent | Record<string, unknown>) => void;
 }
 
@@ -177,6 +178,19 @@ export function sendJson(res: ServerResponse, status: number, data: unknown): vo
     'Cache-Control': 'no-store',
   });
   res.end(payload);
+}
+
+export function assertValidReviewSkillInput(selection?: ReviewSkillSelection): void {
+  if (!selection || selection.mode !== 'skill') return;
+  if (selection.source === 'repo') {
+    try {
+      assertSafeRepoRelativeSkillPath(selection.path);
+    } catch (err) {
+      throw new HttpError(400, err instanceof Error ? err.message : String(err));
+    }
+  } else if (selection.path.includes('\0') || !selection.path.trim()) {
+    throw new HttpError(400, 'Invalid local review skill path');
+  }
 }
 
 export function selectEnabledDrafts(

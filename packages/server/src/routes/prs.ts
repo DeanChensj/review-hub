@@ -8,7 +8,6 @@ import {
   PublishReviewRequestSchema,
   renderHtmlReviewReport,
   type ReviewCapabilities,
-  type ReviewSkillSelection,
   ReviewSkillSelectionSchema,
 } from '@review-hub/shared';
 import { z } from 'zod';
@@ -17,7 +16,6 @@ import {
   hasExternalReviewDelta,
   shasMatch,
 } from '../core/delta.js';
-import { assertSafeRepoRelativeSkillPath } from '../core/rules.js';
 import {
   appendDegradedThreadsToBody,
   partitionThreadsAgainstDiff,
@@ -29,6 +27,7 @@ import {
 import type { ReviewHubStore } from '../store/db.js';
 import {
   assertNoActiveReviewJob,
+  assertValidReviewSkillInput,
   HttpError,
   parsePrRouteParams,
   readJsonBody,
@@ -65,19 +64,6 @@ const CrossCheckSchema = z.object({
   focus: z.string().trim().max(2000).optional(),
   reviewSkill: ReviewSkillSelectionSchema.optional(),
 });
-
-function validateReviewSkillSyntax(selection?: ReviewSkillSelection): void {
-  if (!selection || selection.mode !== 'skill') return;
-  if (selection.source === 'repo') {
-    try {
-      assertSafeRepoRelativeSkillPath(selection.path);
-    } catch (err) {
-      throw new HttpError(400, err instanceof Error ? err.message : String(err));
-    }
-  } else if (selection.path.includes('\0') || !selection.path.trim()) {
-    throw new HttpError(400, 'Invalid local review skill path');
-  }
-}
 
 const ChatPrSchema = z.object({
   question: z.string().trim().min(1).max(20_000),
@@ -309,7 +295,7 @@ export async function handlePrRoutes(
   if (action === 'review') {
     assertNoActiveReviewJob(ctx, prId);
     const body = TriggerReviewSchema.parse(await readJsonBody(req));
-    validateReviewSkillSyntax(body.reviewSkill);
+    assertValidReviewSkillInput(body.reviewSkill);
     const [pr, auth] = await Promise.all([
       ctx.forge.getPullRequest(owner, repo, number).catch(() => null),
       ctx.forge.checkAuth().catch(() => null),
@@ -381,7 +367,7 @@ export async function handlePrRoutes(
   if (action === 'crosscheck') {
     assertNoActiveReviewJob(ctx, prId);
     const body = CrossCheckSchema.parse(await readJsonBody(req));
-    validateReviewSkillSyntax(body.reviewSkill);
+    assertValidReviewSkillInput(body.reviewSkill);
     assertNoActiveReviewJob(ctx, prId);
     const jobId = crypto.randomUUID();
     const controller = new AbortController();

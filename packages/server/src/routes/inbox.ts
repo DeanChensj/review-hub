@@ -1,15 +1,9 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import {
-  InboxScopeSchema,
-  makePrId,
-  type ReviewSkillSelection,
-  ReviewSkillSelectionSchema,
-} from '@review-hub/shared';
+import { InboxScopeSchema, makePrId } from '@review-hub/shared';
 import { z } from 'zod';
 import { saveConfig } from '../config.js';
 import { computeDeltaStatus, hasExternalReviewDelta } from '../core/delta.js';
-import { assertSafeRepoRelativeSkillPath } from '../core/rules.js';
 import {
   assertValidPrNumber,
   assertValidSlug,
@@ -47,7 +41,6 @@ const BatchReviewSchema = z.object({
     .max(20),
   harnessId: z.string().optional(),
   model: z.string().optional(),
-  reviewSkill: ReviewSkillSelectionSchema.optional(),
 });
 
 async function runBatchReviews(
@@ -56,7 +49,6 @@ async function runBatchReviews(
   prs: Array<{ owner: string; repo: string; number: number }>,
   harnessId?: string,
   model?: string,
-  reviewSkill?: ReviewSkillSelection,
 ): Promise<void> {
   const concurrency = 2;
   let index = 0;
@@ -117,7 +109,6 @@ async function runBatchReviews(
             number: item.number,
             harnessId,
             model,
-            reviewSkill,
             signal: controller.signal,
             onEvent,
           });
@@ -282,17 +273,6 @@ export async function handleInboxRoutes(
 
   if (method === 'POST' && pathname === '/api/inbox/batch-review') {
     const body = BatchReviewSchema.parse(await readJsonBody(req));
-    if (body.reviewSkill?.mode === 'skill') {
-      if (body.reviewSkill.source === 'repo') {
-        try {
-          assertSafeRepoRelativeSkillPath(body.reviewSkill.path);
-        } catch (err) {
-          throw new HttpError(400, err instanceof Error ? err.message : String(err));
-        }
-      } else if (body.reviewSkill.path.includes('\0') || !body.reviewSkill.path.trim()) {
-        throw new HttpError(400, 'Invalid local review skill path');
-      }
-    }
     const seen = new Set<string>();
     const validatedPrs: Array<{ owner: string; repo: string; number: number }> =
       [];
@@ -329,7 +309,6 @@ export async function handleInboxRoutes(
         validatedPrs,
         body.harnessId,
         body.model,
-        body.reviewSkill,
       );
     });
     return true;

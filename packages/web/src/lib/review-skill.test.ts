@@ -1,24 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
-  decodeSkillSelectValue,
-  encodeSkillSelectValue,
-  formatReviewSkillShortLabel,
-  isRepoSkillMissingFromCatalog,
-  partitionCatalogSkills,
+  decodeSkillValue,
+  encodeSkillValue,
+  formatSkillLabel,
   reviewSkillEquals,
 } from './review-skill.js';
 
 describe('review-skill helpers', () => {
-  const catalog = [
+  const skills = [
     {
-      id: 'repo:.claude/skills/payments-review/SKILL.md',
       source: 'repo' as const,
       path: '.claude/skills/payments-review/SKILL.md',
       label: 'payments-review',
       reviewRelevant: true,
     },
     {
-      id: 'local:~/.claude/skills/react-perf/SKILL.md',
       source: 'local' as const,
       path: '~/.claude/skills/react-perf/SKILL.md',
       label: 'react-perf',
@@ -27,21 +23,19 @@ describe('review-skill helpers', () => {
   ];
 
   it('encodes and decodes select values accurately', () => {
-    expect(encodeSkillSelectValue({ mode: 'auto' })).toBe('__auto__');
-    expect(encodeSkillSelectValue({ mode: 'builtin' })).toBe('__builtin__');
+    expect(encodeSkillValue({ mode: 'auto' })).toBe('__auto__');
+    expect(encodeSkillValue({ mode: 'builtin' })).toBe('__builtin__');
     expect(
-      encodeSkillSelectValue({
+      encodeSkillValue({
         mode: 'skill',
         source: 'repo',
         path: '.claude/skills/payments-review/SKILL.md',
       }),
     ).toBe('repo:.claude/skills/payments-review/SKILL.md');
 
-    expect(decodeSkillSelectValue('__auto__')).toEqual({ mode: 'auto' });
-    expect(decodeSkillSelectValue('__builtin__')).toEqual({ mode: 'builtin' });
-    expect(
-      decodeSkillSelectValue('local:~/.claude/skills/react-perf/SKILL.md', true),
-    ).toEqual({
+    expect(decodeSkillValue('__auto__')).toEqual({ mode: 'auto' });
+    expect(decodeSkillValue('__builtin__')).toEqual({ mode: 'builtin' });
+    expect(decodeSkillValue('local:~/.claude/skills/react-perf/SKILL.md', true)).toEqual({
       mode: 'skill',
       source: 'local',
       path: '~/.claude/skills/react-perf/SKILL.md',
@@ -49,7 +43,7 @@ describe('review-skill helpers', () => {
     });
   });
 
-  it('compares selections and formats short labels', () => {
+  it('compares selections and formats labels', () => {
     expect(reviewSkillEquals(undefined, { mode: 'auto' })).toBe(true);
     expect(
       reviewSkillEquals(
@@ -58,36 +52,19 @@ describe('review-skill helpers', () => {
       ),
     ).toBe(false);
 
-    expect(formatReviewSkillShortLabel({ mode: 'auto' }, catalog)).toBe('Auto');
-    expect(formatReviewSkillShortLabel({ mode: 'builtin' }, catalog)).toBe('Built-in');
+    expect(formatSkillLabel({ mode: 'auto' }, skills)).toBe('Auto');
+    expect(formatSkillLabel({ mode: 'builtin' }, skills)).toBe('Built-in');
     expect(
-      formatReviewSkillShortLabel(
+      formatSkillLabel(
         { mode: 'skill', source: 'repo', path: '.claude/skills/payments-review/SKILL.md' },
-        catalog,
+        skills,
       ),
     ).toBe('payments-review');
     expect(
-      formatReviewSkillShortLabel(
+      formatSkillLabel(
         { mode: 'skill', source: 'local', path: '~/custom/security-audit/SKILL.md' },
-        catalog,
+        skills,
       ),
     ).toBe('security-audit');
-  });
-
-  it('detects missing repo skills only when a repo scan succeeded and partitions catalog', () => {
-    const missing = { mode: 'skill' as const, source: 'repo' as const, path: 'missing.md' };
-    expect(isRepoSkillMissingFromCatalog(missing, catalog, 'none')).toBe(false);
-    expect(isRepoSkillMissingFromCatalog(missing, catalog, 'worktree')).toBe(true);
-    expect(
-      isRepoSkillMissingFromCatalog(
-        { mode: 'skill', source: 'repo', path: '.claude/skills/payments-review/SKILL.md' },
-        catalog,
-        'worktree',
-      ),
-    ).toBe(false);
-
-    const partitioned = partitionCatalogSkills(catalog);
-    expect(partitioned.reviewMatched.map((s) => s.label)).toEqual(['payments-review']);
-    expect(partitioned.other.map((s) => s.label)).toEqual(['react-perf']);
   });
 });

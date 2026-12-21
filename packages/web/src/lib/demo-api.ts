@@ -27,8 +27,8 @@ import type {
   InboxPullRequest,
   PullRequestBundleResponse,
   ServerStreamEvent,
-  SkillsConfigResponse,
-  TargetSkillsResponse,
+  SkillsResponse,
+  SkillsTarget,
 } from './api.js';
 import { APP_VERSION } from './version.js';
 
@@ -37,7 +37,6 @@ interface DemoStoreState {
   watchedRepos: string[];
   stats: HarnessPrecisionStats[];
   defaultReviewSkill: ReviewSkillSelection;
-  discoverLocalContext: boolean;
   extraSkillDirs: string[];
   listeners: Set<(event: ServerStreamEvent) => void>;
 }
@@ -52,7 +51,6 @@ function getState(): DemoStoreState {
       watchedRepos: [...dataset.config.watchedRepos],
       stats: dataset.precisionStats.map((s) => ({ ...s })),
       defaultReviewSkill: dataset.config.defaultReviewSkill ?? { mode: 'auto' },
-      discoverLocalContext: dataset.config.discoverLocalContext ?? true,
       extraSkillDirs: [...(dataset.config.extraSkillDirs ?? [])],
       listeners: new Set(),
     };
@@ -779,73 +777,33 @@ export async function demoCreateLocalHumanDraft(): Promise<never> {
   throw new Error('Local repositories are unavailable in static demo mode.');
 }
 
-function buildDemoSkillsConfig(): SkillsConfigResponse {
+function buildDemoSkillsResponse(target?: SkillsTarget): SkillsResponse {
   const state = getState();
+  const repoSkills =
+    target?.kind === 'pr'
+      ? (DEMO_REPO_SKILLS_BY_SLUG[`${target.owner}/${target.repo}`] ?? [])
+      : [];
   return {
     defaultReviewSkill: state.defaultReviewSkill,
-    discoverLocalContext: state.discoverLocalContext,
     extraSkillDirs: [...state.extraSkillDirs],
-    localSkills: state.discoverLocalContext
-      ? DEMO_LOCAL_SKILLS.map((s) => ({ ...s }))
-      : [],
-    builtinSkill: {
-      id: 'review-hub-default',
-      label: 'Review Hub Default',
-      description:
-        'Built-in Karpathy-inspired high-signal rubric with 0–100 confidence calibration.',
-    },
+    skills: [...repoSkills, ...DEMO_LOCAL_SKILLS].map((s) => ({ ...s })),
   };
 }
 
-export async function demoFetchSkillsConfig(): Promise<SkillsConfigResponse> {
-  return buildDemoSkillsConfig();
+export async function demoFetchSkills(target?: SkillsTarget): Promise<SkillsResponse> {
+  return buildDemoSkillsResponse(target);
 }
 
 export async function demoUpdateSkillsConfig(patch: {
   defaultReviewSkill?: ReviewSkillSelection;
-  discoverLocalContext?: boolean;
   extraSkillDirs?: string[];
-}): Promise<SkillsConfigResponse> {
+}): Promise<SkillsResponse> {
   const state = getState();
   if (patch.defaultReviewSkill !== undefined) {
     state.defaultReviewSkill = patch.defaultReviewSkill;
   }
-  if (patch.discoverLocalContext !== undefined) {
-    state.discoverLocalContext = patch.discoverLocalContext;
-  }
   if (patch.extraSkillDirs !== undefined) {
     state.extraSkillDirs = [...patch.extraSkillDirs];
   }
-  return buildDemoSkillsConfig();
-}
-
-export async function demoFetchPrSkills(
-  owner: string,
-  repo: string,
-  _number: number,
-): Promise<TargetSkillsResponse> {
-  const state = getState();
-  const repoSkills = (DEMO_REPO_SKILLS_BY_SLUG[`${owner}/${repo}`] ?? []).map(
-    (s) => ({ ...s }),
-  );
-  return {
-    defaultReviewSkill: state.defaultReviewSkill,
-    localSkills: state.discoverLocalContext
-      ? DEMO_LOCAL_SKILLS.map((s) => ({ ...s }))
-      : [],
-    repoSkills,
-    repoScanSource: repoSkills.length > 0 ? 'forge' : 'none',
-  };
-}
-
-export async function demoFetchLocalTargetSkills(): Promise<TargetSkillsResponse> {
-  const state = getState();
-  return {
-    defaultReviewSkill: state.defaultReviewSkill,
-    localSkills: state.discoverLocalContext
-      ? DEMO_LOCAL_SKILLS.map((s) => ({ ...s }))
-      : [],
-    repoSkills: [],
-    repoScanSource: 'none',
-  };
+  return buildDemoSkillsResponse();
 }

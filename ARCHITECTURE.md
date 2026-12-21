@@ -40,8 +40,8 @@ packages/
 │   │   ├── health.ts           # `/api/health` (incl. `activeJobs`), `/api/jobs`, `/api/stats/precision`, `/api/harnesses/:id/models`
 │   │   ├── inbox.ts            # `/api/inbox`, watched-repos, resolve-pr, batch-review
 │   │   ├── prs.ts              # `/api/prs/:owner/:repo/:number` (incl. `worktreePath`), `/report.html` + capabilities/star/review/chat/crosscheck/verify-fixes/publish
-│   │   ├── skills.ts           # `/api/skills`, `/api/skills/config`, `/api/prs/:owner/:repo/:number/skills` (global default, extra dirs, worktree/linked/forge repo skill scan)
-│   │   ├── local.ts            # `/api/local/targets`, `/api/local/repos`, `/skills`, `/report.html`, local review/chat/crosscheck/verify-fixes
+│   │   ├── skills.ts           # `GET /api/skills` (optional PR/workspace repo scan), `PUT /api/skills` (default skill & `extraSkillDirs`)
+│   │   ├── local.ts            # `/api/local/targets`, `/api/local/repos`, `/report.html`, local review/chat/crosscheck/verify-fixes
 │   │   ├── sessions.ts         # `/api/sessions/:id/followup` (`409` if harness mismatched), `/cancel`, `/api/jobs/:id/cancel`
 │   │   └── drafts.ts           # Draft comment CRUD (`/api/prs/.../drafts`, `/api/drafts/:id`)
 │   ├── local/
@@ -93,7 +93,7 @@ packages/
     │   ├── confidence.ts       # Confidence badge color mapping (`>=90`, `80–89`, `<80`)
     │   ├── export-html.ts      # Web HTML report exporter (pre-renders Mermaid SVGs, opens tab / downloads `.html`)
     │   ├── report.ts           # Re-exports shared walkthrough header normalization
-    │   ├── review-skill.ts     # Pure helpers for review skill selection, encoding, labels, and catalog partitioning
+    │   ├── review-skill.ts     # Pure helpers for review skill selection, encoding, and labels
     │   ├── syntax.ts           # Zero-dependency line tokenizer & word-diff/syntax merger
     │   └── tool-trace.ts       # Collapsible 1-line tool/permission trace formatter
     └── components/
@@ -228,10 +228,10 @@ All agent integrations implement `HarnessDriver` (`startSession` + optional `sen
 
 ```bash
 review-hub serve [--port 4317] [--no-open]   # Start localhost daemon + cockpit UI (auto-discovers git cwd)
-review-hub local [path] [--branch|--uncommitted|--staged] [--base <ref>] [--cli] [--harness <id>] [--model <id>] [--skill <spec>] [--keep-default-rubric] [--html [path]] [--html-out <path>] [--open]
+review-hub local [path] [--branch|--uncommitted|--staged] [--base <ref>] [--cli] [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open]
 review-hub doctor                            # Verify gh auth, node:sqlite, harnesses, and local review skills/agent MDs
 review-hub inbox [--limit <n>]               # List open GitHub PR review requests in terminal
-review-hub pr <url|owner/repo#num> [opts]    # Run single-PR review (--harness, --model, --skill, --keep-default-rubric, --html [path], --html-out <path>, --open)
+review-hub pr <url|owner/repo#num> [opts]    # Run single-PR review (--harness, --model, --html [path], --html-out <path>, --open)
 review-hub verify <url|owner/repo#num>       # Run Delta Verify Fixes (--base <sha>, --harness, --model, --html [path], --html-out <path>, --open)
 review-hub skill [--init] [--force]          # Print or initialize default ~/.review-hub/REVIEW.md rubric
 review-hub stats                             # Print local per-harness acceptance precision table

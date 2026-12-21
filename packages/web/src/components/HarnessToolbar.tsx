@@ -1,7 +1,6 @@
 import type {
   HarnessInfo,
   HarnessModelOption,
-  RepoSkillScanSource,
   ReviewSkillCatalogItem,
   ReviewSkillSelection,
   ReviewVerdict,
@@ -27,7 +26,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { formatReviewSkillShortLabel } from '../lib/review-skill.js';
+import { formatSkillLabel } from '../lib/review-skill.js';
 import { ModelSelector } from './ModelSelector.js';
 import { ReviewSkillSelector } from './ReviewSkillSelector.js';
 
@@ -68,11 +67,8 @@ interface HarnessToolbarProps {
   reviewSkill?: ReviewSkillSelection;
   globalDefaultReviewSkill?: ReviewSkillSelection;
   onChangeReviewSkill?: (next: ReviewSkillSelection) => void;
-  localSkills?: ReviewSkillCatalogItem[];
-  repoSkills?: ReviewSkillCatalogItem[];
-  repoScanSource?: RepoSkillScanSource;
+  skills?: ReviewSkillCatalogItem[];
   skillsLoading?: boolean;
-  skillsError?: string | null;
   onEnsureTargetSkills?: () => void;
   onRefreshTargetSkills?: () => void;
   onOpenManageSkills?: () => void;
@@ -132,11 +128,8 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   reviewSkill = { mode: 'auto' },
   globalDefaultReviewSkill,
   onChangeReviewSkill,
-  localSkills = [],
-  repoSkills = [],
-  repoScanSource = 'none',
+  skills = [],
   skillsLoading = false,
-  skillsError = null,
   onEnsureTargetSkills,
   onRefreshTargetSkills,
   onOpenManageSkills,
@@ -278,13 +271,9 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   const focusHint = trimmedFocus
     ? ` · Focus: ${trimmedFocus.slice(0, 60)}${trimmedFocus.length > 60 ? '...' : ''}`
     : '';
-  const allSkillsCatalog = useMemo(
-    () => [...repoSkills, ...localSkills],
-    [repoSkills, localSkills],
-  );
   const activeSkillShortLabel = useMemo(
-    () => formatReviewSkillShortLabel(reviewSkill, allSkillsCatalog),
-    [reviewSkill, allSkillsCatalog],
+    () => formatSkillLabel(reviewSkill, skills),
+    [reviewSkill, skills],
   );
   const hasCustomSkill = reviewSkill.mode !== 'auto';
   const skillHint = hasCustomSkill ? ` · Skill: ${activeSkillShortLabel}` : '';
@@ -741,11 +730,8 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                       value={reviewSkill}
                       onChange={onChangeReviewSkill}
                       globalDefault={globalDefaultReviewSkill}
-                      localSkills={localSkills}
-                      repoSkills={repoSkills}
-                      repoScanSource={repoScanSource}
+                      skills={skills}
                       loading={skillsLoading}
-                      error={skillsError}
                       onRefresh={onRefreshTargetSkills}
                       onManageSkills={
                         onOpenManageSkills
@@ -755,7 +741,6 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                             }
                           : undefined
                       }
-                      compact
                     />
                   )}
 

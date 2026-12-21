@@ -1,12 +1,9 @@
 import type {
-  RepoSkillScanSource,
   ReviewSkillCatalogItem,
   ReviewSkillSelection,
 } from '@review-hub/shared';
 
 export const AUTO_REVIEW_SKILL: ReviewSkillSelection = { mode: 'auto' };
-export const BUILTIN_REVIEW_SKILL: ReviewSkillSelection = { mode: 'builtin' };
-
 export const SKILL_VALUE_AUTO = '__auto__';
 export const SKILL_VALUE_BUILTIN = '__builtin__';
 export const SKILL_VALUE_CUSTOM_REPO = '__custom_repo__';
@@ -15,25 +12,16 @@ export const SKILL_VALUE_CUSTOM_LOCAL = '__custom_local__';
 export function normalizeReviewSkill(
   selection?: ReviewSkillSelection | null,
 ): ReviewSkillSelection {
-  if (!selection) {
-    return AUTO_REVIEW_SKILL;
-  }
-  if (selection.mode === 'builtin') {
-    return BUILTIN_REVIEW_SKILL;
-  }
-  if (selection.mode === 'skill') {
-    const path = selection.path.trim();
-    if (!path) {
-      return AUTO_REVIEW_SKILL;
-    }
-    return {
-      mode: 'skill',
-      source: selection.source,
-      path,
-      ...(selection.includeBuiltinRubric ? { includeBuiltinRubric: true } : {}),
-    };
-  }
-  return AUTO_REVIEW_SKILL;
+  if (!selection || selection.mode === 'auto') return AUTO_REVIEW_SKILL;
+  if (selection.mode === 'builtin') return { mode: 'builtin' };
+  const path = selection.path.trim();
+  if (!path) return AUTO_REVIEW_SKILL;
+  return {
+    mode: 'skill',
+    source: selection.source,
+    path,
+    ...(selection.includeBuiltinRubric ? { includeBuiltinRubric: true } : {}),
+  };
 }
 
 export function reviewSkillEquals(
@@ -51,96 +39,47 @@ export function reviewSkillEquals(
   );
 }
 
-export function encodeSkillSelectValue(selection: ReviewSkillSelection): string {
-  const normalized = normalizeReviewSkill(selection);
-  if (normalized.mode === 'auto') return SKILL_VALUE_AUTO;
-  if (normalized.mode === 'builtin') return SKILL_VALUE_BUILTIN;
-  return `${normalized.source}:${normalized.path}`;
+export function encodeSkillValue(selection: ReviewSkillSelection): string {
+  const n = normalizeReviewSkill(selection);
+  if (n.mode === 'auto') return SKILL_VALUE_AUTO;
+  if (n.mode === 'builtin') return SKILL_VALUE_BUILTIN;
+  return `${n.source}:${n.path}`;
 }
 
-export function decodeSkillSelectValue(
+export function decodeSkillValue(
   raw: string,
   includeBuiltinRubric = false,
 ): ReviewSkillSelection {
-  if (!raw || raw === SKILL_VALUE_AUTO) {
-    return { mode: 'auto' };
-  }
-  if (raw === SKILL_VALUE_BUILTIN) {
-    return { mode: 'builtin' };
-  }
-  if (raw.startsWith('repo:')) {
-    const path = raw.slice('repo:'.length).trim();
-    if (!path) return { mode: 'auto' };
-    return {
-      mode: 'skill',
-      source: 'repo',
-      path,
-      ...(includeBuiltinRubric ? { includeBuiltinRubric: true } : {}),
-    };
-  }
-  if (raw.startsWith('local:')) {
-    const path = raw.slice('local:'.length).trim();
-    if (!path) return { mode: 'auto' };
-    return {
-      mode: 'skill',
-      source: 'local',
-      path,
-      ...(includeBuiltinRubric ? { includeBuiltinRubric: true } : {}),
-    };
-  }
-  return { mode: 'auto' };
-}
-
-function fallbackSkillLabelFromPath(rawPath: string): string {
-  const normalized = rawPath.replace(/\\/g, '/');
-  const segments = normalized.split('/').filter(Boolean);
-  const fileName = segments[segments.length - 1] ?? rawPath;
-  if (fileName.toLowerCase() === 'skill.md' && segments.length >= 2) {
-    return segments[segments.length - 2] ?? fileName;
-  }
-  return fileName.replace(/\.(?:md|mdc|txt)$/i, '') || fileName;
-}
-
-export function formatReviewSkillShortLabel(
-  selection: ReviewSkillSelection | null | undefined,
-  catalog: ReviewSkillCatalogItem[] = [],
-): string {
-  const normalized = normalizeReviewSkill(selection);
-  if (normalized.mode === 'auto') return 'Auto';
-  if (normalized.mode === 'builtin') return 'Built-in';
-  const match = catalog.find(
-    (item) => item.source === normalized.source && item.path === normalized.path,
-  );
-  return match?.label ?? fallbackSkillLabelFromPath(normalized.path);
-}
-
-export function isRepoSkillMissingFromCatalog(
-  selection: ReviewSkillSelection | null | undefined,
-  repoSkills: ReviewSkillCatalogItem[],
-  repoScanSource: RepoSkillScanSource = 'none',
-): boolean {
-  const normalized = normalizeReviewSkill(selection);
-  if (normalized.mode !== 'skill' || normalized.source !== 'repo') {
-    return false;
-  }
-  if (repoScanSource === 'none') {
-    return false;
-  }
-  return !repoSkills.some((item) => item.path === normalized.path);
-}
-
-export function partitionCatalogSkills(skills: ReviewSkillCatalogItem[]): {
-  reviewMatched: ReviewSkillCatalogItem[];
-  other: ReviewSkillCatalogItem[];
-} {
-  const reviewMatched: ReviewSkillCatalogItem[] = [];
-  const other: ReviewSkillCatalogItem[] = [];
-  for (const item of skills) {
-    if (item.reviewRelevant) {
-      reviewMatched.push(item);
-    } else {
-      other.push(item);
+  if (!raw || raw === SKILL_VALUE_AUTO) return AUTO_REVIEW_SKILL;
+  if (raw === SKILL_VALUE_BUILTIN) return { mode: 'builtin' };
+  const colon = raw.indexOf(':');
+  if (colon > 0) {
+    const source = raw.slice(0, colon);
+    const path = raw.slice(colon + 1).trim();
+    if ((source === 'repo' || source === 'local') && path) {
+      return {
+        mode: 'skill',
+        source,
+        path,
+        ...(includeBuiltinRubric ? { includeBuiltinRubric: true } : {}),
+      };
     }
   }
-  return { reviewMatched, other };
+  return AUTO_REVIEW_SKILL;
+}
+
+export function formatSkillLabel(
+  selection: ReviewSkillSelection | null | undefined,
+  skills: ReviewSkillCatalogItem[] = [],
+): string {
+  const n = normalizeReviewSkill(selection);
+  if (n.mode === 'auto') return 'Auto';
+  if (n.mode === 'builtin') return 'Built-in';
+  const found = skills.find((s) => s.source === n.source && s.path === n.path);
+  if (found) return found.label;
+  const parts = n.path.replace(/\\/g, '/').split('/').filter(Boolean);
+  const file = parts[parts.length - 1] ?? n.path;
+  return file.toLowerCase() === 'skill.md' && parts.length >= 2
+    ? (parts[parts.length - 2] ?? file)
+    : file.replace(/\.(?:md|mdc|txt)$/i, '') || file;
 }

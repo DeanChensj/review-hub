@@ -304,7 +304,7 @@ describe('ReviewHubServer', () => {
         localRepos: [],
         customAcpHarnesses: [],
         rubricGlobs: ['AGENTS.md'],
-        discoverLocalContext: false,
+        discoverLocalContext: true,
       },
       configHomeDir: path.join(tmpRoot, 'rh-home'),
       userHomeDir: path.join(tmpRoot, 'user-home'),
@@ -1710,19 +1710,19 @@ describe('ReviewHubServer', () => {
     expect(listRes.status).toBe(200);
     const listJson = (await listRes.json()) as {
       defaultReviewSkill: { mode: string };
-      localSkills: unknown[];
+      skills: Array<{ source: string; path: string; label: string }>;
     };
     expect(listJson.defaultReviewSkill.mode).toBe('auto');
 
     // Reject invalid extraSkillDirs and traversal repo skill paths
-    const badExtraRes = await fetch(`${baseUrl}/api/skills/config`, {
+    const badExtraRes = await fetch(`${baseUrl}/api/skills`, {
       method: 'PUT',
       headers: authHeaders,
       body: JSON.stringify({ extraSkillDirs: [path.join(tmpRoot, 'does-not-exist')] }),
     });
     expect(badExtraRes.status).toBe(400);
 
-    const badRepoSkillRes = await fetch(`${baseUrl}/api/skills/config`, {
+    const badRepoSkillRes = await fetch(`${baseUrl}/api/skills`, {
       method: 'PUT',
       headers: authHeaders,
       body: JSON.stringify({
@@ -1731,12 +1731,11 @@ describe('ReviewHubServer', () => {
     });
     expect(badRepoSkillRes.status).toBe(400);
 
-    // Persist extraSkillDirs + discoverLocalContext + local default skill
-    const saveRes = await fetch(`${baseUrl}/api/skills/config`, {
+    // Persist extraSkillDirs + local default skill
+    const saveRes = await fetch(`${baseUrl}/api/skills`, {
       method: 'PUT',
       headers: authHeaders,
       body: JSON.stringify({
-        discoverLocalContext: true,
         extraSkillDirs: [localSkillFile],
         defaultReviewSkill: { mode: 'skill', source: 'local', path: localSkillFile },
       }),
@@ -1744,39 +1743,31 @@ describe('ReviewHubServer', () => {
     expect(saveRes.status).toBe(200);
     const savedJson = (await saveRes.json()) as {
       defaultReviewSkill: { mode: string; source?: string; path?: string };
-      discoverLocalContext: boolean;
       extraSkillDirs: string[];
-      localSkills: Array<{ label: string }>;
+      skills: Array<{ source: string; path: string; label: string }>;
     };
     expect(savedJson.defaultReviewSkill.mode).toBe('skill');
     expect(savedJson.defaultReviewSkill.source).toBe('local');
-    expect(savedJson.discoverLocalContext).toBe(true);
     expect(savedJson.extraSkillDirs).toEqual([localSkillFile]);
-    expect(savedJson.localSkills.some((s) => s.label === 'my-local-skill')).toBe(true);
+    expect(savedJson.skills.some((s) => s.source === 'local' && s.label === 'my-local-skill')).toBe(true);
 
     // Discover PR repo skills via linkedRepo before worktree exists
-    const prSkillsRes = await fetch(`${baseUrl}/api/prs/acme/app/7/skills`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const prSkillsRes = await fetch(
+      `${baseUrl}/api/skills?owner=acme&repo=app&number=7`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
     expect(prSkillsRes.status).toBe(200);
     const prSkillsJson = (await prSkillsRes.json()) as {
-      repoScanSource: string;
-      repoSkills: Array<{ path: string; label: string }>;
-      localSkills: Array<{ label: string }>;
+      skills: Array<{ source: string; path: string; label: string }>;
     };
-    expect(prSkillsJson.repoScanSource).toBe('linked_repo');
     expect(
-      prSkillsJson.repoSkills.some(
-        (s) => s.path === '.claude/skills/custom-security/SKILL.md',
+      prSkillsJson.skills.some(
+        (s) => s.source === 'repo' && s.path === '.claude/skills/custom-security/SKILL.md',
       ),
     ).toBe(true);
-    expect(prSkillsJson.localSkills.some((s) => s.label === 'my-local-skill')).toBe(true);
+    expect(prSkillsJson.skills.some((s) => s.source === 'local' && s.label === 'my-local-skill')).toBe(true);
 
     // Discover local workspace repo skills
-    const localTargetsRes = await fetch(`${baseUrl}/api/local/targets`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    expect(localTargetsRes.status).toBe(200);
     await fs.writeFile(path.join(localRepo, 'a.ts'), 'export const a = 2;\n');
     const addLocalRes = await fetch(`${baseUrl}/api/local/repos`, {
       method: 'POST',
@@ -1786,18 +1777,15 @@ describe('ReviewHubServer', () => {
     expect(addLocalRes.status).toBe(200);
     const addLocalJson = (await addLocalRes.json()) as { workspaceId: string };
     const wsSkillsRes = await fetch(
-      `${baseUrl}/api/local/targets/${addLocalJson.workspaceId}/skills`,
+      `${baseUrl}/api/skills?workspaceId=${addLocalJson.workspaceId}`,
       { headers: { Authorization: `Bearer ${token}` } },
     );
     expect(wsSkillsRes.status).toBe(200);
     const wsSkillsJson = (await wsSkillsRes.json()) as {
-      repoScanSource: string;
-      repoSkills: Array<{ path: string; label: string }>;
-      localSkills: Array<{ label: string }>;
+      skills: Array<{ source: string; path: string; label: string }>;
     };
-    expect(wsSkillsJson.repoScanSource).toBe('local_workspace');
-    expect(wsSkillsJson.repoSkills.some((s) => s.path === '.claude/skills/custom-security/SKILL.md')).toBe(true);
-    expect(wsSkillsJson.localSkills.some((s) => s.label === 'my-local-skill')).toBe(true);
+    expect(wsSkillsJson.skills.some((s) => s.source === 'repo' && s.path === '.claude/skills/custom-security/SKILL.md')).toBe(true);
+    expect(wsSkillsJson.skills.some((s) => s.source === 'local' && s.label === 'my-local-skill')).toBe(true);
 
     // Trigger PR review with explicit repo skill & reject invalid traversal path
     const badTrigger = await fetch(`${baseUrl}/api/prs/acme/app/7/review`, {

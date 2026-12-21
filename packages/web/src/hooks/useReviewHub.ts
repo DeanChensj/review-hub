@@ -7,7 +7,6 @@ import {
   type HarnessModelOption,
   type InboxScope,
   type LocalDiffMode,
-  type RepoSkillScanSource,
   type ReviewCapabilities,
   type ReviewSkillCatalogItem,
   type ReviewSkillSelection,
@@ -37,10 +36,8 @@ import {
   fetchLocalTargetBundle,
   fetchLocalTargetRefs,
   fetchLocalTargets,
-  fetchLocalTargetSkills,
-  fetchPrSkills,
   fetchPullRequestBundle,
-  fetchSkillsConfig,
+  fetchSkills,
   HealthResponse,
   InboxLocalTarget,
   InboxPullRequest,
@@ -57,7 +54,7 @@ import {
   sendSessionFollowUp,
   setLocalTargetStarred,
   setPrStarred,
-  SkillsConfigResponse,
+  SkillsResponse,
   subscribeEvents,
   triggerBatchReview,
   triggerCrossCheck,
@@ -71,7 +68,7 @@ import {
 } from '../lib/api.js';
 import {
   AUTO_REVIEW_SKILL,
-  formatReviewSkillShortLabel,
+  formatSkillLabel,
   normalizeReviewSkill,
   reviewSkillEquals,
 } from '../lib/review-skill.js';
@@ -337,29 +334,12 @@ export function useReviewHub() {
   const [publishMode, setPublishMode] = useState<'pending' | 'publish' | null>(null);
   const [showPrecisionStats, setShowPrecisionStats] = useState(false);
   const [showReviewSkillsModal, setShowReviewSkillsModal] = useState(false);
-  const [skillsConfig, setSkillsConfig] = useState<SkillsConfigResponse | null>(null);
-  const [skillsConfigLoading, setSkillsConfigLoading] = useState(false);
-  const [skillsConfigError, setSkillsConfigError] = useState<string | null>(null);
-  const [targetSkillsByPrId, setTargetSkillsByPrId] = useState<
-    Record<
-      string,
-      {
-        localSkills: ReviewSkillCatalogItem[];
-        repoSkills: ReviewSkillCatalogItem[];
-        repoScanSource: RepoSkillScanSource;
-      }
-    >
-  >({});
-  const [targetSkillsLoadingByPrId, setTargetSkillsLoadingByPrId] = useState<
-    Record<string, boolean>
-  >({});
-  const [targetSkillsErrorByPrId, setTargetSkillsErrorByPrId] = useState<
-    Record<string, string | null>
-  >({});
-  const targetSkillsByPrIdRef = useRef(targetSkillsByPrId);
-  targetSkillsByPrIdRef.current = targetSkillsByPrId;
-  const targetSkillsLoadingRef = useRef<Set<string>>(new Set());
-  const targetSkillsReqSeqRef = useRef<Record<string, number>>({});
+  const [skillsConfig, setSkillsConfig] = useState<SkillsResponse | null>(null);
+  const [skillsByPrId, setSkillsByPrId] = useState<Record<string, ReviewSkillCatalogItem[]>>({});
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const skillsByPrIdRef = useRef(skillsByPrId);
+  skillsByPrIdRef.current = skillsByPrId;
+  const skillsLoadingSetRef = useRef<Set<string>>(new Set());
   const [reviewSkillOverrideByPrId, setReviewSkillOverrideByPrId] = useState<
     Record<string, ReviewSkillSelection | undefined>
   >({});
@@ -719,20 +699,9 @@ export function useReviewHub() {
         showToast(err instanceof Error ? err.message : String(err));
       }
     })();
-    void (async () => {
-      setSkillsConfigLoading(true);
-      try {
-        const sc = await fetchSkillsConfig();
-        setSkillsConfig(sc);
-        setSkillsConfigError(null);
-      } catch (err) {
-        setSkillsConfigError(
-          err instanceof Error ? err.message : String(err),
-        );
-      } finally {
-        setSkillsConfigLoading(false);
-      }
-    })();
+    void fetchSkills()
+      .then((sc) => setSkillsConfig(sc))
+      .catch(() => {});
   }, [showToast]);
 
   useEffect(() => {
@@ -1595,109 +1564,62 @@ export function useReviewHub() {
       : undefined;
     return normalizeReviewSkill(override ?? globalDefaultReviewSkill);
   }, [selectedRef, reviewSkillOverrideByPrId, globalDefaultReviewSkill]);
-  const activeTargetSkills = selectedRef
-    ? targetSkillsByPrId[selectedRef.prId]
-    : undefined;
-  const activeLocalSkills =
-    activeTargetSkills?.localSkills ?? skillsConfig?.localSkills ?? [];
-  const activeRepoSkills = activeTargetSkills?.repoSkills ?? [];
-  const activeRepoScanSource: RepoSkillScanSource =
-    activeTargetSkills?.repoScanSource ?? 'none';
-  const activeSkillsLoading = selectedRef
-    ? Boolean(targetSkillsLoadingByPrId[selectedRef.prId])
-    : false;
-  const activeSkillsError = selectedRef
-    ? (targetSkillsErrorByPrId[selectedRef.prId] ?? null)
-    : null;
+  const activeSkills = useMemo(
+    () => (selectedRef && skillsByPrId[selectedRef.prId]) || skillsConfig?.skills || [],
+    [selectedRef, skillsByPrId, skillsConfig?.skills],
+  );
   const defaultSkillLabel = useMemo(
-    () =>
-      formatReviewSkillShortLabel(
-        globalDefaultReviewSkill,
-        skillsConfig?.localSkills ?? [],
-      ),
-    [globalDefaultReviewSkill, skillsConfig?.localSkills],
+    () => formatSkillLabel(globalDefaultReviewSkill, skillsConfig?.skills ?? []),
+    [globalDefaultReviewSkill, skillsConfig?.skills],
   );
 
   const loadSkillsConfig = useCallback(async () => {
-    setSkillsConfigLoading(true);
-    setSkillsConfigError(null);
+    setSkillsLoading(true);
     try {
-      const sc = await fetchSkillsConfig();
+      const sc = await fetchSkills();
       setSkillsConfig(sc);
-      targetSkillsByPrIdRef.current = {};
-      setTargetSkillsByPrId({});
-    } catch (err) {
-      setSkillsConfigError(err instanceof Error ? err.message : String(err));
+      skillsByPrIdRef.current = {};
+      setSkillsByPrId({});
     } finally {
-      setSkillsConfigLoading(false);
+      setSkillsLoading(false);
     }
   }, []);
 
   const handleUpdateSkillsConfig = useCallback(
     async (patch: {
       defaultReviewSkill?: ReviewSkillSelection;
-      discoverLocalContext?: boolean;
       extraSkillDirs?: string[];
     }) => {
       const updated = await updateSkillsConfig(patch);
       setSkillsConfig(updated);
-      setSkillsConfigError(null);
-      targetSkillsByPrIdRef.current = {};
-      setTargetSkillsByPrId({});
+      skillsByPrIdRef.current = {};
+      setSkillsByPrId({});
       showToast('Updated review skills configuration');
       return updated;
     },
     [showToast],
   );
 
-  const ensureTargetSkillsLoaded = useCallback(
-    async (opts: { refresh?: boolean } = {}) => {
-      const target = selectedRefCurrent.current;
-      if (!target) return;
-      const prId = target.prId;
-      if (!opts.refresh) {
-        if (targetSkillsByPrIdRef.current[prId] || targetSkillsLoadingRef.current.has(prId)) {
-          return;
-        }
-      }
-      const nextSeq = (targetSkillsReqSeqRef.current[prId] ?? 0) + 1;
-      targetSkillsReqSeqRef.current[prId] = nextSeq;
-      targetSkillsLoadingRef.current.add(prId);
-      setTargetSkillsLoadingByPrId((prev) => ({ ...prev, [prId]: true }));
-      setTargetSkillsErrorByPrId((prev) => ({ ...prev, [prId]: null }));
-      try {
-        const res =
-          target.kind === 'local'
-            ? await fetchLocalTargetSkills(target.workspaceId)
-            : await fetchPrSkills(target.owner, target.repo, target.number, {
-                refresh: opts.refresh,
-              });
-        if (targetSkillsReqSeqRef.current[prId] !== nextSeq) return;
-        const nextEntry = {
-          localSkills: res.localSkills,
-          repoSkills: res.repoSkills,
-          repoScanSource: res.repoScanSource,
-        };
-        targetSkillsByPrIdRef.current = {
-          ...targetSkillsByPrIdRef.current,
-          [prId]: nextEntry,
-        };
-        setTargetSkillsByPrId(targetSkillsByPrIdRef.current);
-      } catch (err) {
-        if (targetSkillsReqSeqRef.current[prId] !== nextSeq) return;
-        setTargetSkillsErrorByPrId((prev) => ({
-          ...prev,
-          [prId]: err instanceof Error ? err.message : String(err),
-        }));
-      } finally {
-        targetSkillsLoadingRef.current.delete(prId);
-        if (targetSkillsReqSeqRef.current[prId] === nextSeq) {
-          setTargetSkillsLoadingByPrId((prev) => ({ ...prev, [prId]: false }));
-        }
-      }
-    },
-    [],
-  );
+  const ensureTargetSkillsLoaded = useCallback(async (opts: { refresh?: boolean } = {}) => {
+    const target = selectedRefCurrent.current;
+    if (!target) return;
+    const prId = target.prId;
+    if (!opts.refresh && (skillsByPrIdRef.current[prId] || skillsLoadingSetRef.current.has(prId))) {
+      return;
+    }
+    skillsLoadingSetRef.current.add(prId);
+    setSkillsLoading(true);
+    try {
+      const res = await fetchSkills(target);
+      skillsByPrIdRef.current = { ...skillsByPrIdRef.current, [prId]: res.skills };
+      setSkillsByPrId(skillsByPrIdRef.current);
+    } catch {
+      // Keep cached/global local skills on transient scan errors
+    } finally {
+      skillsLoadingSetRef.current.delete(prId);
+      setSkillsLoading(false);
+    }
+  }, []);
 
   const handleRefreshTargetSkills = useCallback(() => {
     void ensureTargetSkillsLoaded({ refresh: true });
@@ -1707,9 +1629,7 @@ export function useReviewHub() {
     const cur = selectedRefCurrent.current;
     if (!cur) return;
     const normalized = normalizeReviewSkill(next);
-    const globalDef = normalizeReviewSkill(
-      skillsConfigRef.current?.defaultReviewSkill,
-    );
+    const globalDef = normalizeReviewSkill(skillsConfigRef.current?.defaultReviewSkill);
     const updatedMap = { ...reviewSkillOverrideByPrIdRef.current };
     if (reviewSkillEquals(normalized, globalDef)) {
       delete updatedMap[cur.prId];
@@ -2660,19 +2580,14 @@ export function useReviewHub() {
     showReviewSkillsModal,
     setShowReviewSkillsModal,
     skillsConfig,
-    skillsConfigLoading,
-    skillsConfigError,
+    skillsLoading,
     loadSkillsConfig,
     handleUpdateSkillsConfig,
     globalDefaultReviewSkill,
     defaultSkillLabel,
     activeReviewSkill,
     handleChangeReviewSkill,
-    activeLocalSkills,
-    activeRepoSkills,
-    activeRepoScanSource,
-    activeSkillsLoading,
-    activeSkillsError,
+    activeSkills,
     ensureTargetSkillsLoaded,
     handleRefreshTargetSkills,
     capabilities,

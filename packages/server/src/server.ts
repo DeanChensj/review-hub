@@ -99,7 +99,6 @@ export class ReviewHubServer {
   private readonly localGit: LocalGitSource;
   private readonly initialLocalPaths: string[];
   private readonly localWorkspacePaths = new Map<string, string>();
-  private readonly repoSkillCache = new Map<string, { paths: string[]; fetchedAt: number }>();
   private readonly requestedPort: number;
   private readonly token: string;
   private readonly staticDir: string;
@@ -340,7 +339,6 @@ export class ReviewHubServer {
       localGit: this.localGit,
       initialLocalPaths: this.initialLocalPaths,
       localWorkspacePaths: this.localWorkspacePaths,
-      repoSkillCache: this.repoSkillCache,
       shutdownSignal: this.shutdownController.signal,
       broadcast: (event) => this.broadcast(event),
     };
