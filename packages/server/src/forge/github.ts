@@ -1,8 +1,10 @@
 import { execFile as nodeExecFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
+  CiCheckLogResponse,
   CiStatus,
   CommentSide,
+  FailedCiAnnotation,
   FailedCiCheck,
   InboxScope,
   LinkedIssue,
@@ -453,14 +455,32 @@ interface GraphQLPendingReviewNode {
   author?: { login: string } | null;
 }
 
+interface GraphQLCheckAnnotationNode {
+  path?: string | null;
+  annotationLevel?: string | null;
+  message?: string | null;
+  location?: {
+    start?: {
+      line?: number | null;
+    } | null;
+  } | null;
+}
+
 interface GraphQLStatusContextNode {
   __typename?: string | null;
+  databaseId?: number | null;
   name?: string | null;
   status?: string | null;
   conclusion?: string | null;
+  title?: string | null;
+  summary?: string | null;
+  annotations?: {
+    nodes?: Array<GraphQLCheckAnnotationNode | null> | null;
+  } | null;
   detailsUrl?: string | null;
   context?: string | null;
   state?: string | null;
+  description?: string | null;
   targetUrl?: string | null;
 }
 
@@ -471,6 +491,188 @@ const FAILED_CHECK_CONCLUSIONS = new Set([
   'STARTUP_FAILURE',
   'CANCELLED',
 ]);
+
+const ACTIONS_JOB_URL_RE = /\/actions\/runs\/\d+\/job\/\d+/i;
+const CHECK_ID_RE = /^\d{1,20}$/;
+const MAX_CI_LOG_BYTES = 2 * 1024 * 1024;
+const ANSI_ESCAPE_RE =
+  // eslint-disable-next-line no-control-regex
+  /\x1B(?:\][^\x07\x1B]*(?:\x07|\x1B\\)|\[[0-?]*[ -/]*[@-~])/g;
+const ACTIONS_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s?/;
+const FAILURE_MARKER_RE =
+  /(?:^ERROR:|\bFAIL\b|\bAssertionError\b|\berror TS\d+\b|Process completed with exit code|\bTraceback \(most recent call last\))/i;
+
+function compactCheckText(
+  raw: string | null | undefined,
+  maxLen: number,
+): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return undefined;
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
+}
+
+function extractCheckAnnotations(
+  nodes: Array<GraphQLCheckAnnotationNode | null> | null | undefined,
+): FailedCiAnnotation[] {
+  if (!nodes || nodes.length === 0) return [];
+  const results: FailedCiAnnotation[] = [];
+  for (const node of nodes) {
+    if (!node) continue;
+    const message = compactCheckText(node.message, 240);
+    if (!message) continue;
+    const path = node.path?.trim() || undefined;
+    const startLine =
+      typeof node.location?.start?.line === 'number' &&
+      Number.isInteger(node.location.start.line) &&
+      node.location.start.line > 0
+        ? node.location.start.line
+        : undefined;
+    const annotationLevel = node.annotationLevel?.trim() || undefined;
+    results.push({
+      ...(path ? { path } : {}),
+      ...(startLine !== undefined ? { startLine } : {}),
+      ...(annotationLevel ? { annotationLevel } : {}),
+      message,
+    });
+    if (results.length >= 5) break;
+  }
+  return results;
+}
+
+/**
+ * Normalizes a raw GitHub Actions job log into a bounded, ANSI-free tail
+ * focused around the final failure marker when one is present.
+ */
+export function extractFailedLogTail(
+  rawLog: string,
+  maxLines = 50,
+): { lines: string[]; truncated: boolean } {
+  const safeMax = Math.max(1, Math.min(200, Math.floor(maxLines)));
+  if (!rawLog) {
+    return { lines: [], truncated: false };
+  }
+
+  const normalized: string[] = [];
+  for (const rawLine of rawLog.split(/\r?\n/)) {
+    let line = rawLine.replace(ANSI_ESCAPE_RE, '').replace(ACTIONS_TIMESTAMP_RE, '');
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (
+      trimmed.startsWith('##[group]') ||
+      trimmed.startsWith('##[endgroup]') ||
+      trimmed.startsWith('##[command]') ||
+      trimmed.startsWith('##[section]')
+    ) {
+      continue;
+    }
+    if (trimmed.startsWith('##[error]')) {
+      line = `ERROR: ${trimmed.slice('##[error]'.length).trim()}`;
+    } else {
+      line = line.trimEnd();
+    }
+    if (line.length > 300) {
+      line = `${line.slice(0, 299)}…`;
+    }
+    normalized.push(line);
+  }
+
+  if (normalized.length <= safeMax) {
+    return { lines: normalized, truncated: false };
+  }
+
+  let lastMarkerIdx = -1;
+  for (let i = normalized.length - 1; i >= 0; i -= 1) {
+    if (FAILURE_MARKER_RE.test(normalized[i]!)) {
+      lastMarkerIdx = i;
+      break;
+    }
+  }
+
+  if (lastMarkerIdx === -1) {
+    return {
+      lines: normalized.slice(-safeMax),
+      truncated: true,
+    };
+  }
+
+  // Keep a context window before the final failure marker plus trailing lines.
+  const tailBudget = Math.min(12, Math.floor(safeMax / 4));
+  const end = Math.min(normalized.length, Math.max(safeMax, lastMarkerIdx + 1 + tailBudget));
+  const start = Math.max(0, end - safeMax);
+  return {
+    lines: normalized.slice(start, end),
+    truncated: start > 0 || end < normalized.length,
+  };
+}
+
+function finalizeTailText(text: string, truncatedBytes: boolean): string {
+  if (!truncatedBytes) return text;
+  const firstNewline = text.indexOf('\n');
+  return firstNewline >= 0 ? text.slice(firstNewline + 1) : '';
+}
+
+async function readBoundedResponseTailText(
+  response: Response,
+  maxBytes: number,
+): Promise<{ text: string; truncatedBytes: boolean }> {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.byteLength <= maxBytes) {
+      return { text: buf.toString('utf8'), truncatedBytes: false };
+    }
+    return {
+      text: finalizeTailText(
+        buf.subarray(buf.byteLength - maxBytes).toString('utf8'),
+        true,
+      ),
+      truncatedBytes: true,
+    };
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  let truncatedBytes = false;
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      chunks.push(value);
+      totalBytes += value.byteLength;
+      while (totalBytes > maxBytes && chunks.length > 0) {
+        const excess = totalBytes - maxBytes;
+        const first = chunks[0]!;
+        if (first.byteLength <= excess) {
+          chunks.shift();
+          totalBytes -= first.byteLength;
+          truncatedBytes = true;
+        } else {
+          chunks[0] = first.subarray(excess);
+          totalBytes -= excess;
+          truncatedBytes = true;
+          break;
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return {
+    text: finalizeTailText(
+      Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8'),
+      truncatedBytes,
+    ),
+    truncatedBytes,
+  };
+}
 
 function safeHttpUrl(raw: string | null | undefined): string | undefined {
   if (!raw) return undefined;
@@ -519,10 +721,13 @@ function extractFailedChecks(
         const key = `StatusContext\0${name}\0${state}\0${detailsUrl ?? ''}`;
         if (seenKeys.has(key)) continue;
         seenKeys.add(key);
+        const summary = compactCheckText(node.description, 280);
         results.push({
+          kind: 'status_context',
           name,
           status: 'COMPLETED',
           conclusion: state,
+          ...(summary ? { summary } : {}),
           ...(detailsUrl ? { detailsUrl } : {}),
         });
       }
@@ -537,10 +742,27 @@ function extractFailedChecks(
       const key = `CheckRun\0${name}\0${conclusion}\0${detailsUrl ?? ''}`;
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
+      const id =
+        typeof node.databaseId === 'number' &&
+        Number.isInteger(node.databaseId) &&
+        node.databaseId > 0
+          ? String(node.databaseId)
+          : undefined;
+      const title = compactCheckText(node.title, 160);
+      const rawSummary = compactCheckText(node.summary, 280);
+      const summary = rawSummary && rawSummary !== title ? rawSummary : undefined;
+      const annotations = extractCheckAnnotations(node.annotations?.nodes);
+      const hasJobLog = Boolean(id && detailsUrl && ACTIONS_JOB_URL_RE.test(detailsUrl));
       results.push({
+        ...(id ? { id } : {}),
+        kind: 'check_run',
         name,
         status: node.status ?? 'COMPLETED',
         conclusion,
+        ...(title ? { title } : {}),
+        ...(summary ? { summary } : {}),
+        ...(annotations.length > 0 ? { annotations } : {}),
+        ...(hasJobLog ? { hasJobLog: true } : {}),
         ...(detailsUrl ? { detailsUrl } : {}),
       });
     }
@@ -800,14 +1022,30 @@ const GET_PR_DETAIL_QUERY = `
                   nodes {
                     __typename
                     ... on CheckRun {
+                      databaseId
                       name
                       status
                       conclusion
+                      title
+                      summary
+                      annotations(first: 5) {
+                        nodes {
+                          path
+                          annotationLevel
+                          message
+                          location {
+                            start {
+                              line
+                            }
+                          }
+                        }
+                      }
                       detailsUrl
                     }
                     ... on StatusContext {
                       context
                       state
+                      description
                       targetUrl
                     }
                   }
@@ -918,14 +1156,30 @@ const PR_STATUS_CONTEXTS_PAGE_QUERY = `
                   nodes {
                     __typename
                     ... on CheckRun {
+                      databaseId
                       name
                       status
                       conclusion
+                      title
+                      summary
+                      annotations(first: 5) {
+                        nodes {
+                          path
+                          annotationLevel
+                          message
+                          location {
+                            start {
+                              line
+                            }
+                          }
+                        }
+                      }
                       detailsUrl
                     }
                     ... on StatusContext {
                       context
                       state
+                      description
                       targetUrl
                     }
                   }
@@ -2291,6 +2545,9 @@ export class GitHubForgeProvider implements ForgeProvider {
         path: t.path,
         line: t.line,
         side: t.side,
+        ...(t.startLine && t.startLine < t.line
+          ? { startLine: t.startLine, startSide: t.startSide ?? t.side }
+          : {}),
         body: t.body,
       })),
     };
@@ -2374,6 +2631,9 @@ export class GitHubForgeProvider implements ForgeProvider {
             path: t.path,
             line: t.line,
             side: t.side,
+            ...(t.startLine && t.startLine < t.line
+              ? { startLine: t.startLine, startSide: t.startSide ?? t.side }
+              : {}),
             body: t.body,
           })),
         };
@@ -2501,6 +2761,99 @@ export class GitHubForgeProvider implements ForgeProvider {
     } catch {
       return [];
     }
+  }
+
+  async getCiCheckLog(
+    owner: string,
+    repo: string,
+    checkId: string,
+  ): Promise<CiCheckLogResponse> {
+    assertValidSlug(owner, 'owner');
+    assertValidSlug(repo, 'repo');
+    if (!CHECK_ID_RE.test(checkId)) {
+      throw new Error(`Invalid checkId '${checkId}'`);
+    }
+
+    const endpoint = `${this.restBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/jobs/${checkId}/logs`;
+    const response = await this.requestWithAuth(endpoint, {
+      method: 'GET',
+      headers: { Accept: 'application/vnd.github+json' },
+      redirect: 'manual',
+    });
+
+    if (response.status === 403 || response.status === 404 || response.status === 410) {
+      return {
+        checkId,
+        lines: [],
+        truncated: false,
+        source: 'unavailable',
+        reason:
+          'Actions log unavailable (expired or missing actions:read permission).',
+      };
+    }
+
+    let logResponse: Response = response;
+    if (
+      response.status === 301 ||
+      response.status === 302 ||
+      response.status === 303 ||
+      response.status === 307 ||
+      response.status === 308
+    ) {
+      const location = response.headers.get('location')?.trim() ?? '';
+      let parsedLocation: URL | null = null;
+      try {
+        parsedLocation = new URL(location);
+      } catch {
+        parsedLocation = null;
+      }
+      if (!parsedLocation || parsedLocation.protocol !== 'https:') {
+        return {
+          checkId,
+          lines: [],
+          truncated: false,
+          source: 'unavailable',
+          reason: 'Actions log redirect URL was missing or non-HTTPS.',
+        };
+      }
+      // Fetch pre-signed log URL WITHOUT Authorization header so GitHub token never leaks.
+      logResponse = await this.fetchFn(parsedLocation.toString(), {
+        method: 'GET',
+        headers: { 'User-Agent': 'review-hub' },
+      });
+      if (
+        logResponse.status === 403 ||
+        logResponse.status === 404 ||
+        logResponse.status === 410
+      ) {
+        return {
+          checkId,
+          lines: [],
+          truncated: false,
+          source: 'unavailable',
+          reason:
+            'Actions log unavailable (expired or missing actions:read permission).',
+        };
+      }
+    }
+
+    if (!logResponse.ok) {
+      throw new Error(
+        `GitHub Actions log HTTP ${logResponse.status} for ${owner}/${repo} job ${checkId}`,
+      );
+    }
+
+    const { text, truncatedBytes } = await readBoundedResponseTailText(
+      logResponse,
+      MAX_CI_LOG_BYTES,
+    );
+    const tail = extractFailedLogTail(text, 50);
+    return {
+      checkId,
+      lines: tail.lines,
+      truncated: tail.truncated || truncatedBytes,
+      source: 'actions_job_log',
+    };
   }
 
   parsePrUrl(urlOrRef: string): ParsedPrReference | null {

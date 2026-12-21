@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  CiCheckLogResponse,
   createDemoDataset,
   DEMO_LOCAL_SKILLS,
   DEMO_MODELS_BY_HARNESS,
@@ -245,6 +246,26 @@ export class DemoForgeProvider implements ForgeProvider {
     const key = `${owner}/${repo}`;
     const items = DEMO_REPO_SKILLS_BY_SLUG[key] ?? [];
     return items.map((item) => item.path);
+  }
+
+  async getCiCheckLog(
+    _owner: string,
+    _repo: string,
+    checkId: string,
+  ): Promise<CiCheckLogResponse> {
+    return {
+      checkId,
+      lines: [
+        'RUN  v2.1.8 /workspace/acme/payments-api',
+        ' ❯ tests/webhooks/stripe.test.ts (4 tests | 1 failed) 84ms',
+        '   × handleStripeWebhook > deduplicates concurrent retries',
+        '     AssertionError: expected spy "applyPaymentEvent" to be called 1 time, but got 2',
+        '       at tests/webhooks/stripe.test.ts:52:34',
+        'ERROR: Process completed with exit code 1.',
+      ],
+      truncated: true,
+      source: 'actions_job_log',
+    };
   }
 
   parsePrUrl(urlOrRef: string): ParsedPrReference | null {

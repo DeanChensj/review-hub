@@ -6,6 +6,7 @@ interface InlineDraftComposerProps {
   file: string;
   line: number;
   side: CommentSide;
+  originalLineContent?: string;
   onSubmit: (input: {
     file: string;
     line: number;
@@ -41,6 +42,7 @@ export const InlineDraftComposer: React.FC<InlineDraftComposerProps> = ({
   file,
   line,
   side,
+  originalLineContent,
   onSubmit,
   onCancel,
 }) => {
@@ -136,7 +138,23 @@ export const InlineDraftComposer: React.FC<InlineDraftComposerProps> = ({
       )}
 
       <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-[var(--rh-muted)]">
-        <span>⌘/Ctrl+Enter to add · Esc to cancel</span>
+        <div className="flex items-center gap-2">
+          {side === 'RIGHT' && (
+            <button
+              type="button"
+              onClick={() => {
+                const seed = originalLineContent ?? '';
+                const block = `\`\`\`suggestion\n${seed}\n\`\`\``;
+                setBody((prev) => (prev.trim() ? `${prev.trimEnd()}\n${block}` : block));
+              }}
+              title="Insert GitHub suggestion block"
+              className="rounded border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--rh-text-secondary)] transition hover:border-[var(--rh-accent-border)] hover:text-[var(--rh-accent)]"
+            >
+              + Suggestion
+            </button>
+          )}
+          <span>⌘/Ctrl+Enter to add · Esc to cancel</span>
+        </div>
         <div className="flex items-center gap-1.5">
           <button
             type="button"

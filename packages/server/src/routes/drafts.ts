@@ -13,6 +13,7 @@ import {
 const CreateDraftBodySchema = z.object({
   file: z.string().min(1),
   line: z.number().int().positive(),
+  startLine: z.number().int().positive().optional(),
   side: z.enum(['LEFT', 'RIGHT']).default('RIGHT'),
   severity: z.enum(['blocking', 'nit', 'style']).default('nit'),
   body: z.string().min(1),
@@ -24,6 +25,7 @@ const UpdateDraftBodySchema = z.object({
   enabled: z.boolean().optional(),
   severity: z.enum(['blocking', 'nit', 'style']).optional(),
   line: z.number().int().positive().optional(),
+  startLine: z.number().int().positive().nullable().optional(),
   side: z.enum(['LEFT', 'RIGHT']).optional(),
 });
 
@@ -44,10 +46,15 @@ export async function handleDraftRoutes(
     const prId = makePrId(owner, repo, number);
 
     const body = CreateDraftBodySchema.parse(await readJsonBody(req));
+    const startLine =
+      typeof body.startLine === 'number' && body.startLine < body.line
+        ? body.startLine
+        : undefined;
     const draft = ctx.store.createDraft({
       prId,
       file: body.file,
       line: body.line,
+      ...(startLine !== undefined ? { startLine } : {}),
       side: body.side,
       severity: body.severity,
       body: body.body,

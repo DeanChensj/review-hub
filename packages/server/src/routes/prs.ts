@@ -33,6 +33,7 @@ import {
 import {
   assertNoActiveReviewJob,
   assertValidReviewSkillInput,
+  decodeRouteParam,
   HttpError,
   parsePrRouteParams,
   readJsonBody,
@@ -316,6 +317,39 @@ export async function handlePrRoutes(
     return true;
   }
 
+  const checkLogMatch =
+    /^\/api\/prs\/([^/]+)\/([^/]+)\/(\d+)\/checks\/([^/]+)\/log$/.exec(pathname);
+  if (
+    method === 'GET' &&
+    checkLogMatch?.[1] &&
+    checkLogMatch[2] &&
+    checkLogMatch[3] &&
+    checkLogMatch[4]
+  ) {
+    const { owner, repo } = parsePrRouteParams(
+      checkLogMatch[1],
+      checkLogMatch[2],
+      checkLogMatch[3],
+    );
+    const checkId = decodeRouteParam(checkLogMatch[4]).trim();
+    if (!/^\d{1,20}$/.test(checkId)) {
+      throw new HttpError(400, `Invalid checkId '${checkId}'`);
+    }
+    if (!ctx.forge.getCiCheckLog) {
+      sendJson(res, 200, {
+        checkId,
+        lines: [],
+        truncated: false,
+        source: 'unavailable',
+        reason: 'CI job logs are not available for this forge.',
+      });
+      return true;
+    }
+    const log = await ctx.forge.getCiCheckLog(owner, repo, checkId);
+    sendJson(res, 200, log);
+    return true;
+  }
+
   const prActionMatch =
     /^\/api\/prs\/([^/]+)\/([^/]+)\/(\d+)\/(star|review|chat|crosscheck|verify-fixes|pending-review|publish-review)$/.exec(
       pathname,
@@ -544,6 +578,9 @@ export async function handlePrRoutes(
     const threads: DraftThreadInput[] = selected.map((d) => ({
       path: d.file,
       line: d.line,
+      ...(typeof d.startLine === 'number' && d.startLine < d.line
+        ? { startLine: d.startLine, startSide: d.side }
+        : {}),
       side: d.side,
       body: d.body,
     }));
@@ -600,6 +637,9 @@ export async function handlePrRoutes(
   const threads: DraftThreadInput[] = selected.map((d) => ({
     path: d.file,
     line: d.line,
+    ...(typeof d.startLine === 'number' && d.startLine < d.line
+      ? { startLine: d.startLine, startSide: d.side }
+      : {}),
     side: d.side,
     body: d.body,
   }));

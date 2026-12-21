@@ -32,7 +32,7 @@ import { SplitView } from './components/SplitView.js';
 import { TargetDetailHeader } from './components/TargetDetailHeader.js';
 import { useInboxTriage } from './hooks/useInboxTriage.js';
 import { useReviewHub } from './hooks/useReviewHub.js';
-import { isLocalBundle, isStaticDemoMode } from './lib/api.js';
+import { fetchCiCheckLog, isLocalBundle, isStaticDemoMode } from './lib/api.js';
 import { sanitizeUrl } from './lib/markdown.js';
 import {
   hasReviewReportContent,
@@ -542,6 +542,10 @@ export function App() {
                 onChangeLocalDiffMode={hub.handleChangeLocalDiffMode}
                 onChangeLocalBaseRef={hub.handleChangeLocalBaseRef}
                 onRefreshLocalTarget={hub.handleRefreshLocalTarget}
+                onFetchCiCheckLog={fetchCiCheckLog}
+                onAskAiAboutCiFailure={(prompt) => {
+                  void hub.handleSendChat(prompt);
+                }}
                 onToggleStar={(starred) => {
                   if (prBundle) {
                     void hub.handleToggleStar(

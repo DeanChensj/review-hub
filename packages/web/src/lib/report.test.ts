@@ -6,6 +6,7 @@ import {
   shouldShowReportLaunchCard,
   sortDraftsForChecklist,
   stripRedundantReportHeader,
+  toggleNitPrefix,
 } from './report.js';
 
 describe('stripRedundantReportHeader', () => {
@@ -299,5 +300,30 @@ describe('sortDraftsForChecklist', () => {
       'nit-z',
       'blocking-stripe-44',
     ]);
+  });
+});
+
+describe('toggleNitPrefix', () => {
+  it('keeps fenced suggestion blocks at column 0 when toggling nit:', () => {
+    const suggestionOnly = '```suggestion\nconst x = 2;\n```';
+    const enabled = toggleNitPrefix(suggestionOnly);
+    expect(enabled).toEqual({
+      nextBody: 'nit:\n```suggestion\nconst x = 2;\n```',
+      enablingNit: true,
+    });
+    expect(toggleNitPrefix(enabled.nextBody)).toEqual({
+      nextBody: suggestionOnly,
+      enablingNit: false,
+    });
+
+    const prose = 'Rename variable';
+    expect(toggleNitPrefix(prose)).toEqual({
+      nextBody: 'nit: Rename variable',
+      enablingNit: true,
+    });
+    expect(toggleNitPrefix('nit: Rename variable')).toEqual({
+      nextBody: 'Rename variable',
+      enablingNit: false,
+    });
   });
 });

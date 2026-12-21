@@ -79,7 +79,7 @@ Assign every candidate finding an honest integer \`confidence\` score (\`0–100
 Keep every comment crisp, respectful, and immediately actionable:
 1. **What fails & when** — name the exact condition or input.
 2. **Why it matters** — state the user/system impact in one line.
-3. **Minimal concrete fix** — provide a short snippet when helpful.
+3. **Minimal concrete fix** — provide a short snippet when helpful. For small, exact 1–5 line replacements on \`RIGHT\`-side hunk lines, prefer a GitHub \`\`\`suggestion\`\`\` block preserving exact leading indentation.
 
 Prefix optional minor improvements with \`nit:\` (and set \`"severity": "nit"\`). Remember Google's pragmatism: code health should improve; the diff does not need to be perfect to approve.
 

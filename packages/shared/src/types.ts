@@ -106,13 +106,37 @@ export type ViewerPendingReviewInfo = z.infer<
   typeof ViewerPendingReviewInfoSchema
 >;
 
+export const FailedCiAnnotationSchema = z.object({
+  path: z.string().optional(),
+  startLine: z.number().int().positive().optional(),
+  annotationLevel: z.string().optional(),
+  message: z.string(),
+});
+export type FailedCiAnnotation = z.infer<typeof FailedCiAnnotationSchema>;
+
 export const FailedCiCheckSchema = z.object({
+  id: z.string().optional(),
+  kind: z.enum(['check_run', 'status_context']).optional(),
   name: z.string(),
   status: z.string(),
   conclusion: z.string().optional(),
+  title: z.string().optional(),
+  summary: z.string().optional(),
+  annotations: z.array(FailedCiAnnotationSchema).optional(),
+  hasJobLog: z.boolean().optional(),
   detailsUrl: z.string().optional(),
 });
 export type FailedCiCheck = z.infer<typeof FailedCiCheckSchema>;
+
+export const CiCheckLogResponseSchema = z.object({
+  checkId: z.string(),
+  checkName: z.string().optional(),
+  lines: z.array(z.string()),
+  truncated: z.boolean(),
+  source: z.enum(['actions_job_log', 'check_output', 'unavailable']),
+  reason: z.string().optional(),
+});
+export type CiCheckLogResponse = z.infer<typeof CiCheckLogResponseSchema>;
 
 export const PullRequestDetailSchema = PullRequestSummarySchema.extend({
   body: z.string(),
@@ -180,6 +204,7 @@ export const DEFAULT_MIN_CONFIDENCE = 80;
 export const ActionPlanDraftCommentSchema = z.object({
   file: z.string().min(1),
   line: z.number().int().positive(),
+  startLine: z.number().int().positive().optional(),
   side: CommentSideSchema.default('RIGHT'),
   severity: CommentSeveritySchema.default('nit'),
   confidence: z.number().int().min(0).max(100).optional(),
@@ -208,6 +233,7 @@ export const DraftCommentSchema = z.object({
   sessionId: z.string().nullable(),
   file: z.string(),
   line: z.number().int().positive(),
+  startLine: z.number().int().positive().optional(),
   side: CommentSideSchema,
   severity: CommentSeveritySchema,
   confidence: z.number().int().min(0).max(100).optional(),
@@ -340,6 +366,7 @@ export const CrossCheckFindingSchema = z.object({
   id: z.string(),
   file: z.string(),
   line: z.number().int().positive(),
+  startLine: z.number().int().positive().optional(),
   side: CommentSideSchema,
   severity: CommentSeveritySchema,
   confidence: z.number().int().min(0).max(100).optional(),

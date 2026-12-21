@@ -1,4 +1,4 @@
-import type { DraftComment } from '@review-hub/shared';
+import { formatDraftLineRange, type DraftComment } from '@review-hub/shared';
 import {
   Check,
   ChevronDown,
@@ -12,11 +12,15 @@ import {
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { confidenceBadgeClass } from '../lib/confidence.js';
+import { toggleNitPrefix } from '../lib/report.js';
+import { DraftBodyView } from './DraftBodyView.js';
 
 interface InlineDraftStripProps {
   draft: DraftComment;
   highlighted?: boolean;
   showEngineBadge?: boolean;
+  originalLines?: string[];
+  willDegradeSuggestion?: boolean;
   onUpdate: (
     draftId: string,
     patch: Partial<Pick<DraftComment, 'body' | 'isNit' | 'enabled' | 'severity'>>,
@@ -51,6 +55,8 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
   draft,
   highlighted = false,
   showEngineBadge = false,
+  originalLines,
+  willDegradeSuggestion = false,
   onUpdate,
   onDelete,
   onQuote,
@@ -113,10 +119,7 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
 
   const handleToggleNitPrefix = async () => {
     if (editing || saving) return;
-    const enablingNit = !hasNitPrefix;
-    const nextBody = enablingNit
-      ? `nit: ${draft.body}`
-      : draft.body.replace(/^\s*nit:\s*/i, '');
+    const { nextBody, enablingNit } = toggleNitPrefix(draft.body);
     if (!nextBody.trim()) return;
     const prevSavedSeverity = previousSeverityRef.current;
     const nextSeverity: DraftComment['severity'] = enablingNit
@@ -157,7 +160,7 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
   return (
     <div
       id={`diff-draft-${draft.id}`}
-      className={`my-1.5 rounded-lg border border-l-[3px] px-3 py-2.5 font-sans text-xs transition ${leftAccentClass(draft.severity)} ${
+      className={`my-1.5 scroll-mt-14 rounded-lg border border-l-[3px] px-3 py-2.5 font-sans text-xs transition ${leftAccentClass(draft.severity)} ${
         highlighted
           ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] ring-2 ring-[var(--rh-accent)]'
           : draft.enabled
@@ -209,7 +212,7 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
             </span>
           )}
           <span className="font-mono text-[10px] tabular-nums text-[var(--rh-muted)]">
-            L{draft.line}
+            {formatDraftLineRange(draft.line, draft.startLine)}
           </span>
         </div>
 
@@ -287,7 +290,7 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
-            rows={3}
+            rows={Math.min(12, Math.max(3, text.split('\n').length + 1))}
             autoFocus
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -301,8 +304,27 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
             }}
             className="w-full rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] p-2 font-sans text-xs text-[var(--rh-text)] focus:border-[var(--rh-accent)]"
           />
-          <div className="flex items-center justify-between text-[11px] text-[var(--rh-muted)]">
-            <span>⌘/Ctrl+Enter to save · Esc to cancel</span>
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--rh-muted)]">
+            <div className="flex items-center gap-2">
+              {draft.side === 'RIGHT' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const seed =
+                      originalLines && originalLines.length > 0
+                        ? originalLines.join('\n')
+                        : '';
+                    const block = `\`\`\`suggestion\n${seed}\n\`\`\``;
+                    setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${block}` : block));
+                  }}
+                  title="Insert GitHub suggestion block"
+                  className="rounded border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--rh-text-secondary)] transition hover:border-[var(--rh-accent-border)] hover:text-[var(--rh-accent)]"
+                >
+                  + Suggestion
+                </button>
+              )}
+              <span>⌘/Ctrl+Enter to save · Esc to cancel</span>
+            </div>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -327,15 +349,19 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
         </div>
       ) : (
         <>
-          <div
-            onClick={() => {
+          <DraftBodyView
+            body={draft.body}
+            line={draft.line}
+            startLine={draft.startLine}
+            side={draft.side}
+            originalLines={originalLines}
+            willDegrade={willDegradeSuggestion}
+            className="mt-1.5 cursor-text font-sans text-[12.5px] leading-relaxed text-[var(--rh-text)]"
+            onTextClick={() => {
               setText(draft.body);
               setEditing(true);
             }}
-            className="mt-1.5 cursor-text whitespace-pre-wrap font-sans text-[12.5px] leading-relaxed text-[var(--rh-text)]"
-          >
-            {draft.body}
-          </div>
+          />
           {harnessMessageEntries.length > 1 && (
             <div className="mt-2 border-t border-[var(--rh-border)] pt-2">
               <button

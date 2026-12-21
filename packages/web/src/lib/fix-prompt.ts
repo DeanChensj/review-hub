@@ -101,10 +101,13 @@ export function buildFixPrompt(input: BuildFixPromptInput): string {
   const headerContext = input.contextLine?.trim()
     ? ` (${input.contextLine.trim()})`
     : '';
-  const draftItems = enabled.map(
-    (d, idx) =>
-      `${idx + 1}. **[${d.severity}]** \`${d.file}:${d.line}\` (${d.side})\n${indentBlock(d.body, '   ')}`,
-  );
+  const draftItems = enabled.map((d, idx) => {
+    const loc =
+      typeof d.startLine === 'number' && d.startLine < d.line
+        ? `${d.file}:${d.startLine}-${d.line}`
+        : `${d.file}:${d.line}`;
+    return `${idx + 1}. **[${d.severity}]** \`${loc}\` (${d.side})\n${indentBlock(d.body, '   ')}`;
+  });
   const threadItems = unresolvedThreads.map((t, idx) => formatThreadItem(t, idx));
 
   if (unresolvedThreads.length === 0) {

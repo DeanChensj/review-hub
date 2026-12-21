@@ -49,6 +49,7 @@ const StarTargetSchema = z.object({
 const CreateLocalDraftSchema = z.object({
   file: z.string().min(1),
   line: z.number().int().positive(),
+  startLine: z.number().int().positive().optional(),
   side: z.enum(['LEFT', 'RIGHT']).default('RIGHT'),
   severity: z.enum(['blocking', 'nit', 'style']).default('nit'),
   body: z.string().min(1),
@@ -448,10 +449,15 @@ export async function handleLocalRoutes(
   if (action === 'drafts') {
     const body = CreateLocalDraftSchema.parse(await readJsonBody(req));
     const target = await ctx.localGit.inspectWorktreeSummary(repoPath);
+    const startLine =
+      typeof body.startLine === 'number' && body.startLine < body.line
+        ? body.startLine
+        : undefined;
     const draft = ctx.store.createDraft({
       prId: target.id,
       file: body.file,
       line: body.line,
+      ...(startLine !== undefined ? { startLine } : {}),
       side: body.side,
       severity: body.severity,
       body: body.body,

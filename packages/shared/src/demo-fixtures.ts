@@ -212,7 +212,7 @@ export function createDemoDataset(): DemoDataset {
         severity: 'blocking',
         confidence: 96,
         message:
-          'Pass nx: true to deps.redis.set(lockKey, "1", { ex: 60, nx: true }). Without NX, two concurrent webhook retries both overwrite the key, receive truthy "OK", and bypass the idempotency lock.',
+          'Pass nx: true to deps.redis.set(lockKey, "1", { ex: 60, nx: true }). Without NX, two concurrent webhook retries both overwrite the key, receive truthy "OK", and bypass the idempotency lock.\n```suggestion\n  const acquired = await deps.redis.set(lockKey, \'1\', { ex: 60, nx: true });\n```',
       },
       {
         file: 'src/webhooks/stripe.ts',
@@ -354,9 +354,9 @@ export function createDemoDataset(): DemoDataset {
       side: 'RIGHT',
       severity: 'blocking',
       confidence: 96,
-      body: 'Pass nx: true to deps.redis.set(lockKey, "1", { ex: 60, nx: true }). Without NX, two concurrent webhook retries both overwrite the key, receive truthy "OK", and bypass the idempotency lock.',
+      body: 'Pass nx: true to deps.redis.set(lockKey, "1", { ex: 60, nx: true }). Without NX, two concurrent webhook retries both overwrite the key, receive truthy "OK", and bypass the idempotency lock.\n```suggestion\n  const acquired = await deps.redis.set(lockKey, \'1\', { ex: 60, nx: true });\n```',
       originalBody:
-        'Pass nx: true to deps.redis.set(lockKey, "1", { ex: 60, nx: true }). Without NX, two concurrent webhook retries both overwrite the key, receive truthy "OK", and bypass the idempotency lock.',
+        'Pass nx: true to deps.redis.set(lockKey, "1", { ex: 60, nx: true }). Without NX, two concurrent webhook retries both overwrite the key, receive truthy "OK", and bypass the idempotency lock.\n```suggestion\n  const acquired = await deps.redis.set(lockKey, \'1\', { ex: 60, nx: true });\n```',
       isNit: false,
       enabled: true,
       source: 'consensus',
@@ -661,7 +661,28 @@ export function createDemoDataset(): DemoDataset {
           additions: 36,
           deletions: 11,
           changedFiles: 2,
-          ciStatus: 'SUCCESS',
+          ciStatus: 'FAILURE',
+          failedChecks: [
+            {
+              id: '987654321',
+              kind: 'check_run',
+              name: 'test / integration',
+              status: 'COMPLETED',
+              conclusion: 'FAILURE',
+              title: '1 failed test in webhook retry suite',
+              summary: 'Expected concurrent webhook delivery to invoke applyPaymentEvent once, received 2.',
+              annotations: [
+                {
+                  path: 'src/webhooks/stripe.ts',
+                  startLine: 39,
+                  annotationLevel: 'failure',
+                  message: 'AssertionError: expected spy "applyPaymentEvent" to be called 1 time, but got 2',
+                },
+              ],
+              hasJobLog: true,
+              detailsUrl: 'https://github.com/acme/payments-api/actions/runs/12345678/job/987654321',
+            },
+          ],
           reviewState: 'CHANGES_REQUESTED',
           createdAt: DEMO_PREV,
           updatedAt: DEMO_NOW,

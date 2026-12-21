@@ -1189,6 +1189,7 @@ export class ReviewRunner {
         allFindings.map((f) => ({
           file: f.file,
           line: f.line,
+          ...(typeof f.startLine === 'number' ? { startLine: f.startLine } : {}),
           side: f.side,
           severity: f.severity,
           ...(typeof f.confidence === 'number'

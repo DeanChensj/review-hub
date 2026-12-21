@@ -78,6 +78,7 @@ export interface CreateDraftInput {
   sessionId?: string | null;
   file: string;
   line: number;
+  startLine?: number;
   side?: CommentSide;
   severity?: CommentSeverity;
   confidence?: number;
@@ -98,6 +99,7 @@ export interface UpdateDraftPatch {
   severity?: CommentSeverity;
   status?: DraftStatus;
   line?: number;
+  startLine?: number | null;
   side?: CommentSide;
 }
 
@@ -160,6 +162,7 @@ interface DraftCommentRow {
   session_id: string | null;
   file: string;
   line: number;
+  start_line?: number | null;
   side: string;
   severity: string;
   confidence?: number | null;
@@ -478,12 +481,21 @@ function mapDraftRow(row: DraftCommentRow): DraftComment {
     }
   }
 
+  const validStartLine =
+    typeof row.start_line === 'number' &&
+    Number.isInteger(row.start_line) &&
+    row.start_line >= 1 &&
+    row.start_line < row.line
+      ? row.start_line
+      : undefined;
+
   return {
     id: row.id,
     prId: row.pr_id,
     sessionId: row.session_id,
     file: row.file,
     line: row.line,
+    ...(validStartLine !== undefined ? { startLine: validStartLine } : {}),
     side: row.side as CommentSide,
     severity: row.severity as CommentSeverity,
     ...(typeof row.confidence === 'number' ? { confidence: row.confidence } : {}),
@@ -598,6 +610,7 @@ export class ReviewHubStore {
         session_id TEXT REFERENCES review_sessions(id) ON DELETE SET NULL,
         file TEXT NOT NULL,
         line INTEGER NOT NULL,
+        start_line INTEGER,
         side TEXT NOT NULL,
         severity TEXT NOT NULL,
         confidence INTEGER,
@@ -647,6 +660,7 @@ export class ReviewHubStore {
 
     this.ensureColumn('draft_comments', 'harness_messages_json', "TEXT NOT NULL DEFAULT '{}'");
     this.ensureColumn('draft_comments', 'confidence', 'INTEGER');
+    this.ensureColumn('draft_comments', 'start_line', 'INTEGER');
   }
 
   getPrState(prId: string): PrLocalState | null {
@@ -1016,12 +1030,20 @@ export class ReviewHubStore {
     const harnessIds = input.harnessIds ?? [];
     const harnessMessages = input.harnessMessages ?? {};
 
+    const normalizedStartLine =
+      typeof input.startLine === 'number' &&
+      Number.isInteger(input.startLine) &&
+      input.startLine >= 1 &&
+      input.startLine < input.line
+        ? input.startLine
+        : null;
+
     const stmt = this.db.prepare(`
       INSERT INTO draft_comments (
-        id, pr_id, session_id, file, line, side, severity, confidence,
+        id, pr_id, session_id, file, line, start_line, side, severity, confidence,
         body, original_body, is_nit, enabled, source,
         harness_ids_json, harness_messages_json, status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     stmt.run(
       id,
@@ -1029,6 +1051,7 @@ export class ReviewHubStore {
       input.sessionId ?? null,
       input.file,
       input.line,
+      normalizedStartLine,
       side,
       severity,
       typeof input.confidence === 'number' ? Math.round(input.confidence) : null,
@@ -1072,6 +1095,22 @@ export class ReviewHubStore {
       }
     }
 
+    const nextLine = patch.line ?? existing.line;
+    let nextStartLine: number | null;
+    if (patch.startLine !== undefined) {
+      nextStartLine =
+        typeof patch.startLine === 'number' &&
+        Number.isInteger(patch.startLine) &&
+        patch.startLine >= 1 &&
+        patch.startLine < nextLine
+          ? patch.startLine
+          : null;
+    } else if (existing.startLine !== undefined) {
+      nextStartLine = existing.startLine < nextLine ? existing.startLine : null;
+    } else {
+      nextStartLine = null;
+    }
+
     const stmt = this.db.prepare(`
       UPDATE draft_comments SET
         body = ?,
@@ -1080,6 +1119,7 @@ export class ReviewHubStore {
         severity = ?,
         status = ?,
         line = ?,
+        start_line = ?,
         side = ?,
         updated_at = ?
       WHERE id = ?
@@ -1090,7 +1130,8 @@ export class ReviewHubStore {
       nextEnabled ? 1 : 0,
       patch.severity ?? existing.severity,
       nextStatus,
-      patch.line ?? existing.line,
+      nextLine,
+      nextStartLine,
       patch.side ?? existing.side,
       now,
       id,
@@ -1209,6 +1250,7 @@ export class ReviewHubStore {
       comments.map((c) => ({
         file: c.file,
         line: c.line,
+        ...(typeof c.startLine === 'number' ? { startLine: c.startLine } : {}),
         side: c.side ?? 'RIGHT',
         severity: c.severity ?? 'nit',
         ...(typeof c.confidence === 'number' ? { confidence: c.confidence } : {}),
@@ -1232,6 +1274,7 @@ export class ReviewHubStore {
     items: Array<{
       file: string;
       line: number;
+      startLine?: number;
       side: CommentSide;
       severity: CommentSeverity;
       confidence?: number;
@@ -1250,6 +1293,7 @@ export class ReviewHubStore {
     items: Array<{
       file: string;
       line: number;
+      startLine?: number;
       side: CommentSide;
       severity: CommentSeverity;
       confidence?: number;
@@ -1358,6 +1402,11 @@ export class ReviewHubStore {
             sessionId,
             file: item.file,
             line: item.line,
+            ...(typeof item.startLine === 'number' &&
+            item.startLine >= 1 &&
+            item.startLine < item.line
+              ? { startLine: item.startLine }
+              : {}),
             side,
             severity,
             ...(typeof item.confidence === 'number'
@@ -1386,13 +1435,18 @@ export class ReviewHubStore {
         const wasEdited = match.body.trim() !== match.originalBody.trim();
         if (wasEdited) {
           if (match.line !== item.line) {
+            const movedStartLine =
+              typeof match.startLine === 'number' && match.startLine < item.line
+                ? match.startLine
+                : null;
             const moveStmt = this.db.prepare(`
               UPDATE draft_comments SET
                 line = ?,
+                start_line = ?,
                 updated_at = ?
               WHERE id = ?
             `);
-            moveStmt.run(item.line, nowIso(), match.id);
+            moveStmt.run(item.line, movedStartLine, nowIso(), match.id);
           }
           continue;
         }
@@ -1414,10 +1468,18 @@ export class ReviewHubStore {
             : typeof match.confidence === 'number'
               ? Math.round(match.confidence)
               : null;
+        const nextStartLine =
+          typeof item.startLine === 'number' &&
+          Number.isInteger(item.startLine) &&
+          item.startLine >= 1 &&
+          item.startLine < item.line
+            ? item.startLine
+            : null;
         const stmt = this.db.prepare(`
           UPDATE draft_comments SET
             session_id = ?,
             line = ?,
+            start_line = ?,
             severity = ?,
             confidence = ?,
             body = ?,
@@ -1432,6 +1494,7 @@ export class ReviewHubStore {
         stmt.run(
           sessionId,
           item.line,
+          nextStartLine,
           severity,
           nextConfidence,
           item.message,

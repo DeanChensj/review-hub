@@ -423,7 +423,8 @@ ${buildWalkthroughStructureInstructions(profile, threshold)}
 Rules for \`draft_comments\`:
 - Only report real, verified issues with integer \`confidence\` (\`0–100\`) >= \`${threshold}\`. Omit speculative \`< ${threshold}\` concerns (put genuine questions under \`## Open Questions & Assumptions\` instead).
 - Each comment should state **(1) what fails & when**, **(2) why it matters**, and **(3) a minimal concrete fix** (short snippet when helpful). Prefix optional minor suggestions with \`nit:\`.
-- \`file\` must be the repository-relative path from the PR diff, and \`line\` must be an actual changed/context line number inside the diff hunk (\`RIGHT\` for new/context lines, \`LEFT\` for removed lines).
+- \`file\` must be the repository-relative path from the PR diff, and \`line\` must be an actual changed/context line number inside the diff hunk (\`RIGHT\` for new/context lines, \`LEFT\` for removed lines). For a multi-line comment/suggestion within the same hunk and side, optionally set \`"startLine"\` to a positive integer strictly less than \`line\`.
+- For small (1–5 lines), self-contained, mechanically exact fixes on \`RIGHT\`-side lines inside the diff hunk, you may include a GitHub-native \`\`\`suggestion\`\`\` fenced block inside \`"message"\` containing ONLY the exact replacement code (preserve exact leading indentation; no diff \`+\`/\`-\` prefixes, no prose inside the fence). Do NOT emit \`\`\`suggestion\`\`\` blocks for \`LEFT\` lines, out-of-hunk lines, or architectural/multi-file changes.
 - If the PR looks clean, return \`"draft_comments": []\` and \`"verdict": "LGTM"\`.
 `.trim();
 }
@@ -570,10 +571,13 @@ export function buildFollowUpPrompt(input: BuildFollowUpPromptInput): string {
   const draftsList =
     activeDrafts.length > 0
       ? activeDrafts
-          .map(
-            (d) =>
-              `- [${d.severity}] \`${d.file}:${d.line}\` (${d.side}): ${d.body}`,
-          )
+          .map((d) => {
+            const loc =
+              typeof d.startLine === 'number' && d.startLine < d.line
+                ? `${d.file}:${d.startLine}-${d.line}`
+                : `${d.file}:${d.line}`;
+            return `- [${d.severity}] \`${loc}\` (${d.side}): ${d.body}`;
+          })
           .join('\n')
       : '- (No active draft comments currently queued)';
 
@@ -583,11 +587,11 @@ export function buildFollowUpPrompt(input: BuildFollowUpPromptInput): string {
     [
       'Please investigate in the checked-out read-only worktree (using read-only file/search tools only — do NOT modify files or run shell commands/tests). Verify callers and edge cases directly rather than guessing, and answer clearly and concisely.',
       'Your Markdown answer will appear in the Conversation tab AND be appended to the Review Report (under `## Follow-up Updates`), so write it clearly enough to stand as a report update.',
-      `ONLY if your investigation changes the verdict/risk or adds, updates, or removes draft comments (keep only verified issues with integer \`confidence\` 0–100 >= ${threshold}), append an updated trailing fenced block reflecting the complete updated review state (keeping valid prior comments) — this also refreshes the Report verdict, risk, executive summary, and Action Plan drafts:`,
+      `ONLY if your investigation changes the verdict/risk or adds, updates, or removes draft comments (keep only verified issues with integer \`confidence\` 0–100 >= ${threshold}), append an updated trailing fenced block reflecting the complete updated review state (keeping valid prior comments and any existing \`startLine\`) — this also refreshes the Report verdict, risk, executive summary, and Action Plan drafts:`,
       '```json:review_action_plan',
-      `{ "verdict": "...", "risk": "...", "summary": "...", "draft_comments": [{ "file": "...", "line": 1, "side": "RIGHT", "severity": "blocking | nit | style", "confidence": ${exampleConfidence}, "message": "..." }], "resolve_thread_ids": [...] }`,
+      `{ "verdict": "...", "risk": "...", "summary": "...", "draft_comments": [{ "file": "...", "line": 1, "startLine": 1, "side": "RIGHT", "severity": "blocking | nit | style", "confidence": ${exampleConfidence}, "message": "..." }], "resolve_thread_ids": [...] }`,
       '```',
-      'If the existing review state and draft comments do not need changes, omit the JSON block and answer in plain prose.',
+      'Omit `startLine` for single-line comments; include it only when `< line`. If the existing review state and draft comments do not need changes, omit the JSON block and answer in plain prose.',
     ].join('\n'),
   ].join('\n\n');
 }
@@ -621,10 +625,13 @@ export function buildAdHocChatPrompt(
   const draftsList =
     activeDrafts.length > 0
       ? activeDrafts
-          .map(
-            (d) =>
-              `- [${d.severity}] \`${d.file}:${d.line}\` (${d.side}): ${d.body}`,
-          )
+          .map((d) => {
+            const loc =
+              typeof d.startLine === 'number' && d.startLine < d.line
+                ? `${d.file}:${d.startLine}-${d.line}`
+                : `${d.file}:${d.line}`;
+            return `- [${d.severity}] \`${loc}\` (${d.side}): ${d.body}`;
+          })
           .join('\n')
       : '- (No active draft comments currently queued)';
 
@@ -672,11 +679,11 @@ export function buildAdHocChatPrompt(
     `## Reviewer Question\n${input.question.trim()}`,
     [
       'Verify callers and edge cases directly in this read-only workspace rather than guessing, then answer clearly and concisely in plain prose.',
-      `ONLY if the reviewer asked for a review/verdict or asked to add, update, or remove draft comments (keep only verified issues with integer \`confidence\` 0–100 >= ${threshold}), append a trailing fenced block reflecting the complete updated review state (keeping valid prior comments):`,
+      `ONLY if the reviewer asked for a review/verdict or asked to add, update, or remove draft comments (keep only verified issues with integer \`confidence\` 0–100 >= ${threshold}), append a trailing fenced block reflecting the complete updated review state (keeping valid prior comments and any existing \`startLine\`):`,
       '```json:review_action_plan',
-      `{ "verdict": "LGTM | LGTM with Nits | Needs Work", "risk": "Low | Medium | High", "summary": "...", "draft_comments": [{ "file": "...", "line": 1, "side": "RIGHT", "severity": "blocking | nit | style", "confidence": ${exampleConfidence}, "message": "..." }], "resolve_thread_ids": [...] }`,
+      `{ "verdict": "LGTM | LGTM with Nits | Needs Work", "risk": "Low | Medium | High", "summary": "...", "draft_comments": [{ "file": "...", "line": 1, "startLine": 1, "side": "RIGHT", "severity": "blocking | nit | style", "confidence": ${exampleConfidence}, "message": "..." }], "resolve_thread_ids": [...] }`,
       '```',
-      'Otherwise, omit the JSON block and answer in plain prose.',
+      'Omit `startLine` for single-line comments; include it only when `< line`. Otherwise, omit the JSON block and answer in plain prose.',
     ].join('\n'),
   ].filter(Boolean);
 
@@ -769,6 +776,26 @@ function normalizeActionPlanInput(raw: unknown): unknown {
       }
       if (typeof c.line === 'string' && /^\d+$/.test(c.line.trim())) {
         c.line = Number(c.line.trim());
+      }
+      if (c.startLine === undefined && c.start_line !== undefined) {
+        c.startLine = c.start_line;
+      }
+      delete c.start_line;
+      if (typeof c.startLine === 'string' && /^\d+$/.test(c.startLine.trim())) {
+        c.startLine = Number(c.startLine.trim());
+      }
+      const lineNum = typeof c.line === 'number' && Number.isInteger(c.line) ? c.line : NaN;
+      const startLineNum =
+        typeof c.startLine === 'number' && Number.isInteger(c.startLine)
+          ? c.startLine
+          : NaN;
+      if (
+        !Number.isInteger(startLineNum) ||
+        startLineNum < 1 ||
+        !Number.isInteger(lineNum) ||
+        startLineNum >= lineNum
+      ) {
+        delete c.startLine;
       }
       let rawConf = Number.NaN;
       let hadPercent = false;

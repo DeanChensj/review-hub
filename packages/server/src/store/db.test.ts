@@ -1253,4 +1253,44 @@ describe('ReviewHubStore', () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('persists startLine on drafts, clears invalid ranges on line moves, and reconciles updates', () => {
+    const prId = 'github:acme/app#77';
+    const created = store.createDraft({
+      prId,
+      file: 'src/a.ts',
+      startLine: 10,
+      line: 12,
+      side: 'RIGHT',
+      severity: 'nit',
+      body: '```suggestion\nconst x = 2;\n```',
+      source: 'human',
+    });
+    expect(created.startLine).toBe(10);
+
+    // Moving end line to <= startLine automatically clears startLine
+    const moved = store.updateDraft(created.id, { line: 9 });
+    expect(moved?.line).toBe(9);
+    expect(moved?.startLine).toBeUndefined();
+
+    // Syncing action-plan drafts preserves startLine
+    const sess = store.createSession({
+      prId,
+      headSha: 'abc1234',
+      harnessId: 'codex',
+      mode: 'full',
+    });
+    const synced = store.syncActionPlanDrafts(prId, sess.id, ['codex'], [
+      {
+        file: 'src/b.ts',
+        startLine: 20,
+        line: 23,
+        side: 'RIGHT',
+        severity: 'blocking',
+        message: 'Replace block:\n```suggestion\nreturn null;\n```',
+      },
+    ]);
+    const aiDraft = synced.find((d) => d.file === 'src/b.ts');
+    expect(aiDraft?.startLine).toBe(20);
+  });
 });

@@ -7,6 +7,7 @@ import {
   computeUnifiedWordDiffs,
   computeWordDiff,
   filterDiffFiles,
+  getOriginalDiffLines,
   parsePatchHunks,
   sortDiffFilesByDrafts,
 } from './diff.js';
@@ -441,6 +442,59 @@ describe('web diff utilities', () => {
       draftId: 'd-binary',
       inHunk: false,
       reason: 'file_not_in_diff',
+    });
+  });
+
+  it('extracts original diff lines for suggestions and flags cross-hunk startLine ranges', () => {
+    const files: DiffFile[] = [
+      {
+        path: 'src/util.ts',
+        status: 'modified',
+        additions: 2,
+        deletions: 0,
+        isBinary: false,
+        patch: [
+          '@@ -10,2 +10,3 @@',
+          ' const a = 1;',
+          '+const b = 2;',
+          ' const c = 3;',
+          '@@ -40,1 +41,2 @@',
+          ' const y = 4;',
+          '+const z = 5;',
+        ].join('\n'),
+      },
+    ];
+
+    expect(getOriginalDiffLines(files, 'src/util.ts', 'RIGHT', 12, 10)).toEqual([
+      'const a = 1;',
+      'const b = 2;',
+      'const c = 3;',
+    ]);
+    expect(getOriginalDiffLines(files, 'src/util.ts', 'RIGHT', 42, 11)).toBeUndefined();
+
+    const baseDraft: DraftComment = {
+      id: 'd-range',
+      prId: 'github:acme/app#1',
+      sessionId: null,
+      file: 'src/util.ts',
+      startLine: 11,
+      line: 42,
+      side: 'RIGHT',
+      severity: 'nit',
+      body: '```suggestion\nconst z = 6;\n```',
+      originalBody: '```suggestion\nconst z = 6;\n```',
+      isNit: true,
+      enabled: true,
+      source: 'ai',
+      harnessIds: ['codex'],
+      status: 'active',
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:00:00Z',
+    };
+    expect(analyzeDraftPlacements([baseDraft], files).get('d-range')).toEqual({
+      draftId: 'd-range',
+      inHunk: true,
+      rangeInvalid: true,
     });
   });
 });

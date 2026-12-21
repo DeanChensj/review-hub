@@ -1,4 +1,9 @@
-import { DiffFile, DiffFileStatus } from '@review-hub/shared';
+import {
+  degradeSuggestionBlocks,
+  DiffFile,
+  DiffFileStatus,
+  hasSuggestionBlock,
+} from '@review-hub/shared';
 import type { DraftThreadInput } from './provider.js';
 
 function unquoteGitPath(rawPath: string): string {
@@ -258,6 +263,8 @@ export function parseUnifiedDiff(rawDiff: string): DiffFile[] {
 export interface ValidDiffFileLines {
   left: Set<number>;
   right: Set<number>;
+  leftHunkByLine?: Map<number, number>;
+  rightHunkByLine?: Map<number, number>;
 }
 
 const HUNK_HEADER_REGEX = /^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/;
@@ -284,9 +291,12 @@ function buildValidDiffLineIndex(files: DiffFile[]): {
 
     const left = new Set<number>();
     const right = new Set<number>();
+    const leftHunkByLine = new Map<number, number>();
+    const rightHunkByLine = new Map<number, number>();
     const lines = file.patch.split(/\r?\n/);
 
     let inHunk = false;
+    let hunkIndex = -1;
     let leftLine = 0;
     let rightLine = 0;
 
@@ -294,6 +304,7 @@ function buildValidDiffLineIndex(files: DiffFile[]): {
       const hunkMatch = HUNK_HEADER_REGEX.exec(line);
       if (hunkMatch?.[1] && hunkMatch[3]) {
         inHunk = true;
+        hunkIndex += 1;
         leftLine = Number(hunkMatch[1]);
         rightLine = Number(hunkMatch[3]);
         continue;
@@ -309,18 +320,27 @@ function buildValidDiffLineIndex(files: DiffFile[]): {
       if (line.startsWith(' ')) {
         left.add(leftLine);
         right.add(rightLine);
+        leftHunkByLine.set(leftLine, hunkIndex);
+        rightHunkByLine.set(rightLine, hunkIndex);
         leftLine += 1;
         rightLine += 1;
       } else if (line.startsWith('-')) {
         left.add(leftLine);
+        leftHunkByLine.set(leftLine, hunkIndex);
         leftLine += 1;
       } else if (line.startsWith('+')) {
         right.add(rightLine);
+        rightHunkByLine.set(rightLine, hunkIndex);
         rightLine += 1;
       }
     }
 
-    const entry: ValidDiffFileLines = { left, right };
+    const entry: ValidDiffFileLines = {
+      left,
+      right,
+      leftHunkByLine,
+      rightHunkByLine,
+    };
     validLines.set(file.path, entry);
     if (file.oldPath && file.oldPath !== file.path) {
       renameFallbacks.push({
@@ -394,8 +414,62 @@ export function partitionThreadsAgainstDiff(
       invalid.push({ thread, reason: 'line_outside_hunk' });
       continue;
     }
+
     const remappedPath = oldPathToNewPath.get(thread.path);
-    valid.push(remappedPath ? { ...thread, path: remappedPath } : thread);
+    const effectivePath = remappedPath ?? thread.path;
+    const hunkMap =
+      thread.side === 'LEFT' ? fileLines.leftHunkByLine : fileLines.rightHunkByLine;
+    const endHunkIdx = hunkMap?.get(thread.line);
+
+    let effectiveStartLine: number | undefined;
+    let effectiveStartSide = thread.startSide;
+    let effectiveBody = thread.body;
+
+    if (typeof thread.startLine === 'number' && thread.startLine < thread.line) {
+      let rangeValid = thread.startLine >= 1 && endHunkIdx !== undefined;
+      if (rangeValid && hunkMap) {
+        for (let l = thread.startLine; l <= thread.line; l += 1) {
+          if (hunkMap.get(l) !== endHunkIdx) {
+            rangeValid = false;
+            break;
+          }
+        }
+      }
+      if (rangeValid) {
+        effectiveStartLine = thread.startLine;
+        effectiveStartSide = thread.startSide ?? thread.side;
+      } else {
+        // Range spans hunks or contains missing lines: drop range and degrade any
+        // suggestion block so a multi-line patch never applies onto a single line.
+        effectiveStartLine = undefined;
+        effectiveStartSide = undefined;
+        if (hasSuggestionBlock(effectiveBody)) {
+          effectiveBody = degradeSuggestionBlocks(effectiveBody, effectivePath);
+        }
+      }
+    } else {
+      effectiveStartLine = undefined;
+      effectiveStartSide = undefined;
+    }
+
+    // GitHub rejects commit suggestions attached to LEFT (deletion) lines.
+    if (thread.side === 'LEFT' && hasSuggestionBlock(effectiveBody)) {
+      effectiveBody = degradeSuggestionBlocks(effectiveBody, effectivePath);
+    }
+
+    const nextThread: DraftThreadInput = {
+      path: effectivePath,
+      line: thread.line,
+      side: thread.side,
+      body: effectiveBody,
+      ...(effectiveStartLine !== undefined
+        ? {
+            startLine: effectiveStartLine,
+            startSide: effectiveStartSide ?? thread.side,
+          }
+        : {}),
+    };
+    valid.push(nextThread);
   }
 
   return { valid, invalid };
@@ -413,10 +487,23 @@ export function formatDegradedThreadsMarkdown(
   }
 
   const items = invalid.map(({ thread }) => {
-    const lines = thread.body.trim().split(/\r?\n/);
+    const safeBody = hasSuggestionBlock(thread.body)
+      ? degradeSuggestionBlocks(thread.body, thread.path)
+      : thread.body;
+    const lines = safeBody.trim().split(/\r?\n/);
     const first = lines[0] ?? '';
+    const rangeLabel =
+      typeof thread.startLine === 'number' &&
+      thread.startLine >= 1 &&
+      thread.startLine < thread.line
+        ? `${thread.path}:${thread.startLine}-${thread.line}`
+        : `${thread.path}:${thread.line}`;
+    if (/^[ \t]*`{3,}/.test(first)) {
+      const indented = lines.map((l) => `  ${l}`);
+      return [`- **\`${rangeLabel}\`** (${thread.side}):`, ...indented].join('\n');
+    }
     const rest = lines.slice(1).map((l) => `  ${l}`);
-    const bullet = `- **\`${thread.path}:${thread.line}\`** (${thread.side}): ${first}`;
+    const bullet = `- **\`${rangeLabel}\`** (${thread.side}): ${first}`;
     return rest.length > 0 ? [bullet, ...rest].join('\n') : bullet;
   });
 

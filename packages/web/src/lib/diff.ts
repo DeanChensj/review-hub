@@ -372,10 +372,57 @@ export interface DraftDiffPlacement {
   draftId: string;
   inHunk: boolean;
   reason?: 'file_not_in_diff' | 'line_outside_hunk';
+  rangeInvalid?: boolean;
   nearestLine?: number;
   nearestSide?: CommentSide;
   nearestDistance?: number;
   nearestLineContent?: string;
+}
+
+/**
+ * Extracts exact original diff line contents for `[startLine..line]` (or `[line]`)
+ * on `side` when every line in the range belongs to the same hunk.
+ */
+export function getOriginalDiffLines(
+  files: readonly DiffFile[],
+  filePath: string,
+  side: CommentSide,
+  line: number,
+  startLine?: number,
+): string[] | undefined {
+  const file =
+    files.find((f) => f.path === filePath) ??
+    files.find((f) => f.oldPath === filePath);
+  if (!file || file.isBinary || !file.patch) return undefined;
+
+  const from =
+    typeof startLine === 'number' && startLine >= 1 && startLine < line
+      ? startLine
+      : line;
+  const hunks = parsePatchHunks(file.patch);
+  for (const hunk of hunks) {
+    const map = new Map<number, string>();
+    for (const l of hunk.lines) {
+      if (side === 'LEFT' && l.leftLine !== null) {
+        map.set(l.leftLine, l.content);
+      } else if (side === 'RIGHT' && l.type !== 'del' && l.rightLine !== null) {
+        map.set(l.rightLine, l.content);
+      }
+    }
+    if (!map.has(line)) continue;
+    const contents: string[] = [];
+    let complete = true;
+    for (let ln = from; ln <= line; ln += 1) {
+      const content = map.get(ln);
+      if (content === undefined) {
+        complete = false;
+        break;
+      }
+      contents.push(content);
+    }
+    if (complete) return contents;
+  }
+  return undefined;
 }
 
 /**
@@ -390,12 +437,22 @@ export function analyzeDraftPlacements(
 ): Map<string, DraftDiffPlacement> {
   const fileLineMaps = new Map<
     string,
-    { left: Map<number, string>; right: Map<number, string> }
+    {
+      left: Map<number, string>;
+      right: Map<number, string>;
+      leftHunk: Map<number, number>;
+      rightHunk: Map<number, number>;
+    }
   >();
   const occupiedPaths = new Set<string>();
   const renameFallbacks: Array<{
     oldPath: string;
-    entry: { left: Map<number, string>; right: Map<number, string> };
+    entry: {
+      left: Map<number, string>;
+      right: Map<number, string>;
+      leftHunk: Map<number, number>;
+      rightHunk: Map<number, number>;
+    };
   }> = [];
 
   for (const file of files) {
@@ -405,17 +462,22 @@ export function analyzeDraftPlacements(
     if (file.isBinary || !file.patch) continue;
     const left = new Map<number, string>();
     const right = new Map<number, string>();
-    for (const hunk of parsePatchHunks(file.patch)) {
+    const leftHunk = new Map<number, number>();
+    const rightHunk = new Map<number, number>();
+    const hunks = parsePatchHunks(file.patch);
+    hunks.forEach((hunk, hIdx) => {
       for (const line of hunk.lines) {
         if (line.leftLine !== null) {
           left.set(line.leftLine, line.content);
+          leftHunk.set(line.leftLine, hIdx);
         }
         if (line.type !== 'del' && line.rightLine !== null) {
           right.set(line.rightLine, line.content);
+          rightHunk.set(line.rightLine, hIdx);
         }
       }
-    }
-    const entry = { left, right };
+    });
+    const entry = { left, right, leftHunk, rightHunk };
     fileLineMaps.set(file.path, entry);
     if (file.oldPath && file.oldPath !== file.path) {
       renameFallbacks.push({ oldPath: file.oldPath, entry });
@@ -443,10 +505,26 @@ export function analyzeDraftPlacements(
     }
 
     const sideMap = draft.side === 'LEFT' ? entry.left : entry.right;
+    const hunkMap = draft.side === 'LEFT' ? entry.leftHunk : entry.rightHunk;
     if (sideMap.has(draft.line)) {
+      let rangeInvalid = false;
+      if (typeof draft.startLine === 'number' && draft.startLine < draft.line) {
+        const endHunk = hunkMap.get(draft.line);
+        if (draft.startLine < 1 || endHunk === undefined) {
+          rangeInvalid = true;
+        } else {
+          for (let ln = draft.startLine; ln <= draft.line; ln += 1) {
+            if (hunkMap.get(ln) !== endHunk) {
+              rangeInvalid = true;
+              break;
+            }
+          }
+        }
+      }
       placements.set(draft.id, {
         draftId: draft.id,
         inHunk: true,
+        ...(rangeInvalid ? { rangeInvalid: true } : {}),
       });
       continue;
     }
