@@ -107,6 +107,7 @@ export const InboxLocalCard: React.FC<InboxLocalCardProps> = ({
             (savedSkillLabel ? (
               <button
                 type="button"
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
                   onOpenSkillPicker(target, e.currentTarget.getBoundingClientRect());
@@ -121,6 +122,7 @@ export const InboxLocalCard: React.FC<InboxLocalCardProps> = ({
             ) : (
               <button
                 type="button"
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
                   onOpenSkillPicker(target, e.currentTarget.getBoundingClientRect());

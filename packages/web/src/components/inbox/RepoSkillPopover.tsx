@@ -17,6 +17,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchSkills, type SkillsTarget } from '../../lib/api.js';
 import {
   formatSkillLabel,
+  mergeLocalSkillsIntoCatalog,
   normalizeReviewSkill,
   partitionReviewSkills,
   reviewSkillEquals,
@@ -82,14 +83,35 @@ export const RepoSkillPopover: React.FC<RepoSkillPopoverProps> = ({
     [skills],
   );
 
+  const localSkillsFallbackRef = useRef(localSkillsFallback);
+  localSkillsFallbackRef.current = localSkillsFallback;
+
+  const skillsTargetKind = target.skillsTarget.kind;
+  const skillsOwner =
+    target.skillsTarget.kind === 'pr' ? target.skillsTarget.owner : '';
+  const skillsRepo =
+    target.skillsTarget.kind === 'pr' ? target.skillsTarget.repo : '';
+  const skillsNumber =
+    target.skillsTarget.kind === 'pr' ? target.skillsTarget.number : 0;
+  const skillsWorkspaceId =
+    target.skillsTarget.kind === 'local' ? target.skillsTarget.workspaceId : '';
+
   useEffect(() => {
-    setSkills(localSkillsFallback);
-  }, [target.repoKey, localSkillsFallback]);
+    setSkills(localSkillsFallbackRef.current);
+  }, [target.repoKey]);
+
+  useEffect(() => {
+    setSkills((prev) => mergeLocalSkillsIntoCatalog(prev, localSkillsFallback));
+  }, [localSkillsFallback]);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    fetchSkills(target.skillsTarget)
+    const reqTarget: SkillsTarget =
+      skillsTargetKind === 'pr'
+        ? { kind: 'pr', owner: skillsOwner, repo: skillsRepo, number: skillsNumber }
+        : { kind: 'local', workspaceId: skillsWorkspaceId };
+    fetchSkills(reqTarget)
       .then((res) => {
         if (!active) return;
         setSkills(res.skills);
@@ -103,7 +125,14 @@ export const RepoSkillPopover: React.FC<RepoSkillPopoverProps> = ({
     return () => {
       active = false;
     };
-  }, [target.repoKey, target.skillsTarget]);
+  }, [
+    target.repoKey,
+    skillsTargetKind,
+    skillsOwner,
+    skillsRepo,
+    skillsNumber,
+    skillsWorkspaceId,
+  ]);
 
   useEffect(() => {
     const matchesOther =
@@ -157,6 +186,18 @@ export const RepoSkillPopover: React.FC<RepoSkillPopoverProps> = ({
 
   const choose = async (next: ReviewSkillSelection | null, closeAfter = true) => {
     if (saving) return;
+    if (next === null && normalizedCurrent === undefined) {
+      if (closeAfter) onClose();
+      return;
+    }
+    if (
+      next !== null &&
+      normalizedCurrent !== undefined &&
+      reviewSkillEquals(next, normalizedCurrent)
+    ) {
+      if (closeAfter) onClose();
+      return;
+    }
     setSaving(true);
     try {
       await onSelect(target.repoKey, target.repoLabel, next);

@@ -1664,9 +1664,6 @@ export function useReviewHub() {
 
   const reviewFocus = selectedRef ? (reviewFocusByPrId[selectedRef.prId] ?? '') : '';
 
-  const localTargetsRef = useRef(localTargets);
-  localTargetsRef.current = localTargets;
-
   const globalDefaultReviewSkill = useMemo(
     () => normalizeReviewSkill(skillsConfig?.defaultReviewSkill),
     [skillsConfig?.defaultReviewSkill],
@@ -1709,8 +1706,6 @@ export function useReviewHub() {
     () => (selectedRef && skillsByPrId[selectedRef.prId]) || skillsConfig?.skills || [],
     [selectedRef, skillsByPrId, skillsConfig?.skills],
   );
-  const activeSkillsRef = useRef(activeSkills);
-  activeSkillsRef.current = activeSkills;
   const defaultSkillLabel = useMemo(
     () => formatSkillLabel(globalDefaultReviewSkill, skillsConfig?.skills ?? []),
     [globalDefaultReviewSkill, skillsConfig?.skills],

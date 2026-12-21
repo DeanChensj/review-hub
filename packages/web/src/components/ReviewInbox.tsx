@@ -307,6 +307,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                           (savedLabel ? (
                             <button
                               type="button"
+                              onMouseDown={(e) => e.stopPropagation()}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 const rect =
@@ -343,6 +344,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                           ) : (
                             <button
                               type="button"
+                              onMouseDown={(e) => e.stopPropagation()}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 const rect =
