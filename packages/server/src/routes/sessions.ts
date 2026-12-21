@@ -74,6 +74,12 @@ export async function handleSessionRoutes(
           model: body.model,
           signal: controller.signal,
           onEvent: (ev) => {
+            if (ev.type === 'session_model') {
+              const job = ctx.activeJobs.get(jobId);
+              if (job) {
+                job.model = ev.model;
+              }
+            }
             if (ev.type === 'session_error' && ev.sessionId === sessionId) {
               emittedSessionError = true;
             }

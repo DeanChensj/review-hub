@@ -793,6 +793,14 @@ export function useReviewHub() {
               lastError: null,
             };
           });
+        } else if (ev.type === 'session_model') {
+          const prId = resolvePrIdForSession(ev.sessionId);
+          if (prId && jobsByPrIdRef.current[prId]?.sessionId === ev.sessionId) {
+            patchPrJob(prId, (prev) => {
+              if (prev.crossCheckRunning) return prev;
+              return { ...prev, model: ev.model };
+            });
+          }
         } else if (ev.type === 'text_delta') {
           const prId = resolvePrIdForSession(ev.sessionId);
           if (prId && jobsByPrIdRef.current[prId]?.sessionId === ev.sessionId) {

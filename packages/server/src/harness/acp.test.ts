@@ -8,6 +8,7 @@ import {
   createCopilotHarnessDriver,
   createDeepSeekHarnessDriver,
   isReadOnlyToolCall,
+  parseAcpCurrentModel,
   parseAcpSessionModels,
   parseAgyModelsOutput,
   parseCopilotAuthProbe,
@@ -1359,5 +1360,75 @@ rl.on('line', (line) => {
       fullText: '',
       stopReason: 'end_turn',
     });
+  });
+
+  it('parses current ACP session model and emits model_resolved only when no explicit model is passed', async () => {
+    expect(
+      parseAcpCurrentModel({ models: { currentModelId: '  gemini-neon-high  ' } }),
+    ).toBe('gemini-neon-high');
+    expect(
+      parseAcpCurrentModel({
+        configOptions: [
+          { id: 'theme', currentValue: 'dark' },
+          { id: 'model', category: 'model', currentValue: 'claude-sonnet-4.5' },
+        ],
+      }),
+    ).toBe('claude-sonnet-4.5');
+    expect(parseAcpCurrentModel({})).toBeUndefined();
+
+    const modelServerPath = path.join(tmpDir, 'mock-acp-current-model.mjs');
+    await fs.writeFile(
+      modelServerPath,
+      `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  } else if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's-cur', models: { currentModelId: 'auto-default' } } });
+  } else if (msg.method === 'session/set_model') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  } else if (msg.method === 'session/prompt') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+      'utf8',
+    );
+
+    const driver = new AcpHarnessDriver({
+      id: 'acp-cur',
+      label: 'ACP Current Model Mock',
+      command: process.execPath,
+      args: [modelServerPath],
+      spawnFn: (cmd, args, opts) => spawn(cmd, args, opts),
+    });
+
+    const implicitEvents: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review',
+      readOnly: true,
+    })) {
+      implicitEvents.push(ev);
+    }
+    expect(implicitEvents.find((e) => e.type === 'model_resolved')).toEqual({
+      type: 'model_resolved',
+      model: 'auto-default',
+    });
+
+    const explicitEvents: HarnessEvent[] = [];
+    for await (const ev of driver.startSession({
+      cwd: tmpDir,
+      prompt: 'Review',
+      readOnly: true,
+      model: 'explicit-model',
+    })) {
+      explicitEvents.push(ev);
+    }
+    expect(explicitEvents.some((e) => e.type === 'model_resolved')).toBe(false);
   });
 });

@@ -3,7 +3,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CodexHarnessDriver, parseCodexModelsCache } from './codex.js';
+import {
+  CodexHarnessDriver,
+  parseCodexConfigModel,
+  parseCodexModelsCache,
+} from './codex.js';
 import { HarnessEvent } from './driver.js';
 
 describe('CodexHarnessDriver', () => {
@@ -383,5 +387,92 @@ process.stdin.on('end', () => {
       errorOnlyEvents.push(ev);
     }
     expect(errorOnlyEvents).toEqual([{ type: 'error', error: 'Connection lost' }]);
+  });
+
+  it('parses top-level codex config.toml model and emits model_resolved from config or thread.started', async () => {
+    expect(
+      parseCodexConfigModel(`
+# comment
+model = "gpt-5.4-codex" # inline comment
+[profiles.fast]
+model = "should-ignore"
+`),
+    ).toBe('gpt-5.4-codex');
+    expect(
+      parseCodexConfigModel(`
+[profiles.fast]
+model = "should-ignore"
+`),
+    ).toBeUndefined();
+
+    const codexHome = path.join(tmpDir, 'codex-cfg-home');
+    await fs.mkdir(codexHome, { recursive: true });
+    await fs.writeFile(
+      path.join(codexHome, 'config.toml'),
+      "model = 'o4-mini-high'\n",
+      'utf8',
+    );
+    const driverFromConfig = new CodexHarnessDriver({
+      codexHome,
+      spawnFn: (_cmd, args, opts) =>
+        spawn(process.execPath, [mockScript, ...args], opts),
+    });
+    const cfgEvents: HarnessEvent[] = [];
+    for await (const ev of driverFromConfig.startSession({
+      cwd: tmpDir,
+      prompt: 'Hi',
+      readOnly: true,
+    })) {
+      cfgEvents.push(ev);
+    }
+    expect(cfgEvents.filter((e) => e.type === 'model_resolved')).toEqual([
+      { type: 'model_resolved', model: 'o4-mini-high' },
+    ]);
+
+    const threadModelScript = path.join(tmpDir, 'mock-codex-thread-model.mjs');
+    await fs.writeFile(
+      threadModelScript,
+      `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'thread.started', thread_id: 't-1', model: 'gpt-6-codex' }));
+  console.log(JSON.stringify({ type: 'turn.completed' }));
+});
+`,
+      'utf8',
+    );
+    const driverFromStream = new CodexHarnessDriver({
+      codexHome: path.join(tmpDir, 'missing-codex-home'),
+      spawnFn: (_cmd, _args, opts) =>
+        spawn(process.execPath, [threadModelScript], opts),
+    });
+    const streamEvents: HarnessEvent[] = [];
+    for await (const ev of driverFromStream.startSession({
+      cwd: tmpDir,
+      prompt: 'Hi',
+      readOnly: true,
+    })) {
+      streamEvents.push(ev);
+    }
+    expect(streamEvents.filter((e) => e.type === 'model_resolved')).toEqual([
+      { type: 'model_resolved', model: 'gpt-6-codex' },
+    ]);
+
+    const driverPrecedence = new CodexHarnessDriver({
+      codexHome,
+      spawnFn: (_cmd, _args, opts) =>
+        spawn(process.execPath, [threadModelScript], opts),
+    });
+    const precedenceEvents: HarnessEvent[] = [];
+    for await (const ev of driverPrecedence.startSession({
+      cwd: tmpDir,
+      prompt: 'Hi',
+      readOnly: true,
+    })) {
+      precedenceEvents.push(ev);
+    }
+    expect(precedenceEvents.filter((e) => e.type === 'model_resolved')).toEqual([
+      { type: 'model_resolved', model: 'gpt-6-codex' },
+    ]);
   });
 });

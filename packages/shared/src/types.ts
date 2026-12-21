@@ -440,6 +440,11 @@ export const StreamEventSchema = z.discriminatedUnion('type', [
     model: z.string().optional(),
   }),
   z.object({
+    type: z.literal('session_model'),
+    sessionId: z.string(),
+    model: z.string(),
+  }),
+  z.object({
     type: z.literal('text_delta'),
     sessionId: z.string(),
     delta: z.string(),

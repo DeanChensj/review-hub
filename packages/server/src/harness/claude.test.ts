@@ -642,4 +642,56 @@ process.stdin.on('end', () => {
       stopReason: 'success',
     });
   });
+
+  it('emits model_resolved from system/init and falls back to assistant message.model', async () => {
+    const initModelScript = path.join(tmpDir, 'mock-claude-init-model.mjs');
+    await fs.writeFile(
+      initModelScript,
+      `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'c-1', model: 'claude-sonnet-4-6' }));
+  console.log(JSON.stringify({ type: 'assistant', message: { model: 'should-not-override', content: [{ type: 'text', text: 'ok' }] } }));
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));
+});
+`,
+      'utf8',
+    );
+    const driver1 = new ClaudeHarnessDriver({
+      spawnFn: (_cmd, args, opts) =>
+        spawn(process.execPath, [initModelScript, ...args], opts),
+    });
+    const events1: HarnessEvent[] = [];
+    for await (const ev of driver1.startSession({ cwd: tmpDir, prompt: 'Hi', readOnly: true })) {
+      events1.push(ev);
+    }
+    expect(events1.filter((e) => e.type === 'model_resolved')).toEqual([
+      { type: 'model_resolved', model: 'claude-sonnet-4-6' },
+    ]);
+
+    const assistantModelScript = path.join(tmpDir, 'mock-claude-asst-model.mjs');
+    await fs.writeFile(
+      assistantModelScript,
+      `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'c-2' }));
+  console.log(JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-4-6', content: [{ type: 'text', text: 'ok' }] } }));
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));
+});
+`,
+      'utf8',
+    );
+    const driver2 = new ClaudeHarnessDriver({
+      spawnFn: (_cmd, args, opts) =>
+        spawn(process.execPath, [assistantModelScript, ...args], opts),
+    });
+    const events2: HarnessEvent[] = [];
+    for await (const ev of driver2.startSession({ cwd: tmpDir, prompt: 'Hi', readOnly: true })) {
+      events2.push(ev);
+    }
+    expect(events2.filter((e) => e.type === 'model_resolved')).toEqual([
+      { type: 'model_resolved', model: 'claude-opus-4-6' },
+    ]);
+  });
 });

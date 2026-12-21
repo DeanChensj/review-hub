@@ -1900,4 +1900,134 @@ describe('ReviewRunner', () => {
     expect(res2.session.model).toBeNull();
     expect(startedEvents[1]).toEqual({ harnessId: 'agy', model: undefined });
   });
+
+  it('persists resolved runtime model from driver without mutating config.defaultModels', async () => {
+    const config = {
+      defaultModels: { codex: 'configured-codex' },
+      linkedRepos: { 'acme/demo': localRepo },
+      watchedRepos: [],
+      localRepos: [],
+      customAcpHarnesses: [],
+      rubricGlobs: ['AGENTS.md'],
+      discoverLocalContext: false,
+    };
+    const driver: HarnessDriver = {
+      id: 'agy',
+      label: 'Agy Mock',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.0.0' };
+      },
+      async *startSession(): AsyncIterable<HarnessEvent> {
+        yield { type: 'session_id', sessionId: 'ext-res-1' };
+        yield { type: 'model_resolved', model: 'gemini-4-neon-high' };
+        yield {
+          type: 'text_delta',
+          delta:
+            'OK\n```json:review_action_plan\n{"verdict":"LGTM","risk":"Low","summary":"Clean","draft_comments":[]}\n```',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        yield { type: 'done', fullText: '' };
+      },
+    };
+    const harnesses = new HarnessRegistry();
+    harnesses.register(driver);
+
+    const mockForge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'dev', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Resolved Model PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/resolved',
+          baseSha: headSha,
+          headSha,
+          additions: 1,
+          deletions: 0,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'NONE',
+          createdAt: '2026-12-17T00:00:00Z',
+          updatedAt: '2026-12-17T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_RES',
+          commitsCount: 1,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: headSha,
+          headSha,
+          rawDiff: '',
+          files: [],
+        };
+      },
+      async getCommitRangeDiff() {
+        throw new Error('not needed');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('not needed');
+      },
+      async publishReview() {
+        throw new Error('not needed');
+      },
+      async resolveReviewThread() {
+        throw new Error('not needed');
+      },
+      parsePrUrl() {
+        return { owner: 'acme', repo: 'demo', number: 78, host: 'github.com' };
+      },
+    };
+
+    const runner = new ReviewRunner({
+      forge: mockForge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-res-model') }),
+      harnesses,
+      config,
+    });
+
+    const modelEvents: Array<{ sessionId: string; model: string }> = [];
+    const res = await runner.reviewPullRequest({
+      owner: 'acme',
+      repo: 'demo',
+      number: 78,
+      harnessId: 'agy',
+      model: '',
+      onEvent: (ev) => {
+        if (ev.type === 'session_model') {
+          modelEvents.push({ sessionId: ev.sessionId, model: ev.model });
+        }
+      },
+    });
+
+    expect(modelEvents).toEqual([
+      { sessionId: res.session.id, model: 'gemini-4-neon-high' },
+    ]);
+    expect(res.session.model).toBe('gemini-4-neon-high');
+    expect(store.getSession(res.session.id)?.model).toBe('gemini-4-neon-high');
+    expect(config.defaultModels).toEqual({ codex: 'configured-codex' });
+  });
 });

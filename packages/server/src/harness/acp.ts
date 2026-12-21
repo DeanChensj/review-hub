@@ -113,6 +113,30 @@ function isCopilotModelAvailable(meta: unknown): boolean {
   return true;
 }
 
+export function parseAcpCurrentModel(
+  result: Record<string, unknown>,
+): string | undefined {
+  const modelsObj = isPlainObject(result.models) ? result.models : undefined;
+  if (modelsObj && typeof modelsObj.currentModelId === 'string') {
+    const trimmed = modelsObj.currentModelId.trim();
+    if (trimmed) return trimmed;
+  }
+
+  if (Array.isArray(result.configOptions)) {
+    const modelConfig = result.configOptions.find(
+      (entry): entry is Record<string, unknown> =>
+        isPlainObject(entry) &&
+        (entry.id === 'model' || entry.category === 'model'),
+    );
+    if (modelConfig && typeof modelConfig.currentValue === 'string') {
+      const trimmed = modelConfig.currentValue.trim();
+      if (trimmed) return trimmed;
+    }
+  }
+
+  return undefined;
+}
+
 export function parseAcpSessionModels(
   result: Record<string, unknown>,
 ): HarnessModelOption[] {
@@ -1388,11 +1412,13 @@ export class AcpHarnessDriver implements HarnessDriver {
         agentCaps.session_capabilities ??
         {}) as Record<string, unknown>;
 
+      let sessionResponse: Record<string, unknown> = {};
       if (params.mode === 'new') {
         const created = await callRpc('session/new', {
           cwd: params.cwd,
           mcpServers: [],
         });
+        sessionResponse = created;
         const sid = created.sessionId;
         if (typeof sid !== 'string' || !sid) {
           throw new Error('ACP session/new did not return a sessionId');
@@ -1406,7 +1432,7 @@ export class AcpHarnessDriver implements HarnessDriver {
         activeSessionId = params.sessionId;
         suppressHistoryReplay = true;
         const method = sessionCaps.resume ? 'session/resume' : 'session/load';
-        await callRpc(method, {
+        sessionResponse = await callRpc(method, {
           sessionId: activeSessionId,
           cwd: params.cwd,
           mcpServers: [],
@@ -1446,6 +1472,11 @@ export class AcpHarnessDriver implements HarnessDriver {
             }
             throw fallbackErr;
           });
+        }
+      } else {
+        const resolvedModel = parseAcpCurrentModel(sessionResponse);
+        if (resolvedModel) {
+          queue.push({ type: 'model_resolved', model: resolvedModel });
         }
       }
 
