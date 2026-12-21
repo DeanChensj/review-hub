@@ -10,6 +10,7 @@ import {
   isReviewRelevantSkill,
   listAvailableReviewSkills,
   matchPathGlob,
+  MissingReviewSkillError,
   parseMarkdownFrontmatter,
 } from './rules.js';
 
@@ -569,7 +570,39 @@ describe('discoverRepoRules', () => {
         worktreePath,
         reviewSkill: { mode: 'skill', source: 'repo', path: '.claude/skills/missing/SKILL.md' },
       }),
-    ).rejects.toThrow(/not found or unreadable/i);
+    ).rejects.toThrow(MissingReviewSkillError);
+
+    // Symlink escape, broken symlink, and empty files throw plain Error (NOT MissingReviewSkillError)
+    const escapeLink = path.join(worktreePath, 'escape.md');
+    await fs.symlink(outsideFile, escapeLink);
+    await expect(
+      discoverRepoRules({
+        worktreePath,
+        reviewSkill: { mode: 'skill', source: 'repo', path: 'escape.md' },
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof Error && !(err instanceof MissingReviewSkillError) && /escapes/i.test(err.message),
+    );
+    const brokenLink = path.join(worktreePath, 'broken.md');
+    await fs.symlink(path.join(tmpRoot, 'nonexistent.md'), brokenLink);
+    await expect(
+      discoverRepoRules({
+        worktreePath,
+        reviewSkill: { mode: 'skill', source: 'repo', path: 'broken.md' },
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof Error && !(err instanceof MissingReviewSkillError) && /broken symlink/i.test(err.message),
+    );
+    const emptyFile = path.join(worktreePath, 'empty.md');
+    await fs.writeFile(emptyFile, '   \n');
+    await expect(
+      discoverRepoRules({
+        worktreePath,
+        reviewSkill: { mode: 'skill', source: 'repo', path: 'empty.md' },
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof Error && !(err instanceof MissingReviewSkillError),
+    );
 
     // Forge tree classifier picks review docs & skills
     const forgeClassified = classifyForgeRepoSkillPaths([

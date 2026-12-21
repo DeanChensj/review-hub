@@ -80,6 +80,8 @@ export interface ForgeProvider {
 
   checkAuth(): Promise<ForgeAuthStatus>;
 
+  getCachedViewerLogin?(): string | null;
+
   listReviewRequests(
     opts?: ListReviewRequestsOptions,
   ): Promise<PullRequestSummary[]>;

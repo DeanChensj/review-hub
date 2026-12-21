@@ -627,4 +627,119 @@ describe('ReviewHubStore', () => {
     expect(oldChatEmpty.id in bundleMessages).toBe(false);
     expect(oldFullNoFollowUp.id in bundleMessages).toBe(false);
   });
+
+  it('counts enabled active drafts across >900 PR IDs with deduplication and omission of zeros', () => {
+    store.createDraft({
+      prId: 'github:acme/api#1',
+      file: 'a.ts',
+      line: 1,
+      source: 'ai',
+      body: 'active 1',
+      enabled: true,
+    });
+    store.createDraft({
+      prId: 'github:acme/api#1',
+      file: 'a.ts',
+      line: 2,
+      source: 'human',
+      body: 'active 2',
+      enabled: true,
+    });
+    store.createDraft({
+      prId: 'github:acme/api#1',
+      file: 'a.ts',
+      line: 3,
+      source: 'ai',
+      body: 'disabled',
+      enabled: false,
+    });
+    store.createDraft({
+      prId: 'github:acme/api#1',
+      file: 'a.ts',
+      line: 4,
+      source: 'ai',
+      body: 'published',
+      status: 'published',
+      enabled: true,
+    });
+    store.createDraft({
+      prId: 'github:acme/api#1',
+      file: 'a.ts',
+      line: 5,
+      source: 'ai',
+      body: 'dropped',
+      status: 'dropped',
+      enabled: true,
+    });
+    store.createDraft({
+      prId: 'github:acme/api#950',
+      file: 'b.ts',
+      line: 1,
+      source: 'ai',
+      body: 'second chunk',
+      enabled: true,
+    });
+    store.createDraft({
+      prId: 'github:acme/api#2',
+      file: 'c.ts',
+      line: 1,
+      source: 'ai',
+      body: 'only disabled',
+      enabled: false,
+    });
+
+    const ids = Array.from({ length: 1000 }, (_, i) => `github:acme/api#${i + 1}`);
+    ids.push('github:acme/api#1', '');
+    const counts = store.getActiveDraftCountsByPrIds(ids);
+
+    expect(counts.get('github:acme/api#1')).toBe(2);
+    expect(counts.get('github:acme/api#950')).toBe(1);
+    expect(counts.has('github:acme/api#2')).toBe(false);
+    expect(counts.has('github:acme/api#3')).toBe(false);
+    expect(counts.size).toBe(2);
+    expect(store.getActiveDraftCountsByPrIds([])).toEqual(new Map());
+  });
+
+  it('recovers stale running sessions as failed transient errors without touching finished sessions', () => {
+    const running1 = store.createSession({
+      prId: 'github:acme/api#50',
+      headSha: 'aaaa111',
+      harnessId: 'agy',
+      mode: 'full',
+      status: 'running',
+    });
+    const running2 = store.createSession({
+      prId: 'github:acme/api#51',
+      headSha: 'bbbb222',
+      harnessId: 'codex',
+      mode: 'delta',
+      status: 'running',
+    });
+    const completed = store.createSession({
+      prId: 'github:acme/api#52',
+      headSha: 'cccc333',
+      harnessId: 'claude',
+      mode: 'full',
+      status: 'completed',
+    });
+    const cancelled = store.createSession({
+      prId: 'github:acme/api#53',
+      headSha: 'dddd444',
+      harnessId: 'agy',
+      mode: 'chat',
+      status: 'cancelled',
+    });
+
+    expect(store.recoverStaleRunningSessions()).toBe(2);
+    expect(store.recoverStaleRunningSessions()).toBe(0);
+
+    for (const id of [running1.id, running2.id]) {
+      const recovered = store.getSession(id);
+      expect(recovered?.status).toBe('failed');
+      expect(recovered?.errorMessage).toBe('Interrupted by server restart');
+      expect(recovered?.errorKind).toBe('TRANSIENT');
+    }
+    expect(store.getSession(completed.id)?.status).toBe('completed');
+    expect(store.getSession(cancelled.id)?.status).toBe('cancelled');
+  });
 });

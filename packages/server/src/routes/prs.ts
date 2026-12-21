@@ -107,6 +107,17 @@ function assertNoUnhandledPendingReview(
   }
 }
 
+async function resolveViewerLogin(
+  forge: RouteContext['forge'],
+): Promise<string | null> {
+  const cached = forge.getCachedViewerLogin?.();
+  if (cached) {
+    return cached;
+  }
+  const auth = await forge.checkAuth().catch(() => null);
+  return auth?.username ?? null;
+}
+
 export async function handlePrRoutes(
   ctx: RouteContext,
   method: string,
@@ -123,15 +134,15 @@ export async function handlePrRoutes(
     );
 
     const pr = await ctx.forge.getPullRequest(owner, repo, number);
-    const [diff, threads, auth] = await Promise.all([
+    const [diff, threads, viewerLogin] = await Promise.all([
       ctx.forge.getPullRequestDiff(owner, repo, number, pr.baseSha, pr.headSha),
       ctx.forge.listReviewThreads(owner, repo, number),
-      ctx.forge.checkAuth().catch(() => null),
+      resolveViewerLogin(ctx.forge),
     ]);
     const isAuthoredByMe = Boolean(
-      auth?.username &&
+      viewerLogin &&
         pr.author.login &&
-        auth.username.toLowerCase() === pr.author.login.toLowerCase(),
+        viewerLogin.toLowerCase() === pr.author.login.toLowerCase(),
     );
     const capabilities: ReviewCapabilities = {
       canPublishToForge: true,
@@ -291,16 +302,14 @@ export async function handlePrRoutes(
     assertNoActiveReviewJob(ctx, prId);
     const body = TriggerReviewSchema.parse(await readJsonBody(req));
     assertValidReviewSkillInput(body.reviewSkill);
-    const [pr, auth] = await Promise.all([
-      ctx.forge.getPullRequest(owner, repo, number).catch(() => null),
-      ctx.forge.checkAuth().catch(() => null),
-    ]);
+    const pr = await ctx.forge.getPullRequest(owner, repo, number).catch(() => null);
+    const viewerLogin = pr ? await resolveViewerLogin(ctx.forge) : null;
     assertNoActiveReviewJob(ctx, prId);
     const isAuthoredByMe = Boolean(
       pr &&
-        auth?.username &&
+        viewerLogin &&
         pr.author.login &&
-        auth.username.toLowerCase() === pr.author.login.toLowerCase(),
+        viewerLogin.toLowerCase() === pr.author.login.toLowerCase(),
     );
     const jobId = crypto.randomUUID();
     const controller = new AbortController();

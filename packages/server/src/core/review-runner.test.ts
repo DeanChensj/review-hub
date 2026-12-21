@@ -2030,4 +2030,278 @@ describe('ReviewRunner', () => {
     expect(store.getSession(res.session.id)?.model).toBe('gemini-4-neon-high');
     expect(config.defaultModels).toEqual({ codex: 'configured-codex' });
   });
+
+  it('uses defaultReviewSkill, minConfidence, and case-insensitive linkedRepos in chatPullRequest and chatLocalTarget', async () => {
+    const skillDir = path.join(localRepo, '.claude', 'skills', 'chat-skill');
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(skillDir, 'SKILL.md'),
+      '---\nname: chat-skill\ndescription: Chat skill\n---\nCHAT_SKILL_SENTINEL',
+    );
+    await execFile('git', ['-C', localRepo, 'add', '.']);
+    await execFile('git', ['-C', localRepo, 'commit', '-m', 'add chat skill']);
+    const skillSha = (await execFile('git', ['-C', localRepo, 'rev-parse', 'HEAD'])).stdout.trim();
+
+    const prompts: string[] = [];
+    const driver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.0.0' };
+      },
+      async *startSession(opts): AsyncIterable<HarnessEvent> {
+        prompts.push(opts.prompt);
+        yield { type: 'text_delta', delta: 'Looks fine.' };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        yield { type: 'done', fullText: '' };
+      },
+    };
+    const harnesses = new HarnessRegistry();
+    harnesses.register(driver);
+
+    const mockForge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'dev', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Chat skill test',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/chat',
+          baseSha: headSha,
+          headSha: skillSha,
+          additions: 1,
+          deletions: 0,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'NONE',
+          createdAt: '2026-12-17T00:00:00Z',
+          updatedAt: '2026-12-17T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_CHAT',
+          commitsCount: 1,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: headSha,
+          headSha: skillSha,
+          rawDiff: '+const a = 1;',
+          files: [],
+        };
+      },
+      async getCommitRangeDiff() {
+        throw new Error('not needed');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('not needed');
+      },
+      async publishReview() {
+        throw new Error('not needed');
+      },
+      async resolveReviewThread() {
+        throw new Error('not needed');
+      },
+      parsePrUrl() {
+        return null;
+      },
+    };
+
+    const runner = new ReviewRunner({
+      forge: mockForge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-chat-skill') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'ACME/DEMO': localRepo },
+        watchedRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: [],
+        discoverLocalContext: false,
+        minConfidence: 93,
+        defaultReviewSkill: {
+          mode: 'skill',
+          source: 'repo',
+          path: '.claude/skills/chat-skill/SKILL.md',
+        },
+      },
+    });
+
+    const validChatEvents: Array<{ type: string; message?: string }> = [];
+    await runner.chatPullRequest({
+      owner: 'acme',
+      repo: 'demo',
+      number: 5,
+      question: 'Check security?',
+      onEvent: (ev) => {
+        if (ev.type === 'session_started' || ev.type === 'session_warning') {
+          validChatEvents.push({
+            type: ev.type,
+            ...(ev.type === 'session_warning' ? { message: ev.message } : {}),
+          });
+        }
+      },
+    });
+    expect(validChatEvents.map((e) => e.type)).toEqual(['session_started']);
+    expect(prompts[0]).toContain('CHAT_SKILL_SENTINEL');
+    expect(prompts[0]).toContain('>= 93');
+    expect(prompts[0]).toContain('"confidence": 93');
+
+    await runner.chatLocalTarget({
+      target: {
+        id: 'local:demo',
+        workspaceId: 'ws-demo',
+        repoPath: localRepo,
+        repoName: 'demo',
+        branch: 'main',
+        baseRef: 'main',
+        diffMode: 'uncommitted',
+        headSha: skillSha,
+        snapshotId: skillSha,
+        additions: 1,
+        deletions: 0,
+        changedFiles: 1,
+        aheadCount: 0,
+        dirtyFileCount: 0,
+        untrackedFileCount: 0,
+        updatedAt: '2026-12-17T00:00:00Z',
+      },
+      diff: {
+        prId: 'local:demo',
+        baseSha: skillSha,
+        headSha: skillSha,
+        rawDiff: '+const a = 1;',
+        files: [],
+      },
+      question: 'Any edge cases?',
+    });
+    expect(prompts[1]).toContain('CHAT_SKILL_SENTINEL');
+    expect(prompts[1]).toContain('>= 93');
+
+    const fallbackRunner = new ReviewRunner({
+      forge: mockForge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-chat-fallback') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'ACME/DEMO': localRepo },
+        watchedRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: [],
+        discoverLocalContext: false,
+        defaultReviewSkill: {
+          mode: 'skill',
+          source: 'repo',
+          path: 'missing-review.md',
+        },
+      },
+    });
+    const fallbackEvents: Array<{
+      type: string;
+      sessionId?: string;
+      prId?: string;
+      message?: string;
+    }> = [];
+    const fallbackChat = await fallbackRunner.chatPullRequest({
+      owner: 'acme',
+      repo: 'demo',
+      number: 5,
+      question: 'Fallback check?',
+      onEvent: (ev) => {
+        if (ev.type === 'session_started' || ev.type === 'session_warning') {
+          fallbackEvents.push({
+            type: ev.type,
+            sessionId: ev.sessionId,
+            prId: ev.prId,
+            ...(ev.type === 'session_warning' ? { message: ev.message } : {}),
+          });
+        }
+      },
+    });
+    expect(fallbackChat.warnings.some((w) => w.includes('missing-review.md'))).toBe(true);
+    expect(fallbackEvents.map((e) => e.type)).toEqual([
+      'session_started',
+      'session_warning',
+    ]);
+    expect(fallbackEvents[1]).toMatchObject({
+      type: 'session_warning',
+      sessionId: fallbackChat.session.id,
+      prId: 'github:acme/demo#5',
+    });
+    expect(fallbackEvents[1]?.message).toContain('missing-review.md');
+    await expect(
+      fallbackRunner.chatPullRequest({
+        owner: 'acme',
+        repo: 'demo',
+        number: 5,
+        question: 'Explicit missing?',
+        reviewSkill: { mode: 'skill', source: 'repo', path: 'missing-review.md' },
+      }),
+    ).rejects.toThrow();
+
+    // Non-missing security/validation errors in defaultReviewSkill MUST NOT fall back
+    const outsideSkill = path.join(tmpRoot, 'outside-secret.md');
+    await fs.writeFile(outsideSkill, 'SECRET_OUTSIDE_SKILL');
+    await fs.symlink(outsideSkill, path.join(localRepo, 'escape-skill.md'));
+    await execFile('git', ['-C', localRepo, 'add', 'escape-skill.md']);
+    await execFile('git', ['-C', localRepo, 'commit', '-m', 'add escaping symlink']);
+    const escapeSha = (await execFile('git', ['-C', localRepo, 'rev-parse', 'HEAD'])).stdout.trim();
+    const escapeForge: ForgeProvider = {
+      ...mockForge,
+      async getPullRequest(owner, repo, number) {
+        const pr = await mockForge.getPullRequest(owner, repo, number);
+        return { ...pr, headSha: escapeSha };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        const diff = await mockForge.getPullRequestDiff(owner, repo, number);
+        return { ...diff, headSha: escapeSha };
+      },
+    };
+    for (const badPath of ['../../etc/passwd', 'bad-script.sh', 'escape-skill.md']) {
+      const badRunner = new ReviewRunner({
+        forge: escapeForge,
+        store,
+        worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-chat-bad') }),
+        harnesses,
+        config: {
+          linkedRepos: { 'ACME/DEMO': localRepo },
+          watchedRepos: [],
+          customAcpHarnesses: [],
+          rubricGlobs: [],
+          discoverLocalContext: false,
+          defaultReviewSkill: { mode: 'skill', source: 'repo', path: badPath },
+        },
+      });
+      await expect(
+        badRunner.chatPullRequest({
+          owner: 'acme',
+          repo: 'demo',
+          number: 5,
+          question: `Bad default skill ${badPath}?`,
+        }),
+        badPath,
+      ).rejects.toThrow();
+    }
+  });
 });

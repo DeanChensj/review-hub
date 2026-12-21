@@ -6,7 +6,13 @@ import {
   formatLinkedIssuesSection,
   parseReviewActionPlan,
 } from './action-plan.js';
-import { classifyReviewProfile } from './default-review-skill.js';
+import {
+  buildDefaultDeltaRubricPrompt,
+  buildDefaultReviewRubricPrompt,
+  classifyReviewProfile,
+  DEFAULT_DELTA_RUBRIC_PROMPT,
+  DEFAULT_REVIEW_RUBRIC_PROMPT,
+} from './default-review-skill.js';
 
 describe('action-plan parser & prompt builder', () => {
   it('parses json:review_action_plan even when message strings contain triple backticks', () => {
@@ -1099,5 +1105,175 @@ describe('action-plan parser & prompt builder', () => {
       },
     });
     expect(withBuiltin).toContain('## Default Review Rubric (Karpathy Principles & Evidence Gate)');
+  });
+
+  it('interpolates minConfidence across rubrics and initial/follow-up/ad-hoc prompts', () => {
+    expect(DEFAULT_REVIEW_RUBRIC_PROMPT).toBe(buildDefaultReviewRubricPrompt(80));
+    expect(DEFAULT_DELTA_RUBRIC_PROMPT).toBe(buildDefaultDeltaRubricPrompt(80));
+    expect(buildDefaultReviewRubricPrompt(95)).toContain('95–100');
+    expect(buildDefaultReviewRubricPrompt(95)).toContain('< 95');
+    expect(buildDefaultReviewRubricPrompt(100)).toContain('< 100');
+    expect(buildDefaultDeltaRubricPrompt(72)).toContain('confidence >= 72');
+
+    const basePr = {
+      id: 'github:acme/app#77',
+      forge: 'github' as const,
+      owner: 'acme',
+      repo: 'app',
+      number: 77,
+      title: 'Confidence interpolation',
+      url: 'https://github.com/acme/app/pull/77',
+      state: 'OPEN' as const,
+      isDraft: false,
+      author: { login: 'alice' },
+      baseRef: 'main',
+      headRef: 'feat/conf',
+      baseSha: '1111111',
+      headSha: '2222222',
+      additions: 10,
+      deletions: 2,
+      changedFiles: 1,
+      ciStatus: 'SUCCESS' as const,
+      reviewState: 'NONE' as const,
+      createdAt: '2026-12-17T00:00:00Z',
+      updatedAt: '2026-12-17T00:00:00Z',
+      labels: [],
+      body: '',
+      nodeId: 'PR_77',
+      commitsCount: 1,
+    };
+    const baseDiff = {
+      prId: 'github:acme/app#77',
+      baseSha: '1111111',
+      headSha: '2222222',
+      rawDiff: '+const a = 1;',
+      files: [{ path: 'src/app.ts', status: 'modified' as const, additions: 10, deletions: 2, patch: '', isBinary: false }],
+    };
+
+    const initial = buildInitialReviewPrompt({
+      pr: basePr,
+      diff: baseDiff,
+      threads: [],
+      rules: { files: [], combinedPromptSection: '' },
+      minConfidence: 95,
+    });
+    expect(initial).toContain('>= `95`');
+    expect(initial).toContain('< 95');
+    expect(initial).toContain('"confidence": 95');
+    expect(initial).not.toContain('>= `80`');
+
+    const followUp = buildFollowUpPrompt({
+      question: 'Check again',
+      currentDrafts: [],
+      minConfidence: 70,
+    });
+    expect(followUp).toContain('>= 70');
+    expect(followUp).not.toContain('>= 80');
+
+    const adHoc = buildAdHocChatPrompt({
+      pr: basePr,
+      diff: baseDiff,
+      threads: [],
+      rules: { files: [], combinedPromptSection: '' },
+      currentDrafts: [],
+      question: 'Any edge cases?',
+      minConfidence: 92,
+    });
+    expect(adHoc).toContain('>= 92');
+    expect(adHoc).toContain('"confidence": 92');
+    expect(adHoc).not.toContain('>= 80');
+  });
+
+  it('refuses plain ```json fallback when a primary ```json:review_action_plan fence is broken and normalizes NaN minConfidence', () => {
+    const brokenPrimaryWithExample = [
+      'Walkthrough text.',
+      '```json',
+      JSON.stringify({
+        verdict: 'LGTM',
+        risk: 'Low',
+        summary: 'Docs example block.',
+        draft_comments: [],
+      }),
+      '```',
+      '```json:review_action_plan',
+      '{ "verdict": "Needs Work", broken }',
+      '```',
+    ].join('\n');
+
+    const rejected = parseReviewActionPlan(brokenPrimaryWithExample);
+    expect(rejected.actionPlan).toBeNull();
+    expect(rejected.warnings[0]).toContain('Failed to parse review_action_plan JSON');
+    expect(rejected.walkthroughMarkdown).not.toContain('json:review_action_plan');
+
+    const plainFallback = [
+      'Walkthrough text.',
+      '```json',
+      JSON.stringify({
+        verdict: 'LGTM',
+        risk: 'Low',
+        summary: 'Omitted marker plan.',
+        draft_comments: [],
+      }),
+      '```',
+    ].join('\n');
+    const recovered = parseReviewActionPlan(plainFallback);
+    expect(recovered.actionPlan?.verdict).toBe('LGTM');
+    expect(recovered.warnings.some((w) => w.includes('marker was omitted'))).toBe(true);
+
+    const withLowConfidence = [
+      'Walkthrough.',
+      '```json:review_action_plan',
+      JSON.stringify({
+        verdict: 'Needs Work',
+        risk: 'Medium',
+        summary: 'Confidence NaN guard.',
+        draft_comments: [
+          { file: 'a.ts', line: 1, confidence: 65, message: 'Speculative issue' },
+          { file: 'b.ts', line: 2, confidence: 85, message: 'Verified issue' },
+        ],
+      }),
+      '```',
+    ].join('\n');
+    const nanParsed = parseReviewActionPlan(withLowConfidence, {
+      minConfidence: Number.NaN,
+    });
+    expect(nanParsed.filteredLowConfidenceCount).toBe(1);
+    expect(nanParsed.actionPlan?.draft_comments).toHaveLength(1);
+    expect(nanParsed.actionPlan?.draft_comments[0]?.file).toBe('b.ts');
+  });
+
+  it('expands non-code file detection and never classifies high-risk PRs as compact', () => {
+    const nonCodeFiles = [
+      'uv.lock',
+      'services/api/poetry.lock',
+      'pnpm-lock.yaml',
+      'Cargo.lock',
+      'go.sum',
+      'api/v1/service.pb.go',
+      'dist/app.min.js',
+      'dist/app.min.css',
+      'src/schema.generated.ts',
+      'src/__snapshots__/widget.snap',
+    ];
+    for (const filePath of nonCodeFiles) {
+      expect(
+        classifyReviewProfile({
+          additions: 500,
+          deletions: 100,
+          changedFiles: 1,
+          filePaths: [filePath],
+        }).tier,
+        filePath,
+      ).toBe('compact');
+    }
+
+    const tinyHighRisk = classifyReviewProfile({
+      additions: 3,
+      deletions: 2,
+      changedFiles: 1,
+      filePaths: ['src/auth/login.ts'],
+    });
+    expect(tinyHighRisk.tier).toBe('standard');
+    expect(tinyHighRisk.reasons.join(' ')).toContain('sensitive path');
   });
 });

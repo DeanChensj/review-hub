@@ -1,4 +1,4 @@
-import type { ReviewVerdict } from '@review-hub/shared';
+import type { InboxScope, ReviewVerdict } from '@review-hub/shared';
 import type { InboxLocalTarget, InboxPullRequest } from './api.js';
 import {
   computePrSize,
@@ -20,9 +20,51 @@ export type InboxSortBy =
   | 'smallest'
   | 'largest';
 
+const KNOWN_BOT_LOGINS = new Set([
+  'dependabot',
+  'dependabot-preview',
+  'renovate',
+  'renovate-bot',
+  'github-actions',
+  'codecov',
+  'snyk-bot',
+  'mergify',
+  'greenkeeper',
+  'allcontributors',
+  'pre-commit-ci',
+  'depfu',
+  'pyup-bot',
+]);
+
 /**
- * Classifies a PR by whose turn it is based on the viewer's GitHub reviewState
- * and whether new commits landed since the last local or external review.
+ * Returns true when a PR was authored by a known bot account or GitHub App (`*[bot]`).
+ */
+export function isBotPr(pr: Pick<InboxPullRequest, 'author'>): boolean {
+  const login = pr.author.login.trim().toLowerCase();
+  if (!login) return false;
+  return login.endsWith('[bot]') || KNOWN_BOT_LOGINS.has(login);
+}
+
+/**
+ * Determines whether the viewer authored a PR using an explicit flag when present,
+ * falling back to case-insensitive login comparison against `viewerLogin`.
+ */
+export function isPrAuthoredByViewer(
+  pr: Partial<Pick<InboxPullRequest, 'author' | 'isAuthoredByViewer'>>,
+  viewerLogin?: string | null,
+): boolean {
+  if (typeof pr.isAuthoredByViewer === 'boolean') {
+    return pr.isAuthoredByViewer;
+  }
+  const viewer = viewerLogin?.trim().toLowerCase();
+  const login = pr.author?.login.trim().toLowerCase();
+  if (!viewer || !login) return false;
+  return login === viewer;
+}
+
+/**
+ * Classifies a PR by whose turn it is based on the viewer's GitHub reviewState,
+ * authorship, and whether new commits landed since the last local or external review.
  */
 export function classifyPrTurnStatus(
   pr: Pick<
@@ -34,7 +76,8 @@ export function classifyPrTurnStatus(
     | 'headCommitCommittedAt'
     | 'headCommitPushedAt'
   > &
-    Partial<Pick<InboxPullRequest, 'headSha'>>,
+    Partial<Pick<InboxPullRequest, 'headSha' | 'author' | 'isAuthoredByViewer'>>,
+  viewerLogin?: string | null,
 ): PrTurnStatus {
   if (pr.hasNewCommits) {
     return 'Needs Review';
@@ -62,7 +105,7 @@ export function classifyPrTurnStatus(
     return 'Approved';
   }
   if (pr.reviewState === 'CHANGES_REQUESTED' || pr.reviewState === 'COMMENTED') {
-    return 'Waiting';
+    return isPrAuthoredByViewer(pr, viewerLogin) ? 'Needs Review' : 'Waiting';
   }
   return 'Needs Review';
 }
@@ -86,18 +129,23 @@ export interface FilterInboxOptions {
   statusFilter: InboxStatusFilter;
   repoFilter: string | null;
   hideDrafts: boolean;
+  hideBots?: boolean;
   sizeFilter?: PrSizeTier | null;
   aiVerdictFilter?: InboxAiVerdictFilter | null;
+  viewerLogin?: string | null;
 }
 
 export interface ParsedInboxSearchQuery {
   freeTerms: string[];
   authors: string[];
+  notAuthors: string[];
   repos: string[];
+  notRepos: string[];
   sizes: PrSizeTier[];
   aiVerdicts: Array<ReviewVerdict | 'Unreviewed'>;
   branches: string[];
   labels: string[];
+  notLabels: string[];
   isFlags: Set<string>;
   notIsFlags: Set<string>;
 }
@@ -130,28 +178,50 @@ function normalizeSizeToken(raw: string): PrSizeTier | null {
 }
 
 /**
- * Parses structured inbox search tokens like `author:alice`, `size:L,XL`,
- * `ai:nits`, `repo:payments`, `branch:feat`, `label:security`, `is:starred`,
- * `-is:draft` alongside free-text keywords.
+ * Parses structured inbox search tokens like `author:alice`, `-author:bob`,
+ * `size:L,XL`, `ai:nits`, `repo:payments`, `-repo:legacy`, `branch:feat`,
+ * `label:security`, `-label:wip`, `is:starred`, `-is:draft`, `-is:bot`
+ * alongside free-text keywords.
  */
 export function parseInboxSearchQuery(raw: string): ParsedInboxSearchQuery {
   const parsed: ParsedInboxSearchQuery = {
     freeTerms: [],
     authors: [],
+    notAuthors: [],
     repos: [],
+    notRepos: [],
     sizes: [],
     aiVerdicts: [],
     branches: [],
     labels: [],
+    notLabels: [],
     isFlags: new Set<string>(),
     notIsFlags: new Set<string>(),
   };
 
   const tokens = raw.trim().split(/\s+/).filter(Boolean);
   for (const token of tokens) {
-    const negIsMatch = /^-is:(.+)$/i.exec(token);
-    if (negIsMatch?.[1]) {
-      parsed.notIsFlags.add(negIsMatch[1].toLowerCase());
+    const negKvMatch = /^-([a-z]+):(.+)$/i.exec(token);
+    if (negKvMatch?.[1] && negKvMatch[2]) {
+      const negKey = negKvMatch[1].toLowerCase();
+      const negValueLower = negKvMatch[2].trim().toLowerCase();
+      if (negKey === 'is') {
+        parsed.notIsFlags.add(negValueLower);
+        continue;
+      }
+      if (negKey === 'author') {
+        parsed.notAuthors.push(negValueLower.replace(/^@/, ''));
+        continue;
+      }
+      if (negKey === 'repo') {
+        parsed.notRepos.push(negValueLower);
+        continue;
+      }
+      if (negKey === 'label') {
+        parsed.notLabels.push(negValueLower);
+        continue;
+      }
+      parsed.freeTerms.push(token.toLowerCase());
       continue;
     }
 
@@ -200,8 +270,14 @@ export function parseInboxSearchQuery(raw: string): ParsedInboxSearchQuery {
   return parsed;
 }
 
-function matchesIsFlag(pr: InboxPullRequest, flag: string): boolean | null {
+function matchesIsFlag(
+  pr: InboxPullRequest,
+  flag: string,
+  viewerLogin?: string | null,
+): boolean | null {
   switch (flag) {
+    case 'bot':
+      return isBotPr(pr);
     case 'starred':
       return Boolean(pr.localState?.starred);
     case 'delta':
@@ -218,11 +294,11 @@ function matchesIsFlag(pr: InboxPullRequest, flag: string): boolean | null {
       return pr.ciStatus === 'SUCCESS';
     case 'needs-review':
     case 'needs_review':
-      return classifyPrTurnStatus(pr) === 'Needs Review';
+      return classifyPrTurnStatus(pr, viewerLogin) === 'Needs Review';
     case 'waiting':
-      return classifyPrTurnStatus(pr) === 'Waiting';
+      return classifyPrTurnStatus(pr, viewerLogin) === 'Waiting';
     case 'approved':
-      return classifyPrTurnStatus(pr) === 'Approved';
+      return classifyPrTurnStatus(pr, viewerLogin) === 'Approved';
     case 'reviewed':
       return Boolean(pr.localState?.latestVerdict);
     case 'unreviewed':
@@ -428,11 +504,12 @@ export function filterInboxPrs(
 
   return prs.filter((pr) => {
     if (opts.hideDrafts && pr.isDraft) return false;
+    if (opts.hideBots && isBotPr(pr)) return false;
     if (repoLower && repoSlugOf(pr).toLowerCase() !== repoLower) return false;
 
     const verdict = pr.localState?.latestVerdict ?? null;
     const starred = pr.localState?.starred ?? false;
-    const turnStatus = classifyPrTurnStatus(pr);
+    const turnStatus = classifyPrTurnStatus(pr, opts.viewerLogin);
 
     if (opts.statusFilter === 'Starred' && !starred) return false;
     if (
@@ -453,14 +530,36 @@ export function filterInboxPrs(
     if (opts.sizeFilter && sizeTier !== opts.sizeFilter) return false;
     if (query.sizes.length > 0 && !query.sizes.includes(sizeTier)) return false;
 
-    if (query.authors.length > 0) {
+    if (query.authors.length > 0 || query.notAuthors.length > 0) {
       const loginLower = pr.author.login.toLowerCase();
-      if (!query.authors.some((a) => loginLower.includes(a))) return false;
+      if (
+        query.authors.length > 0 &&
+        !query.authors.some((a) => loginLower.includes(a))
+      ) {
+        return false;
+      }
+      if (
+        query.notAuthors.length > 0 &&
+        query.notAuthors.some((a) => loginLower.includes(a))
+      ) {
+        return false;
+      }
     }
 
-    if (query.repos.length > 0) {
+    if (query.repos.length > 0 || query.notRepos.length > 0) {
       const slugLower = repoSlugOf(pr).toLowerCase();
-      if (!query.repos.some((r) => slugLower.includes(r))) return false;
+      if (
+        query.repos.length > 0 &&
+        !query.repos.some((r) => slugLower.includes(r))
+      ) {
+        return false;
+      }
+      if (
+        query.notRepos.length > 0 &&
+        query.notRepos.some((r) => slugLower.includes(r))
+      ) {
+        return false;
+      }
     }
 
     if (query.aiVerdicts.length > 0) {
@@ -473,19 +572,28 @@ export function filterInboxPrs(
       if (!query.branches.some((b) => branchHay.includes(b))) return false;
     }
 
-    if (query.labels.length > 0) {
+    if (query.labels.length > 0 || query.notLabels.length > 0) {
       const labelHay = pr.labels.map((l) => l.toLowerCase());
-      if (!query.labels.every((target) => labelHay.some((l) => l.includes(target)))) {
+      if (
+        query.labels.length > 0 &&
+        !query.labels.every((target) => labelHay.some((l) => l.includes(target)))
+      ) {
+        return false;
+      }
+      if (
+        query.notLabels.length > 0 &&
+        query.notLabels.some((target) => labelHay.some((l) => l.includes(target)))
+      ) {
         return false;
       }
     }
 
     for (const flag of query.isFlags) {
-      const matched = matchesIsFlag(pr, flag);
+      const matched = matchesIsFlag(pr, flag, opts.viewerLogin);
       if (matched === false) return false;
     }
     for (const flag of query.notIsFlags) {
-      const matched = matchesIsFlag(pr, flag);
+      const matched = matchesIsFlag(pr, flag, opts.viewerLogin);
       if (matched === true) return false;
     }
 
@@ -511,6 +619,7 @@ export function filterInboxPrs(
 export function sortInboxPrs(
   prs: InboxPullRequest[],
   sortBy: InboxSortBy,
+  viewerLogin?: string | null,
 ): InboxPullRequest[] {
   return [...prs].sort((a, b) => {
     if (sortBy === 'smallest') {
@@ -534,8 +643,8 @@ export function sortInboxPrs(
       if (draftDiff !== 0) return draftDiff;
 
       const turnDiff =
-        turnStatusRank(classifyPrTurnStatus(a)) -
-        turnStatusRank(classifyPrTurnStatus(b));
+        turnStatusRank(classifyPrTurnStatus(a, viewerLogin)) -
+        turnStatusRank(classifyPrTurnStatus(b, viewerLogin));
       if (turnDiff !== 0) return turnDiff;
 
       const rankDiff =
@@ -568,6 +677,7 @@ const STATUS_BUCKET_ORDER: ReadonlyArray<{
 export function groupInboxPrs(
   sortedPrs: InboxPullRequest[],
   groupBy: InboxGroupBy,
+  viewerLogin?: string | null,
 ): InboxGroup[] {
   if (groupBy === 'none') {
     return [{ key: '__flat__', label: '', prs: sortedPrs }];
@@ -576,7 +686,7 @@ export function groupInboxPrs(
   if (groupBy === 'status') {
     const buckets = new Map<string, InboxPullRequest[]>();
     for (const pr of sortedPrs) {
-      const key = classifyPrTurnStatus(pr);
+      const key = classifyPrTurnStatus(pr, viewerLogin);
       const list = buckets.get(key);
       if (list) list.push(pr);
       else buckets.set(key, [pr]);
@@ -672,19 +782,74 @@ export function buildVisibleNavTargets(opts: {
 }
 
 /**
+ * Flattens PRs from expanded groups only (preserving rendered order) so
+ * post-publish auto-advance never jumps into a collapsed group.
+ */
+export function collectExpandedOrderedPrs(
+  groups: InboxGroup[],
+  collapsedGroups: ReadonlySet<string>,
+): InboxPullRequest[] {
+  const expanded: InboxPullRequest[] = [];
+  for (const group of groups) {
+    if (group.key !== '__flat__' && collapsedGroups.has(group.key)) {
+      continue;
+    }
+    expanded.push(...group.prs);
+  }
+  return expanded;
+}
+
+export interface AdHocPrEntry {
+  pr: InboxPullRequest;
+  scope: InboxScope;
+}
+
+/**
+ * Merges tracked ad-hoc PRs into an inbox response without resurrecting
+ * dismissed entries or bleeding entries across scopes.
+ */
+export function mergeAdHocInboxPrs(opts: {
+  adHocMap: Map<string, AdHocPrEntry>;
+  serverPrs: InboxPullRequest[];
+  fetchedScope: InboxScope;
+  activePrId: string | null;
+  silent: boolean;
+}): InboxPullRequest[] {
+  const serverIds = new Set(opts.serverPrs.map((p) => p.id));
+  for (const id of serverIds) {
+    opts.adHocMap.delete(id);
+  }
+  const kept: InboxPullRequest[] = [];
+  for (const [id, entry] of opts.adHocMap.entries()) {
+    const keep = opts.silent
+      ? entry.scope === opts.fetchedScope || id === opts.activePrId
+      : entry.scope === opts.fetchedScope && id === opts.activePrId;
+    if (keep) {
+      kept.push(entry.pr);
+    } else if (!opts.silent) {
+      opts.adHocMap.delete(id);
+    }
+  }
+  return kept.length > 0 ? [...kept, ...opts.serverPrs] : opts.serverPrs;
+}
+
+/**
  * Finds the next PR classified as `Needs Review` after `currentPrId` in
  * `orderedPrs`, wrapping around to the start if needed.
  */
 export function findNextNeedsReviewPr(
   orderedPrs: InboxPullRequest[],
   currentPrId: string,
+  viewerLogin?: string | null,
 ): InboxPullRequest | null {
   if (orderedPrs.length === 0) return null;
   const idx = orderedPrs.findIndex((p) => p.id === currentPrId);
   if (idx === -1) {
     return (
       orderedPrs.find(
-        (p) => p.id !== currentPrId && classifyPrTurnStatus(p) === 'Needs Review',
+        (p) =>
+          p.id !== currentPrId &&
+          classifyPrTurnStatus(p, viewerLogin) === 'Needs Review',
       ) ?? null
     );
   }
@@ -693,7 +858,7 @@ export function findNextNeedsReviewPr(
     if (
       candidate &&
       candidate.id !== currentPrId &&
-      classifyPrTurnStatus(candidate) === 'Needs Review'
+      classifyPrTurnStatus(candidate, viewerLogin) === 'Needs Review'
     ) {
       return candidate;
     }

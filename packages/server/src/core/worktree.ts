@@ -1,5 +1,6 @@
 import { execFile as nodeExecFile } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { getReviewHubHome } from '../config.js';
@@ -11,6 +12,38 @@ import {
 } from '../forge/github.js';
 
 const execFileAsync = promisify(nodeExecFile);
+const GIT_FETCH_TIMEOUT_MS = 120_000;
+
+export function expandHomePath(
+  filePath: string,
+  homeDir = os.homedir(),
+): string {
+  if (filePath === '~') {
+    return homeDir;
+  }
+  if (filePath.startsWith('~/')) {
+    return path.join(homeDir, filePath.slice(2));
+  }
+  return filePath;
+}
+
+export function findLinkedRepoPath(
+  linkedRepos: Record<string, string>,
+  owner: string,
+  repo: string,
+  homeDir = os.homedir(),
+): string | undefined {
+  const target = `${owner}/${repo}`.toLowerCase();
+  for (const [slug, rawPath] of Object.entries(linkedRepos)) {
+    if (slug.toLowerCase() === target) {
+      const trimmed = rawPath.trim();
+      if (trimmed) {
+        return expandHomePath(trimmed, homeDir);
+      }
+    }
+  }
+  return undefined;
+}
 
 export interface WorktreeManagerOptions {
   homeDir?: string;
@@ -129,6 +162,7 @@ export class WorktreeManager {
         const res = await execFileAsync(file, args, {
           env: options?.env,
           maxBuffer: options?.maxBuffer ?? 20 * 1024 * 1024,
+          timeout: options?.timeout,
         });
         return { stdout: res.stdout, stderr: res.stderr };
       });
@@ -149,7 +183,7 @@ export class WorktreeManager {
 
   private async git(
     args: string[],
-    opts?: { withAuth?: boolean; remoteUrl?: string },
+    opts?: { withAuth?: boolean; remoteUrl?: string; timeout?: number },
   ): Promise<{ stdout: string; stderr: string }> {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -185,7 +219,10 @@ export class WorktreeManager {
       }
     }
 
-    return this.execFileFn('git', args, { env });
+    return this.execFileFn('git', args, {
+      env,
+      ...(opts?.timeout !== undefined ? { timeout: opts.timeout } : {}),
+    });
   }
 
   private async pathExists(target: string): Promise<boolean> {
@@ -229,6 +266,34 @@ export class WorktreeManager {
     }
   }
 
+  private async tryReuseExistingWorktree(
+    worktreePath: string,
+    bareRepoPath: string,
+    headSha: string,
+  ): Promise<EnsurePrWorktreeResult | null> {
+    if (!(await this.pathExists(worktreePath))) {
+      return null;
+    }
+    const currentSha = await this.getCurrentHeadSha(worktreePath);
+    const normalizedTarget = headSha.toLowerCase();
+    if (
+      currentSha &&
+      (currentSha.toLowerCase() === normalizedTarget ||
+        currentSha.toLowerCase().startsWith(normalizedTarget))
+    ) {
+      const now = new Date();
+      await fs.utimes(worktreePath, now, now).catch(() => undefined);
+      return {
+        worktreePath,
+        bareRepoPath,
+        headSha: currentSha,
+        reused: true,
+        source: 'existing',
+      };
+    }
+    return null;
+  }
+
   async ensurePrWorktree(
     input: EnsurePrWorktreeInput,
   ): Promise<EnsurePrWorktreeResult> {
@@ -236,33 +301,36 @@ export class WorktreeManager {
     const repo = assertValidSlug(input.repo, 'repo');
     const prNumber = assertValidPrNumber(input.prNumber);
     const headSha = assertValidSha(input.headSha, 'headSha');
+    const localRepoPath = input.localRepoPath
+      ? expandHomePath(input.localRepoPath.trim())
+      : undefined;
 
     const bareRepoPath = this.getBareRepoPath(owner, repo);
     const worktreePath = this.getWorktreePath(owner, repo, prNumber);
     const releaseActive = this.markWorktreeActive(worktreePath);
 
     try {
+      // Fast path: check existing detached worktree under only its own worktree lock
+      // so already-checked-out PRs do not serialize behind another PR's git fetch.
+      const fastReused = await this.withLock(
+        this.worktreeLocks,
+        worktreePath,
+        () => this.tryReuseExistingWorktree(worktreePath, bareRepoPath, headSha),
+      );
+      if (fastReused) {
+        return fastReused;
+      }
+
       return await this.withLock(this.bareRepoLocks, bareRepoPath, () =>
         this.withLock(this.worktreeLocks, worktreePath, async () => {
-          // Fast path: existing detached worktree already at the exact PR head SHA.
-          if (await this.pathExists(worktreePath)) {
-            const currentSha = await this.getCurrentHeadSha(worktreePath);
-            const normalizedTarget = headSha.toLowerCase();
-            if (
-              currentSha &&
-              (currentSha.toLowerCase() === normalizedTarget ||
-                currentSha.toLowerCase().startsWith(normalizedTarget))
-            ) {
-              const now = new Date();
-              await fs.utimes(worktreePath, now, now).catch(() => undefined);
-              return {
-                worktreePath,
-                bareRepoPath,
-                headSha: currentSha,
-                reused: true,
-                source: 'existing',
-              };
-            }
+          // Re-check inside both locks in case another caller finished checking out this PR while we waited.
+          const lockedReused = await this.tryReuseExistingWorktree(
+            worktreePath,
+            bareRepoPath,
+            headSha,
+          );
+          if (lockedReused) {
+            return lockedReused;
           }
 
           await this.ensureBareRepo(bareRepoPath);
@@ -272,38 +340,44 @@ export class WorktreeManager {
             ? 'cache'
             : 'remote';
 
-          if (!commitReady && input.localRepoPath) {
+          if (!commitReady && localRepoPath) {
             const localHasCommit = await this.hasCommit(
-              input.localRepoPath,
+              localRepoPath,
               headSha,
             );
             if (localHasCommit) {
               // Fetch read-only from the user's local repo into our managed bare cache.
               try {
-                await this.git([
-                  '-C',
-                  bareRepoPath,
-                  'fetch',
-                  '--no-tags',
-                  '--force',
-                  input.localRepoPath,
-                  'refs/heads/*:refs/local-mirror/*',
-                  'HEAD:refs/local-mirror/HEAD',
-                ]);
+                await this.git(
+                  [
+                    '-C',
+                    bareRepoPath,
+                    'fetch',
+                    '--no-tags',
+                    '--force',
+                    localRepoPath,
+                    'refs/heads/*:refs/local-mirror/*',
+                    'HEAD:refs/local-mirror/HEAD',
+                  ],
+                  { timeout: GIT_FETCH_TIMEOUT_MS },
+                );
               } catch {
                 // Unborn HEAD or ref conflict in local mirror should fall through cleanly.
               }
               commitReady = await this.hasCommit(bareRepoPath, headSha);
               if (!commitReady) {
-                await this.git([
-                  '-C',
-                  bareRepoPath,
-                  'fetch',
-                  '--no-tags',
-                  '--force',
-                  input.localRepoPath,
-                  headSha,
-                ]).catch(() => undefined);
+                await this.git(
+                  [
+                    '-C',
+                    bareRepoPath,
+                    'fetch',
+                    '--no-tags',
+                    '--force',
+                    localRepoPath,
+                    headSha,
+                  ],
+                  { timeout: GIT_FETCH_TIMEOUT_MS },
+                ).catch(() => undefined);
                 commitReady = await this.hasCommit(bareRepoPath, headSha);
               }
               if (commitReady) {
@@ -328,7 +402,7 @@ export class WorktreeManager {
                   remoteUrl,
                   `${prRef}:refs/remotes/pr/${prNumber}`,
                 ],
-                { withAuth: true, remoteUrl },
+                { withAuth: true, remoteUrl, timeout: GIT_FETCH_TIMEOUT_MS },
               );
             } catch {
               // Fallback below when remote doesn't expose PR refs or rejects shallow fetch
@@ -351,7 +425,7 @@ export class WorktreeManager {
                     remoteUrl,
                     `${prRef}:refs/remotes/pr/${prNumber}`,
                   ],
-                  { withAuth: true, remoteUrl },
+                  { withAuth: true, remoteUrl, timeout: GIT_FETCH_TIMEOUT_MS },
                 );
               } catch {
                 // Fallback when remote doesn't expose GitHub PR refs (e.g. local bare mirror or direct SHA fetch).
@@ -366,7 +440,7 @@ export class WorktreeManager {
                     'refs/heads/*:refs/remotes/origin/*',
                     'HEAD:refs/remotes/origin/HEAD',
                   ],
-                  { withAuth: true, remoteUrl },
+                  { withAuth: true, remoteUrl, timeout: GIT_FETCH_TIMEOUT_MS },
                 ).catch(() => undefined);
               }
               commitReady = await this.hasCommit(bareRepoPath, headSha);
@@ -383,7 +457,7 @@ export class WorktreeManager {
                   remoteUrl,
                   headSha,
                 ],
-                { withAuth: true, remoteUrl },
+                { withAuth: true, remoteUrl, timeout: GIT_FETCH_TIMEOUT_MS },
               );
               commitReady = await this.hasCommit(bareRepoPath, headSha);
             }

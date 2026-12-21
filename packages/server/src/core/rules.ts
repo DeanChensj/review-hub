@@ -645,6 +645,18 @@ function assertSafeRepoRelativeSkillPathImpl(rawPath: string): string {
 
 export const assertSafeRepoRelativeSkillPath = assertSafeRepoRelativeSkillPathImpl;
 
+export class MissingReviewSkillError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MissingReviewSkillError';
+  }
+}
+
+function isMissingFsError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
 export async function resolveSafeLocalSkillPath(
   rawPath: string,
   opts: { userHomeDir?: string; allowDir?: boolean } = {},
@@ -659,8 +671,13 @@ export async function resolveSafeLocalSkillPath(
   try {
     realPath = await fs.realpath(expandHomePrefix(trimmed, userHomeDir));
     stat = await fs.stat(realPath);
-  } catch {
-    throw new Error(`Local review skill path not found or unreadable: ${trimmed}`);
+  } catch (err) {
+    if (isMissingFsError(err)) {
+      throw new MissingReviewSkillError(
+        `Local review skill path not found: ${trimmed}`,
+      );
+    }
+    throw new Error(`Local review skill path unreadable: ${trimmed}`);
   }
   if (stat.isDirectory()) {
     if (!opts.allowDir) {
@@ -1537,14 +1554,58 @@ export async function discoverRepoRules(
       const relPath = assertSafeRepoRelativeSkillPath(reviewSkill.path);
       if (!realRoot) {
         throw new Error(
-          `Selected repo review skill not found or unreadable: ${relPath}`,
+          `Repository worktree not found or unreadable while loading review skill: ${relPath}`,
         );
       }
       const candidatePath = path.join(realRoot, relPath);
-      const displayRepoPath = (realFile: string) =>
-        path.relative(realRoot, realFile).replace(/\\/g, '/');
+      let realFile: string;
+      try {
+        realFile = await fs.realpath(candidatePath);
+      } catch (err) {
+        if (isMissingFsError(err)) {
+          const lst = await fs.lstat(candidatePath).catch(() => null);
+          if (lst?.isSymbolicLink()) {
+            throw new Error(
+              `Selected repo review skill is a broken symlink: ${relPath}`,
+            );
+          }
+          throw new MissingReviewSkillError(
+            `Selected repo review skill not found: ${relPath}`,
+          );
+        }
+        throw new Error(`Selected repo review skill unreadable: ${relPath}`);
+      }
+      if (!isInsideRoot(realRoot, realFile)) {
+        throw new Error(
+          `Selected repo review skill escapes repository root: ${relPath}`,
+        );
+      }
+      let stat: Awaited<ReturnType<typeof fs.stat>>;
+      try {
+        stat = await fs.stat(realFile);
+      } catch (err) {
+        if (isMissingFsError(err)) {
+          throw new MissingReviewSkillError(
+            `Selected repo review skill not found: ${relPath}`,
+          );
+        }
+        throw new Error(`Selected repo review skill unreadable: ${relPath}`);
+      }
+      if (!stat.isFile()) {
+        throw new Error(
+          `Selected repo review skill must be a file: ${relPath}`,
+        );
+      }
+      const resolvedFileName = path.basename(realFile);
+      if (!isAllowedRuleFileName(resolvedFileName)) {
+        throw new Error(
+          `Unsupported review skill file extension for '${resolvedFileName}' (expected .md, .mdc, or .txt)`,
+        );
+      }
+      const displayRepoPath = (f: string) =>
+        path.relative(realRoot, f).replace(/\\/g, '/');
       const added = await collector.tryAddFile({
-        candidatePath,
+        candidatePath: realFile,
         allowedRoots: [realRoot],
         displayPath: displayRepoPath,
         source: 'repo',
@@ -1554,7 +1615,7 @@ export async function discoverRepoRules(
       });
       if (!added) {
         throw new Error(
-          `Selected repo review skill not found or unreadable: ${relPath}`,
+          `Selected repo review skill could not be loaded (empty or unreadable): ${relPath}`,
         );
       }
     } else {
@@ -1573,7 +1634,7 @@ export async function discoverRepoRules(
       });
       if (!added) {
         throw new Error(
-          `Selected local review skill not found or unreadable: ${reviewSkill.path}`,
+          `Selected local review skill could not be loaded (empty or unreadable): ${reviewSkill.path}`,
         );
       }
     }

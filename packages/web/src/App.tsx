@@ -53,13 +53,14 @@ export function App() {
     localTargets: hub.localTargets,
     scope: hub.inboxScope,
     watchedRepos: hub.watchedRepos,
+    viewerLogin: hub.health?.auth.username ?? null,
     onChangeScope: hub.setInboxScope,
     onOpenPrRef: hub.handleOpenPrRef,
     onAddWatchedRepo: hub.handleAddWatchedRepo,
     onAddLocalRepo: hub.handleAddLocalRepo,
   });
   hub.visibleNavTargetsRef.current = triage.visibleNavTargets;
-  hub.orderedPrsRef.current = triage.visibleOrderedPrs;
+  hub.orderedPrsRef.current = triage.autoAdvanceOrderedPrs;
   const isDemo = isStaticDemoMode() || Boolean(hub.health?.demoMode);
   const [copiedDemoCli, setCopiedDemoCli] = useState(false);
   const [runConfigOpenSeq, setRunConfigOpenSeq] = useState(0);
@@ -398,6 +399,7 @@ export function App() {
               ? {
                   completed: hub.batchProgress.completedPrIds.length,
                   failed: hub.batchProgress.failedPrIds.length,
+                  skipped: hub.batchProgress.skippedPrIds?.length ?? 0,
                   total: hub.batchProgress.total,
                 }
               : null
@@ -428,6 +430,9 @@ export function App() {
           onChangeRepoFilter={triage.setRepoFilter}
           hideDrafts={triage.hideDrafts}
           onChangeHideDrafts={triage.setHideDrafts}
+          hideBots={triage.hideBots}
+          onChangeHideBots={triage.setHideBots}
+          botCount={triage.botCount}
           sizeFilter={triage.sizeFilter}
           onChangeSizeFilter={triage.setSizeFilter}
           aiVerdictFilter={triage.aiVerdictFilter}
@@ -473,6 +478,8 @@ export function App() {
             search={triage.search}
             statusFilter={triage.filter}
             hideDrafts={triage.hideDrafts}
+            hideBots={triage.hideBots}
+            viewerLogin={hub.health?.auth.username ?? null}
             sizeFilter={triage.sizeFilter}
             aiVerdictFilter={triage.aiVerdictFilter}
             inboxLimit={hub.inboxLimit}

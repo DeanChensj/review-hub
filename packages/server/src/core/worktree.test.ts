@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { WorktreeManager } from './worktree.js';
+import { expandHomePath, findLinkedRepoPath, WorktreeManager } from './worktree.js';
 
 const execFile = promisify(nodeExecFile);
 
@@ -391,6 +391,10 @@ describe('WorktreeManager', () => {
     await fs.utimes(updated.worktreePath, stale, stale);
     let gcDuringCheckout!: Promise<{ removedPaths: string[]; keptCount: number }>;
     let releaseGit!: () => void;
+    let markHasCommitEntered!: () => void;
+    const hasCommitEntered = new Promise<void>((resolve) => {
+      markHasCommitEntered = resolve;
+    });
     const gitBlocked = new Promise<void>((resolve) => {
       releaseGit = resolve;
     });
@@ -400,6 +404,7 @@ describe('WorktreeManager', () => {
       if (!blockedOnce) {
         blockedOnce = true;
         gcDuringCheckout = manager.gcWorktrees({ maxAgeMs: 1000, nowMs: Date.now() });
+        markHasCommitEntered();
         await gitBlocked;
       }
       return origHasCommit(r, s);
@@ -412,6 +417,7 @@ describe('WorktreeManager', () => {
       headSha: c1,
       remoteUrl: bareRemote,
     });
+    await hasCommitEntered;
     await new Promise((r) => setTimeout(r, 20));
     releaseGit();
     const [, gcRes] = await Promise.all([inFlight, gcDuringCheckout]);
@@ -463,5 +469,96 @@ describe('WorktreeManager', () => {
     });
     expect(remoteUnshallowSeen).toBe(true);
     expect(calls.some((a) => a.includes('worktree') && a.includes('add'))).toBe(true);
+  });
+
+  it('expands leading ~/ safely and resolves linkedRepos case-insensitively', () => {
+    const fakeHome = '/Users/reviewer';
+    expect(expandHomePath('~', fakeHome)).toBe(fakeHome);
+    expect(expandHomePath('~/code/repo', fakeHome)).toBe(
+      path.join(fakeHome, 'code/repo'),
+    );
+    expect(expandHomePath('~other/repo', fakeHome)).toBe('~other/repo');
+    expect(expandHomePath('/abs/~/repo', fakeHome)).toBe('/abs/~/repo');
+
+    const linked = {
+      'Acme/Demo': '  ~/repos/demo  ',
+      'org/empty': '   ',
+    };
+    expect(findLinkedRepoPath(linked, 'acme', 'demo', fakeHome)).toBe(
+      path.join(fakeHome, 'repos/demo'),
+    );
+    expect(findLinkedRepoPath(linked, 'ACME', 'DEMO', fakeHome)).toBe(
+      path.join(fakeHome, 'repos/demo'),
+    );
+    expect(findLinkedRepoPath(linked, 'org', 'empty', fakeHome)).toBeUndefined();
+    expect(findLinkedRepoPath(linked, 'acme', 'missing', fakeHome)).toBeUndefined();
+  });
+
+  it('reuses an existing detached worktree at matching HEAD without waiting on bareRepoLocks', async () => {
+    const { c1 } = await initRepoWithCommits(userRepo);
+    const manager = new WorktreeManager({ homeDir });
+    const created = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'fastpath',
+      prNumber: 12,
+      headSha: c1,
+      localRepoPath: userRepo,
+    });
+
+    const bareRepoLocks = (
+      manager as unknown as { bareRepoLocks: Map<string, Promise<void>> }
+    ).bareRepoLocks;
+    let releaseLock!: () => void;
+    const heldLock = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    const bareKey = path.resolve(manager.getBareRepoPath('acme', 'fastpath'));
+    bareRepoLocks.set(bareKey, heldLock);
+
+    try {
+      const reused = await manager.ensurePrWorktree({
+        owner: 'acme',
+        repo: 'fastpath',
+        prNumber: 12,
+        headSha: c1,
+      });
+      expect(reused.reused).toBe(true);
+      expect(reused.source).toBe('existing');
+      expect(reused.worktreePath).toBe(created.worktreePath);
+    } finally {
+      releaseLock();
+      bareRepoLocks.delete(bareKey);
+    }
+  });
+
+  it('passes explicit timeout to git fetch calls', async () => {
+    const fetchTimeouts: Array<number | undefined> = [];
+    const sha = '2222222222222222222222222222222222222222';
+    let commitReady = false;
+    const manager = new WorktreeManager({
+      homeDir,
+      execFileFn: async (_file, args, options) => {
+        if (args.includes('cat-file')) {
+          if (commitReady) {
+            return { stdout: '', stderr: '' };
+          }
+          throw new Error('missing commit');
+        }
+        if (args.includes('fetch')) {
+          fetchTimeouts.push(options?.timeout);
+          commitReady = true;
+          return { stdout: '', stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      },
+    });
+
+    await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'timeout-repo',
+      prNumber: 3,
+      headSha: sha,
+    });
+    expect(fetchTimeouts).toEqual([120_000]);
   });
 });

@@ -1,4 +1,11 @@
-import { CheckCircle2, CircleDot, Clock, Star, XCircle } from 'lucide-react';
+import {
+  CheckCircle2,
+  CircleDot,
+  Clock,
+  MessageSquareText,
+  Star,
+  XCircle,
+} from 'lucide-react';
 import React from 'react';
 import type { InboxPullRequest } from '../../lib/api.js';
 import {
@@ -72,6 +79,8 @@ interface InboxPrCardProps {
   selected: boolean;
   showRepoEyebrow: boolean;
   repoShortLabel: string;
+  isMine?: boolean;
+  showMineLabel?: boolean;
   stackInfo?: PrStackInfo;
   jobStatus?: PrCardJobStatus;
   onSelect: (pr: InboxPullRequest) => void;
@@ -83,6 +92,8 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
   selected,
   showRepoEyebrow,
   repoShortLabel,
+  isMine,
+  showMineLabel = true,
   stackInfo,
   jobStatus,
   onSelect,
@@ -94,9 +105,12 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
   const sizeMeta = computePrSize(pr.additions, pr.deletions);
   const relTime = formatRelativeTime(pr.updatedAt);
   const stacked = Boolean(stackInfo) || isStackedBaseRef(pr.baseRef);
+  const showMineBadge =
+    showMineLabel && (isMine ?? Boolean(pr.isAuthoredByViewer));
 
   return (
     <div
+      data-pr-id={pr.id}
       onClick={() => onSelect(pr)}
       role="button"
       tabIndex={0}
@@ -113,9 +127,17 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
           : 'hover:bg-[var(--rh-surface-hover)]'
       }`}
     >
-      {(showRepoEyebrow || relTime || stacked) && (
+      {(showRepoEyebrow || relTime || stacked || showMineBadge) && (
         <div className="mb-0.5 flex items-center justify-between gap-2 text-[10px] text-[var(--rh-muted)]">
           <div className="flex min-w-0 items-center gap-1.5">
+            {showMineBadge && (
+              <span
+                title="Authored by you"
+                className="shrink-0 text-[9.5px] font-medium text-[var(--rh-muted)]"
+              >
+                Mine
+              </span>
+            )}
             {stackInfo && (
               <span
                 title={
@@ -203,6 +225,16 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {pr.activeDraftCount > 0 && (
+            <span
+              title={`${pr.activeDraftCount} active private draft${pr.activeDraftCount === 1 ? '' : 's'}`}
+              aria-label={`${pr.activeDraftCount} draft${pr.activeDraftCount === 1 ? '' : 's'}`}
+              className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[10px] tabular-nums text-[var(--rh-muted)]"
+            >
+              <MessageSquareText className="h-2.5 w-2.5" aria-hidden="true" />
+              {pr.activeDraftCount}
+            </span>
+          )}
           {pr.hasNewCommits ? (
             <span
               title="New commits pushed since last review"

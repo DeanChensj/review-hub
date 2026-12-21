@@ -1377,4 +1377,78 @@ describe('GitHubForgeProvider', () => {
 
     expect(sentPaths).toEqual(['src/new-name.ts', 'src/new-name.ts']);
   });
+
+  it('caches viewer login from GraphQL responses and clears it on token refresh or auth failure', async () => {
+    let call = 0;
+    const provider = new GitHubForgeProvider({
+      execFileFn: async () => ({ stdout: 'refreshed_token\n', stderr: '' }),
+      token: 'initial_token',
+      fetchFn: makeMockFetch(async () => {
+        call += 1;
+        if (call === 1) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'octocat' },
+                repository: {
+                  pullRequest: {
+                    id: 'PR_1',
+                    number: 1,
+                    title: 'Cached viewer test',
+                    body: '',
+                    url: 'https://github.com/acme/core/pull/1',
+                    state: 'OPEN',
+                    isDraft: false,
+                    createdAt: '2026-12-10T00:00:00Z',
+                    updatedAt: '2026-12-10T00:00:00Z',
+                    baseRefName: 'main',
+                    headRefName: 'feat/v',
+                    baseRefOid: 'aaaa111',
+                    headRefOid: 'bbbb222',
+                    additions: 1,
+                    deletions: 0,
+                    changedFiles: 1,
+                    author: { login: 'octocat' },
+                    repository: { name: 'core', owner: { login: 'acme' } },
+                    labels: { nodes: [] },
+                    latestReviews: { nodes: [] },
+                    pendingReviews: { nodes: [] },
+                    commits: { totalCount: 1, nodes: [] },
+                    closingIssuesReferences: { nodes: [] },
+                  },
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (call === 2) {
+          return new Response('Unauthorized', { status: 401 });
+        }
+        if (call === 3) {
+          return new Response(
+            JSON.stringify({ data: { viewer: { login: 'newviewer' } } }),
+            { status: 200 },
+          );
+        }
+        return new Response('Server error', { status: 500 });
+      }),
+    });
+
+    expect(provider.getCachedViewerLogin()).toBeNull();
+    await provider.getPullRequest('acme', 'core', 1);
+    expect(provider.getCachedViewerLogin()).toBe('octocat');
+
+    const authAfterRefresh = await provider.checkAuth();
+    expect(authAfterRefresh).toEqual({
+      authenticated: true,
+      username: 'newviewer',
+      host: 'github.com',
+    });
+    expect(provider.getCachedViewerLogin()).toBe('newviewer');
+
+    const failedAuth = await provider.checkAuth();
+    expect(failedAuth.authenticated).toBe(false);
+    expect(provider.getCachedViewerLogin()).toBeNull();
+  });
 });

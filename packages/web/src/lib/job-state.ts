@@ -1,6 +1,7 @@
 import type {
   ActiveJobInfo,
   ActiveJobKind,
+  BatchProgressStatus,
   CrossCheckResult,
 } from '@review-hub/shared';
 import type { LiveActivityItem } from './conversation.js';
@@ -30,6 +31,7 @@ export interface BatchProgressState {
   total: number;
   completedPrIds: string[];
   failedPrIds: string[];
+  skippedPrIds?: string[];
   prIds: string[];
 }
 
@@ -148,18 +150,81 @@ export function reconcileJobsWithActiveList(
   return hydrateJobsFromActiveList(activeJobs, cleaned);
 }
 
+const ALREADY_RUNNING_MESSAGE_RE =
+  /\balready\s+(?:running|active|in\s+progress)\b|\bactive\s+(?:review\s+)?job\b/i;
+
+export function applyBatchProgressToPrJob(
+  prev: PrJobState,
+  ev: {
+    batchId: string;
+    prId: string;
+    status: BatchProgressStatus;
+    error?: string;
+    message?: string;
+  },
+  batchMeta?: { harnessId: string; model: string | null } | null,
+): PrJobState {
+  if (ev.status === 'skipped') {
+    return prev;
+  }
+  if (ev.status === 'started') {
+    return {
+      ...prev,
+      status: 'running',
+      kind: prev.kind ?? 'review',
+      harnessId: prev.harnessId ?? batchMeta?.harnessId ?? null,
+      model: prev.harnessId ? prev.model : (batchMeta?.model ?? prev.model),
+      isReviewRunning: true,
+      lastError: null,
+    };
+  }
+  if (ev.status === 'completed') {
+    if (prev.status !== 'running') {
+      return prev;
+    }
+    return {
+      ...prev,
+      status: 'idle',
+      isReviewRunning: false,
+      harnessId: null,
+      model: null,
+    };
+  }
+  // ev.status === 'failed'
+  const errText = ev.error ?? ev.message ?? '';
+  if (errText && ALREADY_RUNNING_MESSAGE_RE.test(errText)) {
+    return prev;
+  }
+  if (prev.isChatRunning || prev.crossCheckRunning) {
+    return prev;
+  }
+  const isRunning = prev.status === 'running' || prev.isReviewRunning;
+  if (isRunning && prev.jobId !== null && !prev.jobId.startsWith(`${ev.batchId}:`)) {
+    return prev;
+  }
+  return {
+    ...prev,
+    status: 'failed',
+    isReviewRunning: false,
+    harnessId: null,
+    model: null,
+    lastError: prev.lastError ?? (errText || 'Batch review failed'),
+  };
+}
+
 export function applyBatchProgressEvent(
   batch: BatchProgressState | null,
   ev: {
     batchId: string;
     prId: string;
-    status: 'started' | 'completed' | 'failed';
+    status: BatchProgressStatus;
   },
 ): {
   next: BatchProgressState | null;
   finished: boolean;
   completedCount: number;
   failedCount: number;
+  skippedCount: number;
 } {
   if (!batch || batch.batchId !== ev.batchId) {
     return {
@@ -167,11 +232,13 @@ export function applyBatchProgressEvent(
       finished: false,
       completedCount: batch?.completedPrIds.length ?? 0,
       failedCount: batch?.failedPrIds.length ?? 0,
+      skippedCount: batch?.skippedPrIds?.length ?? 0,
     };
   }
 
   let completedPrIds = batch.completedPrIds;
   let failedPrIds = batch.failedPrIds;
+  let skippedPrIds = batch.skippedPrIds ?? [];
 
   if (ev.status === 'completed') {
     if (!completedPrIds.includes(ev.prId)) {
@@ -180,6 +247,9 @@ export function applyBatchProgressEvent(
     if (failedPrIds.includes(ev.prId)) {
       failedPrIds = failedPrIds.filter((id) => id !== ev.prId);
     }
+    if (skippedPrIds.includes(ev.prId)) {
+      skippedPrIds = skippedPrIds.filter((id) => id !== ev.prId);
+    }
   } else if (ev.status === 'failed') {
     if (!failedPrIds.includes(ev.prId)) {
       failedPrIds = [...failedPrIds, ev.prId];
@@ -187,22 +257,39 @@ export function applyBatchProgressEvent(
     if (completedPrIds.includes(ev.prId)) {
       completedPrIds = completedPrIds.filter((id) => id !== ev.prId);
     }
+    if (skippedPrIds.includes(ev.prId)) {
+      skippedPrIds = skippedPrIds.filter((id) => id !== ev.prId);
+    }
+  } else if (ev.status === 'skipped') {
+    if (
+      !skippedPrIds.includes(ev.prId) &&
+      !completedPrIds.includes(ev.prId) &&
+      !failedPrIds.includes(ev.prId)
+    ) {
+      skippedPrIds = [...skippedPrIds, ev.prId];
+    }
   }
 
-  const next: BatchProgressState =
-    completedPrIds === batch.completedPrIds && failedPrIds === batch.failedPrIds
-      ? batch
-      : {
-          ...batch,
-          completedPrIds,
-          failedPrIds,
-        };
+  const unchanged =
+    completedPrIds === batch.completedPrIds &&
+    failedPrIds === batch.failedPrIds &&
+    skippedPrIds === (batch.skippedPrIds ?? []);
+  const next: BatchProgressState = unchanged
+    ? batch
+    : {
+        ...batch,
+        completedPrIds,
+        failedPrIds,
+        skippedPrIds,
+      };
 
   const completedCount = next.completedPrIds.length;
   const failedCount = next.failedPrIds.length;
-  const finished = next.total > 0 && completedCount + failedCount >= next.total;
+  const skippedCount = next.skippedPrIds?.length ?? 0;
+  const finished =
+    next.total > 0 && completedCount + failedCount + skippedCount >= next.total;
 
-  return { next, finished, completedCount, failedCount };
+  return { next, finished, completedCount, failedCount, skippedCount };
 }
 
 export function deriveJobStatusByPrId(

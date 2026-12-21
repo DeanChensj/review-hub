@@ -11,9 +11,11 @@ import {
   analyzeDraftPlacements,
   buildSplitRows,
   computeDefaultCollapsedFiles,
-  ParsedDiffLine,
+  type ParsedDiffLine,
+  type ParsedHunk,
   parsePatchHunks,
   sortDiffFilesByDrafts,
+  type SplitDiffRow,
 } from '../lib/diff.js';
 import type { DiffQuote, DiffQuoteInput } from '../lib/diff-quotes.js';
 import { DiffHunkTable } from './diff/DiffHunkTable.js';
@@ -284,47 +286,72 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     setCollapsedOverrides(next);
   }, [sortedFiles]);
 
+  const parsedFileByPath = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        hunks: Array<{ hunk: ParsedHunk; splitRows: SplitDiffRow[] }>;
+        renderedKeys: Set<string>;
+      }
+    >();
+    for (const file of files) {
+      const hunks = file.isBinary ? [] : parsePatchHunks(file.patch);
+      const renderedKeys = new Set<string>();
+      const splitHunks = hunks.map((hunk) => {
+        for (const l of hunk.lines) {
+          if (l.leftLine !== null) {
+            renderedKeys.add(`${file.path}:${l.leftLine}:LEFT`);
+          }
+          if (l.type !== 'del' && l.rightLine !== null) {
+            renderedKeys.add(`${file.path}:${l.rightLine}:RIGHT`);
+          }
+        }
+        return { hunk, splitRows: buildSplitRows(hunk.lines) };
+      });
+      map.set(file.path, { hunks: splitHunks, renderedKeys });
+    }
+    return map;
+  }, [files]);
+
+  const outOfHunkDraftsByFile = useMemo(() => {
+    const map = new Map<string, DraftComment[]>();
+    for (const d of drafts) {
+      const parsed = parsedFileByPath.get(d.file);
+      if (!parsed) continue;
+      if (!parsed.renderedKeys.has(`${d.file}:${d.line}:${d.side}`)) {
+        const list = map.get(d.file);
+        if (list) list.push(d);
+        else map.set(d.file, [d]);
+      }
+    }
+    return map;
+  }, [drafts, parsedFileByPath]);
+
   const parsedFiles = useMemo(
     () =>
-      sortedFiles.map((file) => {
-        const hunks = file.isBinary ? [] : parsePatchHunks(file.patch);
-        const renderedKeys = new Set<string>();
-        const splitHunks = hunks.map((hunk) => {
-          for (const l of hunk.lines) {
-            if (l.leftLine !== null) {
-              renderedKeys.add(`${file.path}:${l.leftLine}:LEFT`);
-            }
-            if (l.type !== 'del' && l.rightLine !== null) {
-              renderedKeys.add(`${file.path}:${l.rightLine}:RIGHT`);
-            }
-          }
-          return { hunk, splitRows: buildSplitRows(hunk.lines) };
-        });
-        const outOfHunkDrafts = drafts.filter(
-          (d) =>
-            d.file === file.path &&
-            !renderedKeys.has(`${d.file}:${d.line}:${d.side}`),
-        );
-        return { file, hunks: splitHunks, outOfHunkDrafts };
-      }),
-    [sortedFiles, drafts],
+      sortedFiles.map((file) => ({
+        file,
+        hunks: parsedFileByPath.get(file.path)?.hunks ?? [],
+        outOfHunkDrafts: outOfHunkDraftsByFile.get(file.path) ?? [],
+      })),
+    [sortedFiles, parsedFileByPath, outOfHunkDraftsByFile],
   );
 
   const snippetByKey = useMemo(() => {
     const map = new Map<string, string>();
-    for (const pf of parsedFiles) {
-      for (const { hunk } of pf.hunks) {
+    for (const [filePath, parsed] of parsedFileByPath.entries()) {
+      for (const { hunk } of parsed.hunks) {
         for (const l of hunk.lines) {
           const text = formatDiffLine(l);
-          if (l.leftLine !== null) map.set(`${pf.file.path}:LEFT:${l.leftLine}`, text);
+          if (l.leftLine !== null) map.set(`${filePath}:LEFT:${l.leftLine}`, text);
           if (l.type !== 'del' && l.rightLine !== null) {
-            map.set(`${pf.file.path}:RIGHT:${l.rightLine}`, text);
+            map.set(`${filePath}:RIGHT:${l.rightLine}`, text);
           }
         }
       }
     }
     return map;
-  }, [parsedFiles]);
+  }, [parsedFileByPath]);
 
   const handleLineNumberClick = useCallback(
     (

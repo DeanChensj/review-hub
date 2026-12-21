@@ -16,6 +16,7 @@ interface EmptyResultGuardProps {
   statusFilter: InboxStatusFilter;
   repoFilter: string | null;
   hideDrafts: boolean;
+  hideBots?: boolean;
   sizeFilter: PrSizeTier | null;
   aiVerdictFilter: InboxAiVerdictFilter | null;
   compact?: boolean;
@@ -32,6 +33,7 @@ export const EmptyResultGuard: React.FC<EmptyResultGuardProps> = ({
   statusFilter,
   repoFilter,
   hideDrafts,
+  hideBots = false,
   sizeFilter,
   aiVerdictFilter,
   compact = false,
@@ -47,6 +49,7 @@ export const EmptyResultGuard: React.FC<EmptyResultGuardProps> = ({
     statusFilter,
     repoFilter,
     hideDrafts,
+    hideBots,
     sizeFilter,
     aiVerdictFilter,
   });

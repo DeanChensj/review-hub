@@ -8,11 +8,12 @@ import { BookOpen, ChevronDown, ChevronRight, Filter } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import type { InboxLocalTarget, InboxPullRequest } from '../lib/api.js';
 import type { PrSizeTier } from '../lib/format-meta.js';
-import type {
-  InboxAiVerdictFilter,
-  InboxGroup,
-  InboxStatusFilter,
-  PrStackInfo,
+import {
+  type InboxAiVerdictFilter,
+  type InboxGroup,
+  type InboxStatusFilter,
+  isPrAuthoredByViewer,
+  type PrStackInfo,
 } from '../lib/inbox-view.js';
 import type { PrCardJobStatus } from '../lib/job-state.js';
 import { formatSkillLabel } from '../lib/review-skill.js';
@@ -42,6 +43,8 @@ interface ReviewInboxProps {
   search?: string;
   statusFilter?: InboxStatusFilter;
   hideDrafts?: boolean;
+  hideBots?: boolean;
+  viewerLogin?: string | null;
   sizeFilter?: PrSizeTier | null;
   aiVerdictFilter?: InboxAiVerdictFilter | null;
   inboxLimit?: number;
@@ -106,6 +109,8 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   search = '',
   statusFilter = 'All',
   hideDrafts = false,
+  hideBots = false,
+  viewerLogin = null,
   sizeFilter = null,
   aiVerdictFilter = null,
   inboxLimit = 30,
@@ -238,6 +243,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
             statusFilter={statusFilter}
             repoFilter={effectiveRepoFilter}
             hideDrafts={hideDrafts}
+            hideBots={hideBots}
             sizeFilter={sizeFilter}
             aiVerdictFilter={aiVerdictFilter}
             compact={filteredLocalTargets.length > 0}
@@ -259,6 +265,8 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                   repoLabelBySlug.get(`${pr.owner}/${pr.repo}`.toLowerCase()) ??
                   pr.repo
                 }
+                isMine={isPrAuthoredByViewer(pr, viewerLogin)}
+                showMineLabel={scope !== 'authored'}
                 stackInfo={stackMap.get(pr.id)}
                 jobStatus={jobStatusByPrId?.[pr.id]}
                 onSelect={onSelectPr}

@@ -10,6 +10,7 @@ export interface EmptyInboxInput {
   statusFilter: InboxStatusFilter;
   repoFilter: string | null;
   hideDrafts: boolean;
+  hideBots?: boolean;
   sizeFilter: PrSizeTier | null;
   aiVerdictFilter: InboxAiVerdictFilter | null;
 }
@@ -39,6 +40,9 @@ export function describeEmptyInboxState(
   }
   if (input.hideDrafts) {
     activeFilters.push('Drafts hidden');
+  }
+  if (input.hideBots) {
+    activeFilters.push('Bots hidden');
   }
   if (input.sizeFilter) {
     activeFilters.push(`Size: ${input.sizeFilter}`);

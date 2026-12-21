@@ -1,6 +1,13 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { InboxScopeSchema, makePrId } from '@review-hub/shared';
+import {
+  type BatchProgressEvent,
+  InboxScopeSchema,
+  makePrId,
+  type PrLocalState,
+  type PullRequestSummary,
+  type ResolvePrResponse,
+} from '@review-hub/shared';
 import { z } from 'zod';
 import { saveConfig } from '../config.js';
 import { computeDeltaStatus, hasExternalReviewDelta } from '../core/delta.js';
@@ -44,6 +51,37 @@ const BatchReviewSchema = z.object({
   model: z.string().optional(),
 });
 
+function enrichPullRequests<T extends PullRequestSummary>(
+  ctx: RouteContext,
+  prs: T[],
+): Array<
+  T & {
+    localState: PrLocalState | null;
+    activeDraftCount: number;
+    hasNewCommits: boolean;
+  }
+> {
+  if (prs.length === 0) {
+    return [];
+  }
+  const prIds = prs.map((p) => p.id);
+  const states = ctx.store.listPrStates(prIds);
+  const stateMap = new Map(states.map((s) => [s.prId, s]));
+  const draftCounts = ctx.store.getActiveDraftCountsByPrIds(prIds);
+
+  return prs.map((pr) => {
+    const localState = stateMap.get(pr.id) ?? null;
+    return {
+      ...pr,
+      localState,
+      activeDraftCount: draftCounts.get(pr.id) ?? 0,
+      hasNewCommits: localState?.lastReviewedSha
+        ? computeDeltaStatus(localState, pr.headSha).available
+        : hasExternalReviewDelta(pr),
+    };
+  });
+}
+
 async function runBatchReviews(
   ctx: RouteContext,
   batchId: string,
@@ -72,8 +110,8 @@ async function runBatchReviews(
           type: 'batch_progress',
           batchId,
           prId,
-          status: 'failed',
-        });
+          status: 'skipped',
+        } satisfies BatchProgressEvent);
         continue;
       }
 
@@ -105,7 +143,7 @@ async function runBatchReviews(
         batchId,
         prId,
         status: 'started',
-      });
+      } satisfies BatchProgressEvent);
 
       let ok = false;
       try {
@@ -129,7 +167,7 @@ async function runBatchReviews(
         batchId,
         prId,
         status: ok ? 'completed' : 'failed',
-      });
+      } satisfies BatchProgressEvent);
     }
   };
 
@@ -166,21 +204,7 @@ export async function handleInboxRoutes(
       scope,
       watchedRepos: ctx.config.watchedRepos,
     });
-    const states = ctx.store.listPrStates(prs.map((p) => p.id));
-    const stateMap = new Map(states.map((s) => [s.prId, s]));
-
-    const enriched = prs.map((pr) => {
-      const local = stateMap.get(pr.id) ?? null;
-      const drafts = ctx.store.listDraftsByPr(pr.id);
-      return {
-        ...pr,
-        localState: local,
-        activeDraftCount: drafts.filter((d) => d.enabled).length,
-        hasNewCommits: local?.lastReviewedSha
-          ? computeDeltaStatus(local, pr.headSha).available
-          : hasExternalReviewDelta(pr),
-      };
-    });
+    const enriched = enrichPullRequests(ctx, prs);
 
     sendJson(res, 200, {
       prs: enriched,
@@ -269,12 +293,17 @@ export async function handleInboxRoutes(
       parsed.repo,
       parsed.number,
     );
-    sendJson(res, 200, {
+    const enriched = enrichPullRequests(ctx, [pr])[0]!;
+    const response: ResolvePrResponse = {
       owner: parsed.owner,
       repo: parsed.repo,
       number: parsed.number,
       pr,
-    });
+      localState: enriched.localState,
+      activeDraftCount: enriched.activeDraftCount,
+      hasNewCommits: enriched.hasNewCommits,
+    };
+    sendJson(res, 200, response);
     return true;
   }
 

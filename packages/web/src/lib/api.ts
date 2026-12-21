@@ -1,5 +1,6 @@
 import type {
   ActiveJobInfo,
+  BatchProgressEvent,
   DraftComment,
   HarnessInfo,
   HarnessModelOption,
@@ -13,6 +14,7 @@ import type {
   PullRequestDetail,
   PullRequestDiff,
   PullRequestSummary,
+  ResolvePrResponse,
   ReviewCapabilities,
   ReviewHubConfig,
   ReviewSession,
@@ -45,6 +47,7 @@ export interface InboxPullRequest extends PullRequestSummary {
   localState: PrLocalState | null;
   activeDraftCount: number;
   hasNewCommits?: boolean;
+  isAuthoredByViewer?: boolean;
 }
 
 export interface HealthResponse {
@@ -103,12 +106,7 @@ export function isLocalBundle(
 export type ServerStreamEvent =
   | StreamEvent
   | { type: 'job_failed'; jobId: string; prId: string; error: string }
-  | {
-      type: 'batch_progress';
-      batchId: string;
-      prId: string;
-      status: 'started' | 'completed' | 'failed';
-    };
+  | BatchProgressEvent;
 
 export function getAuthToken(): string {
   if (typeof document !== 'undefined') {
@@ -446,12 +444,7 @@ export function removeWatchedRepo(
   );
 }
 
-export function resolvePrRef(ref: string): Promise<{
-  owner: string;
-  repo: string;
-  number: number;
-  pr: PullRequestDetail;
-}> {
+export function resolvePrRef(ref: string): Promise<ResolvePrResponse> {
   if (isStaticDemoMode()) return demoApi.demoResolvePrRef(ref);
   return apiRequest('/api/inbox/resolve-pr', {
     method: 'POST',

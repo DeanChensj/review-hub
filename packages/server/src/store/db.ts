@@ -905,6 +905,60 @@ export class ReviewHubStore {
   }
 
   /**
+   * Returns enabled active draft counts keyed by `pr_id` using chunked `GROUP BY`
+   * queries to avoid per-PR N+1 lookups and stay under SQLite bind parameter limits.
+   * PRs with zero active enabled drafts are omitted from the returned map.
+   */
+  getActiveDraftCountsByPrIds(prIds: string[]): Map<string, number> {
+    const uniqueIds = Array.from(new Set(prIds.filter(Boolean)));
+    const counts = new Map<string, number>();
+    if (uniqueIds.length === 0) {
+      return counts;
+    }
+
+    const chunkSize = 900;
+    for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+      const chunk = uniqueIds.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const stmt = this.db.prepare(
+        `SELECT pr_id, COUNT(*) AS cnt
+         FROM draft_comments
+         WHERE status IN ('active', 'disabled') AND enabled = 1 AND pr_id IN (${placeholders})
+         GROUP BY pr_id`,
+      );
+      const rows = stmt.all(...chunk) as unknown as Array<{
+        pr_id: string;
+        cnt: number;
+      }>;
+      for (const row of rows) {
+        const count = Number(row.cnt ?? 0);
+        if (count > 0) {
+          counts.set(row.pr_id, count);
+        }
+      }
+    }
+
+    return counts;
+  }
+
+  /**
+   * Marks leftover `status = 'running'` sessions from a prior process as `'failed'`
+   * with a transient restart error so the UI never shows permanently stuck jobs.
+   */
+  recoverStaleRunningSessions(): number {
+    const stmt = this.db.prepare(`
+      UPDATE review_sessions
+      SET status = 'failed',
+          error_message = 'Interrupted by server restart',
+          error_kind = 'TRANSIENT',
+          updated_at = ?
+      WHERE status = 'running'
+    `);
+    const result = stmt.run(nowIso());
+    return Number(result.changes ?? 0);
+  }
+
+  /**
    * Reconciles newly emitted AI action-plan draft comments with existing drafts for a PR.
    * Preserves all human-authored drafts and any AI drafts that the reviewer already edited
    * or explicitly disabled, while inserting/updating unedited AI drafts cleanly.

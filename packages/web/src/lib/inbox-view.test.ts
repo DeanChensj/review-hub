@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import type { InboxPullRequest } from './api.js';
 import {
+  type AdHocPrEntry,
   buildVisibleNavTargets,
   classifyPrTurnStatus,
+  collectExpandedOrderedPrs,
   computePrStackMap,
   filterInboxPrs,
   findNextNeedsReviewPr,
   groupInboxPrs,
+  isBotPr,
+  isPrAuthoredByViewer,
   listRepoOptions,
+  mergeAdHocInboxPrs,
   parseInboxSearchQuery,
   sortInboxPrs,
 } from './inbox-view.js';
@@ -524,5 +529,245 @@ describe('inbox-view helpers', () => {
     expect(findNextNeedsReviewPr(ordered, p1.id)?.id).toBe(p3.id);
     expect(findNextNeedsReviewPr(ordered, p3.id)?.id).toBe(p1.id);
     expect(findNextNeedsReviewPr([p1, p2], p1.id)).toBeNull();
+  });
+
+  it('classifies authored PRs with CHANGES_REQUESTED/COMMENTED as Needs Review while keeping APPROVED', () => {
+    expect(
+      classifyPrTurnStatus({
+        reviewState: 'CHANGES_REQUESTED',
+        hasNewCommits: false,
+        isAuthoredByViewer: true,
+      }),
+    ).toBe('Needs Review');
+    expect(
+      classifyPrTurnStatus({
+        reviewState: 'COMMENTED',
+        hasNewCommits: false,
+        isAuthoredByViewer: true,
+      }),
+    ).toBe('Needs Review');
+    expect(
+      classifyPrTurnStatus({
+        reviewState: 'APPROVED',
+        hasNewCommits: false,
+        isAuthoredByViewer: true,
+      }),
+    ).toBe('Approved');
+    expect(
+      classifyPrTurnStatus({
+        reviewState: 'PENDING',
+        hasNewCommits: false,
+        isAuthoredByViewer: true,
+      }),
+    ).toBe('Needs Review');
+    // Fallback to viewerLogin comparison (case-insensitive)
+    expect(
+      classifyPrTurnStatus(
+        {
+          reviewState: 'CHANGES_REQUESTED',
+          hasNewCommits: false,
+          author: { login: 'Dean' },
+        },
+        'dean',
+      ),
+    ).toBe('Needs Review');
+    expect(
+      classifyPrTurnStatus(
+        {
+          reviewState: 'COMMENTED',
+          hasNewCommits: false,
+          author: { login: 'other' },
+        },
+        'dean',
+      ),
+    ).toBe('Waiting');
+    expect(isPrAuthoredByViewer({ author: { login: 'Alice' } }, 'alice')).toBe(
+      true,
+    );
+    expect(
+      isPrAuthoredByViewer(
+        { author: { login: 'alice' }, isAuthoredByViewer: false },
+        'alice',
+      ),
+    ).toBe(false);
+  });
+
+  it('supports negated search filters (-author:, -repo:, -label:), is:bot/-is:bot, is:delta, and hideBots', () => {
+    const parsed = parseInboxSearchQuery(
+      '-author:@bob -repo:legacy -label:wip -is:bot is:delta',
+    );
+    expect(parsed.notAuthors).toEqual(['bob']);
+    expect(parsed.notRepos).toEqual(['legacy']);
+    expect(parsed.notLabels).toEqual(['wip']);
+    expect(parsed.notIsFlags.has('bot')).toBe(true);
+    expect(parsed.isFlags.has('delta')).toBe(true);
+
+    const botPr = makePr({
+      owner: 'acme',
+      repo: 'app',
+      number: 1,
+      author: { login: 'dependabot[bot]' },
+      labels: ['dependencies'],
+    });
+    const renovatePr = makePr({
+      owner: 'acme',
+      repo: 'app',
+      number: 2,
+      author: { login: 'renovate' },
+      labels: ['wip'],
+    });
+    const bobPr = makePr({
+      owner: 'acme',
+      repo: 'legacy',
+      number: 3,
+      author: { login: 'bob' },
+      hasNewCommits: true,
+    });
+    const alicePr = makePr({
+      owner: 'acme',
+      repo: 'app',
+      number: 4,
+      author: { login: 'alice' },
+      labels: ['bug'],
+      hasNewCommits: true,
+    });
+
+    expect(isBotPr(botPr)).toBe(true);
+    expect(isBotPr(renovatePr)).toBe(true);
+    expect(isBotPr(alicePr)).toBe(false);
+    expect(isBotPr(makePr({ owner: 'acme', repo: 'app', number: 5, author: { login: 'botanist' } }))).toBe(false);
+
+    const baseOpts = {
+      statusFilter: 'All' as const,
+      repoFilter: null,
+      hideDrafts: false,
+    };
+
+    expect(
+      filterInboxPrs([botPr, renovatePr, bobPr, alicePr], {
+        ...baseOpts,
+        search: 'is:bot',
+      }).map((p) => p.number),
+    ).toEqual([1, 2]);
+    expect(
+      filterInboxPrs([botPr, renovatePr, bobPr, alicePr], {
+        ...baseOpts,
+        search: '-is:bot -author:bob',
+      }).map((p) => p.number),
+    ).toEqual([4]);
+    expect(
+      filterInboxPrs([botPr, renovatePr, bobPr, alicePr], {
+        ...baseOpts,
+        search: '-repo:legacy -label:wip -label:dependencies',
+      }).map((p) => p.number),
+    ).toEqual([4]);
+    expect(
+      filterInboxPrs([botPr, renovatePr, bobPr, alicePr], {
+        ...baseOpts,
+        search: '',
+        hideBots: true,
+      }).map((p) => p.number),
+    ).toEqual([3, 4]);
+    expect(
+      filterInboxPrs([botPr, renovatePr, bobPr, alicePr], {
+        ...baseOpts,
+        search: 'is:delta',
+      }).map((p) => p.number),
+    ).toEqual([3, 4]);
+  });
+
+  it('collectExpandedOrderedPrs skips collapsed groups while keeping __flat__', () => {
+    const p1 = makePr({ owner: 'acme', repo: 'a', number: 1 });
+    const p2 = makePr({ owner: 'acme', repo: 'b', number: 2 });
+    const p3 = makePr({ owner: 'acme', repo: 'c', number: 3 });
+
+    const groups = [
+      { key: 'acme/a', label: 'a', prs: [p1] },
+      { key: 'acme/b', label: 'b', prs: [p2] },
+      { key: 'acme/c', label: 'c', prs: [p3] },
+    ];
+    expect(
+      collectExpandedOrderedPrs(groups, new Set(['acme/b'])).map((p) => p.id),
+    ).toEqual([p1.id, p3.id]);
+    expect(
+      collectExpandedOrderedPrs(
+        [{ key: '__flat__', label: '', prs: [p1, p2] }],
+        new Set(['__flat__']),
+      ).map((p) => p.id),
+    ).toEqual([p1.id, p2.id]);
+  });
+
+  it('mergeAdHocInboxPrs prevents dismissed resurrection and cross-scope bleed', () => {
+    const adHocPr = makePr({ owner: 'ext', repo: 'tool', number: 999 });
+    const watchedPr = makePr({ owner: 'acme', repo: 'app', number: 10 });
+
+    // (a) Dismissed via manual refresh does not resurrect on later silent refresh
+    const dismissedMap = new Map<string, AdHocPrEntry>([
+      [adHocPr.id, { pr: adHocPr, scope: 'all' }],
+    ]);
+    const afterManual = mergeAdHocInboxPrs({
+      adHocMap: dismissedMap,
+      serverPrs: [watchedPr],
+      fetchedScope: 'all',
+      activePrId: watchedPr.id,
+      silent: false,
+    });
+    expect(afterManual.map((p) => p.id)).toEqual([watchedPr.id]);
+    expect(dismissedMap.size).toBe(0);
+    const afterSilent = mergeAdHocInboxPrs({
+      adHocMap: dismissedMap,
+      serverPrs: [watchedPr],
+      fetchedScope: 'all',
+      activePrId: watchedPr.id,
+      silent: true,
+    });
+    expect(afterSilent.map((p) => p.id)).toEqual([watchedPr.id]);
+
+    // (b) Scope switch + silent refresh does not bleed ad-hoc PR into another scope
+    const scopedMap = new Map<string, AdHocPrEntry>([
+      [adHocPr.id, { pr: adHocPr, scope: 'requested' }],
+    ]);
+    const inOtherScopeSilent = mergeAdHocInboxPrs({
+      adHocMap: scopedMap,
+      serverPrs: [watchedPr],
+      fetchedScope: 'authored',
+      activePrId: watchedPr.id,
+      silent: true,
+    });
+    expect(inOtherScopeSilent.map((p) => p.id)).toEqual([watchedPr.id]);
+    // Non-silent refresh in another scope prunes it
+    const inOtherScopeManual = mergeAdHocInboxPrs({
+      adHocMap: scopedMap,
+      serverPrs: [watchedPr],
+      fetchedScope: 'authored',
+      activePrId: watchedPr.id,
+      silent: false,
+    });
+    expect(inOtherScopeManual.map((p) => p.id)).toEqual([watchedPr.id]);
+    expect(scopedMap.size).toBe(0);
+
+    // (c) Active ad-hoc PR stays visible across silent refresh in its scope
+    const activeMap = new Map<string, AdHocPrEntry>([
+      [adHocPr.id, { pr: adHocPr, scope: 'all' }],
+    ]);
+    const keptSilent = mergeAdHocInboxPrs({
+      adHocMap: activeMap,
+      serverPrs: [watchedPr],
+      fetchedScope: 'all',
+      activePrId: adHocPr.id,
+      silent: true,
+    });
+    expect(keptSilent.map((p) => p.id)).toEqual([adHocPr.id, watchedPr.id]);
+
+    // (d) Removed from map once server starts returning it naturally
+    const promoted = mergeAdHocInboxPrs({
+      adHocMap: activeMap,
+      serverPrs: [watchedPr, adHocPr],
+      fetchedScope: 'all',
+      activePrId: adHocPr.id,
+      silent: false,
+    });
+    expect(promoted.map((p) => p.id)).toEqual([watchedPr.id, adHocPr.id]);
+    expect(activeMap.size).toBe(0);
   });
 });
