@@ -491,6 +491,38 @@ export const CustomAcpHarnessConfigSchema = z.object({
 });
 export type CustomAcpHarnessConfig = z.infer<typeof CustomAcpHarnessConfigSchema>;
 
+export const ReviewSkillSelectionSchema = z.discriminatedUnion('mode', [
+  z.object({ mode: z.literal('auto') }),
+  z.object({ mode: z.literal('builtin') }),
+  z.object({
+    mode: z.literal('skill'),
+    source: z.enum(['local', 'repo']),
+    path: z.string().trim().min(1).max(1024),
+    includeBuiltinRubric: z.boolean().optional(),
+  }),
+]);
+export type ReviewSkillSelection = z.infer<typeof ReviewSkillSelectionSchema>;
+
+export const ReviewSkillCatalogItemSchema = z.object({
+  id: z.string().min(1),
+  source: z.enum(['local', 'repo']),
+  path: z.string().min(1),
+  label: z.string().min(1),
+  description: z.string().optional(),
+  origin: z.string().optional(),
+  reviewRelevant: z.boolean(),
+});
+export type ReviewSkillCatalogItem = z.infer<typeof ReviewSkillCatalogItemSchema>;
+
+export const RepoSkillScanSourceSchema = z.enum([
+  'worktree',
+  'linked_repo',
+  'local_workspace',
+  'forge',
+  'none',
+]);
+export type RepoSkillScanSource = z.infer<typeof RepoSkillScanSourceSchema>;
+
 export const ReviewHubConfigSchema = z.object({
   defaultHarness: z.string().optional(),
   harnessCommands: z.record(z.string(), z.string().trim().min(1)).optional(),
@@ -503,6 +535,7 @@ export const ReviewHubConfigSchema = z.object({
     .default(['AGENTS.md', 'CLAUDE.md', '.github/review*.md']),
   discoverLocalContext: z.boolean().optional(),
   extraSkillDirs: z.array(z.string().trim().min(1)).optional(),
+  defaultReviewSkill: ReviewSkillSelectionSchema.optional(),
   minConfidence: z.number().int().min(0).max(100).optional(),
 });
 export type ReviewHubConfig = z.infer<typeof ReviewHubConfigSchema>;

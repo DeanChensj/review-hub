@@ -1,5 +1,6 @@
 import {
   BarChart3,
+  BookOpen,
   ExternalLink,
   Keyboard,
   Monitor,
@@ -20,6 +21,8 @@ interface SettingsMenuProps {
   sseState: 'connecting' | 'connected' | 'disconnected';
   onOpenShortcuts: () => void;
   onOpenStats?: () => void;
+  onOpenReviewSkills?: () => void;
+  defaultSkillLabel?: string;
 }
 
 const THEME_OPTIONS: Array<{
@@ -39,6 +42,8 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
   sseState,
   onOpenShortcuts,
   onOpenStats,
+  onOpenReviewSkills,
+  defaultSkillLabel = 'Auto',
 }) => {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -199,8 +204,26 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
 
           <div className="my-3 border-t border-[var(--rh-border)]" />
 
-          {/* 4. Shortcuts & About */}
+          {/* 4. Review Skills, Stats, Shortcuts & About */}
           <div className="space-y-1.5">
+            {onOpenReviewSkills && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenReviewSkills();
+                }}
+                className="flex w-full items-center justify-between gap-2 rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--rh-text)] transition hover:border-[var(--rh-border-strong)] hover:bg-[var(--rh-surface-hover)]"
+              >
+                <span className="inline-flex shrink-0 items-center gap-1.5">
+                  <BookOpen className="h-3.5 w-3.5 text-[var(--rh-muted)]" />
+                  Review Skills
+                </span>
+                <span className="max-w-[120px] truncate rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--rh-muted)]">
+                  {defaultSkillLabel}
+                </span>
+              </button>
+            )}
             {onOpenStats && (
               <button
                 type="button"

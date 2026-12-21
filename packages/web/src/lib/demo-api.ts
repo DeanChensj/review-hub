@@ -2,7 +2,9 @@ import {
   ActiveJobInfo,
   appendFollowUpToWalkthrough,
   createDemoDataset,
+  DEMO_LOCAL_SKILLS,
   DEMO_MODELS_BY_HARNESS,
+  DEMO_REPO_SKILLS_BY_SLUG,
   DemoDataset,
   DemoPrFixture,
   DraftComment,
@@ -17,6 +19,7 @@ import {
   PublishReviewResult,
   PullRequestDetail,
   ReviewSession,
+  ReviewSkillSelection,
   SessionMessage,
 } from '@review-hub/shared';
 import type {
@@ -24,6 +27,8 @@ import type {
   InboxPullRequest,
   PullRequestBundleResponse,
   ServerStreamEvent,
+  SkillsConfigResponse,
+  TargetSkillsResponse,
 } from './api.js';
 import { APP_VERSION } from './version.js';
 
@@ -31,6 +36,9 @@ interface DemoStoreState {
   dataset: DemoDataset;
   watchedRepos: string[];
   stats: HarnessPrecisionStats[];
+  defaultReviewSkill: ReviewSkillSelection;
+  discoverLocalContext: boolean;
+  extraSkillDirs: string[];
   listeners: Set<(event: ServerStreamEvent) => void>;
 }
 
@@ -43,6 +51,9 @@ function getState(): DemoStoreState {
       dataset,
       watchedRepos: [...dataset.config.watchedRepos],
       stats: dataset.precisionStats.map((s) => ({ ...s })),
+      defaultReviewSkill: dataset.config.defaultReviewSkill ?? { mode: 'auto' },
+      discoverLocalContext: dataset.config.discoverLocalContext ?? true,
+      extraSkillDirs: [...(dataset.config.extraSkillDirs ?? [])],
       listeners: new Set(),
     };
   }
@@ -766,4 +777,75 @@ export async function demoSendLocalChat(): Promise<never> {
 
 export async function demoCreateLocalHumanDraft(): Promise<never> {
   throw new Error('Local repositories are unavailable in static demo mode.');
+}
+
+function buildDemoSkillsConfig(): SkillsConfigResponse {
+  const state = getState();
+  return {
+    defaultReviewSkill: state.defaultReviewSkill,
+    discoverLocalContext: state.discoverLocalContext,
+    extraSkillDirs: [...state.extraSkillDirs],
+    localSkills: state.discoverLocalContext
+      ? DEMO_LOCAL_SKILLS.map((s) => ({ ...s }))
+      : [],
+    builtinSkill: {
+      id: 'review-hub-default',
+      label: 'Review Hub Default',
+      description:
+        'Built-in Karpathy-inspired high-signal rubric with 0–100 confidence calibration.',
+    },
+  };
+}
+
+export async function demoFetchSkillsConfig(): Promise<SkillsConfigResponse> {
+  return buildDemoSkillsConfig();
+}
+
+export async function demoUpdateSkillsConfig(patch: {
+  defaultReviewSkill?: ReviewSkillSelection;
+  discoverLocalContext?: boolean;
+  extraSkillDirs?: string[];
+}): Promise<SkillsConfigResponse> {
+  const state = getState();
+  if (patch.defaultReviewSkill !== undefined) {
+    state.defaultReviewSkill = patch.defaultReviewSkill;
+  }
+  if (patch.discoverLocalContext !== undefined) {
+    state.discoverLocalContext = patch.discoverLocalContext;
+  }
+  if (patch.extraSkillDirs !== undefined) {
+    state.extraSkillDirs = [...patch.extraSkillDirs];
+  }
+  return buildDemoSkillsConfig();
+}
+
+export async function demoFetchPrSkills(
+  owner: string,
+  repo: string,
+  _number: number,
+): Promise<TargetSkillsResponse> {
+  const state = getState();
+  const repoSkills = (DEMO_REPO_SKILLS_BY_SLUG[`${owner}/${repo}`] ?? []).map(
+    (s) => ({ ...s }),
+  );
+  return {
+    defaultReviewSkill: state.defaultReviewSkill,
+    localSkills: state.discoverLocalContext
+      ? DEMO_LOCAL_SKILLS.map((s) => ({ ...s }))
+      : [],
+    repoSkills,
+    repoScanSource: repoSkills.length > 0 ? 'forge' : 'none',
+  };
+}
+
+export async function demoFetchLocalTargetSkills(): Promise<TargetSkillsResponse> {
+  const state = getState();
+  return {
+    defaultReviewSkill: state.defaultReviewSkill,
+    localSkills: state.discoverLocalContext
+      ? DEMO_LOCAL_SKILLS.map((s) => ({ ...s }))
+      : [],
+    repoSkills: [],
+    repoScanSource: 'none',
+  };
 }

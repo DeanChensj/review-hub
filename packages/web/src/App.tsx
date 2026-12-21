@@ -25,6 +25,7 @@ import { PrivateStickyBar } from './components/PrivateStickyBar.js';
 import { PublishModal } from './components/PublishModal.js';
 import { ReviewInbox } from './components/ReviewInbox.js';
 import { ReviewReportView } from './components/ReviewReportView.js';
+import { ReviewSkillsModal } from './components/ReviewSkillsModal.js';
 import { SettingsMenu } from './components/SettingsMenu.js';
 import { ShortcutsModal } from './components/ShortcutsModal.js';
 import { SplitView } from './components/SplitView.js';
@@ -334,6 +335,11 @@ export function App() {
             sseState={hub.sseState}
             onOpenShortcuts={() => hub.setShowShortcuts(true)}
             onOpenStats={() => hub.setShowPrecisionStats(true)}
+            onOpenReviewSkills={() => {
+              void hub.loadSkillsConfig();
+              hub.setShowReviewSkillsModal(true);
+            }}
+            defaultSkillLabel={hub.defaultSkillLabel}
           />
         </div>
       </header>
@@ -582,6 +588,20 @@ export function App() {
               canRunReview={!(localBundle && localBundle.target.changedFiles === 0)}
               reviewFocus={hub.reviewFocus}
               onChangeReviewFocus={hub.handleChangeReviewFocus}
+              reviewSkill={hub.activeReviewSkill}
+              globalDefaultReviewSkill={hub.globalDefaultReviewSkill}
+              onChangeReviewSkill={hub.handleChangeReviewSkill}
+              localSkills={hub.activeLocalSkills}
+              repoSkills={hub.activeRepoSkills}
+              repoScanSource={hub.activeRepoScanSource}
+              skillsLoading={hub.activeSkillsLoading}
+              skillsError={hub.activeSkillsError}
+              onEnsureTargetSkills={() => void hub.ensureTargetSkillsLoaded()}
+              onRefreshTargetSkills={hub.handleRefreshTargetSkills}
+              onOpenManageSkills={() => {
+                void hub.loadSkillsConfig();
+                hub.setShowReviewSkillsModal(true);
+              }}
               onCancelReview={hub.handleCancelActive}
               onRunCrossCheck={hub.handleRunCrossCheck}
               canCopyReport={Boolean(
@@ -614,6 +634,20 @@ export function App() {
                   onRunReview={hub.handleRunReview}
                   reviewFocus={hub.reviewFocus}
                   onChangeReviewFocus={hub.handleChangeReviewFocus}
+                  reviewSkill={hub.activeReviewSkill}
+                  globalDefaultReviewSkill={hub.globalDefaultReviewSkill}
+                  onChangeReviewSkill={hub.handleChangeReviewSkill}
+                  localSkills={hub.activeLocalSkills}
+                  repoSkills={hub.activeRepoSkills}
+                  repoScanSource={hub.activeRepoScanSource}
+                  skillsLoading={hub.activeSkillsLoading}
+                  skillsError={hub.activeSkillsError}
+                  onEnsureTargetSkills={() => void hub.ensureTargetSkillsLoaded()}
+                  onRefreshTargetSkills={hub.handleRefreshTargetSkills}
+                  onOpenManageSkills={() => {
+                    void hub.loadSkillsConfig();
+                    hub.setShowReviewSkillsModal(true);
+                  }}
                   onVerifyFixes={hub.handleVerifyFixes}
                   onRetryWithHarness={hub.handleRetryWithHarness}
                   streamingText={hub.streamingText}
@@ -814,6 +848,17 @@ export function App() {
           onClose={() => hub.setPublishMode(null)}
           onConfirmPending={hub.handleConfirmPending}
           onConfirmPublish={hub.handleConfirmPublish}
+        />
+      )}
+
+      {hub.showReviewSkillsModal && (
+        <ReviewSkillsModal
+          config={hub.skillsConfig}
+          loading={hub.skillsConfigLoading}
+          error={hub.skillsConfigError}
+          onRefresh={hub.loadSkillsConfig}
+          onSaveConfig={hub.handleUpdateSkillsConfig}
+          onClose={() => hub.setShowReviewSkillsModal(false)}
         />
       )}
 

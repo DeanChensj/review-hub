@@ -117,5 +117,11 @@ export interface ForgeProvider {
 
   resolveReviewThread(threadId: string): Promise<void>;
 
+  listRepoSkillPaths?(
+    owner: string,
+    repo: string,
+    ref: string,
+  ): Promise<string[]>;
+
   parsePrUrl(urlOrRef: string): ParsedPrReference | null;
 }

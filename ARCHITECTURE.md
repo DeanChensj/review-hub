@@ -40,7 +40,8 @@ packages/
 │   │   ├── health.ts           # `/api/health` (incl. `activeJobs`), `/api/jobs`, `/api/stats/precision`, `/api/harnesses/:id/models`
 │   │   ├── inbox.ts            # `/api/inbox`, watched-repos, resolve-pr, batch-review
 │   │   ├── prs.ts              # `/api/prs/:owner/:repo/:number` (incl. `worktreePath`), `/report.html` + capabilities/star/review/chat/crosscheck/verify-fixes/publish
-│   │   ├── local.ts            # `/api/local/targets`, `/api/local/repos`, `/report.html`, local review/chat/crosscheck/verify-fixes
+│   │   ├── skills.ts           # `/api/skills`, `/api/skills/config`, `/api/prs/:owner/:repo/:number/skills` (global default, extra dirs, worktree/linked/forge repo skill scan)
+│   │   ├── local.ts            # `/api/local/targets`, `/api/local/repos`, `/skills`, `/report.html`, local review/chat/crosscheck/verify-fixes
 │   │   ├── sessions.ts         # `/api/sessions/:id/followup` (`409` if harness mismatched), `/cancel`, `/api/jobs/:id/cancel`
 │   │   └── drafts.ts           # Draft comment CRUD (`/api/prs/.../drafts`, `/api/drafts/:id`)
 │   ├── local/
@@ -92,14 +93,17 @@ packages/
     │   ├── confidence.ts       # Confidence badge color mapping (`>=90`, `80–89`, `<80`)
     │   ├── export-html.ts      # Web HTML report exporter (pre-renders Mermaid SVGs, opens tab / downloads `.html`)
     │   ├── report.ts           # Re-exports shared walkthrough header normalization
+    │   ├── review-skill.ts     # Pure helpers for review skill selection, encoding, labels, and catalog partitioning
     │   ├── syntax.ts           # Zero-dependency line tokenizer & word-diff/syntax merger
     │   └── tool-trace.ts       # Collapsible 1-line tool/permission trace formatter
     └── components/
         ├── ReviewInbox.tsx     # Pure collapsible PR & Local workspace queue sidebar (incl. truncation banner & Load more)
         ├── inbox/              # `InboxTriageBar` (human turn-taking pills `Needs Review`/`Waiting`/`Approved`/`All`, structured search, `Verdict`/`Size` filters, view/watched-repos popover, open/refresh), `EmptyResultGuard`, `InboxLocalCard`, `InboxPrCard` (size, age, stack badge, `Approved` & `AI:` badges)
         ├── TargetDetailHeader.tsx # Calm 2-row PR/Local triage header (size, `Conflict` & clickable failed CI checks, metadata strip, session copy, Star)
-        ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, HTML export menu, Copy report, Local context pill, single Engine/Model/Pre-Review Focus/Compare popover, Run Review / Verify Fixes
+        ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, HTML export menu, Copy report, Local context pill, single Engine/Model/Review Skill/Pre-Review Focus/Compare popover, Run Review / Verify Fixes
         ├── ModelSelector.tsx   # Lazy-loaded native model select with L2 Custom model fallback
+        ├── ReviewSkillSelector.tsx # Reusable local/repo review skill selector with custom path & built-in rubric toggle
+        ├── ReviewSkillsModal.tsx   # Global Review Skills settings modal (default skill, extraSkillDirs, discovered local skills)
         ├── ReviewReportView.tsx# Persistent failure recovery banner (`Retry` / `Switch Engine`), verdict/risk/Delta cards, Cross-Check consensus, merged context/tool-trace inline strip, Action Plan w/ severity-first sorting & filters
         ├── ConversationTurnRail.tsx # Floating right-edge conversation turn progress tick rail (`N/M`) with hover mini-TOC popover
         ├── RichMarkdown.tsx    # Safe Markdown + themed Mermaid diagram cards (Before/After side-by-side palette) with Expand zoom/pan lightbox, Source & Copy toolbar
@@ -150,7 +154,7 @@ flowchart LR
    - Streams `text_delta`, `tool_call`, `permission_request`, `session_id`, `done`, and `error` events over SSE (`/api/events`).
    - Persists compact `toolTrace` entries alongside the session for collapsible post-review inspection.
 5. **Structured Output Parsing & Confidence Gate (`action-plan.ts`, `default-review-skill.ts`)**:
-   - Every initial review injects the built-in Karpathy-inspired high-signal rubric (`DEFAULT_REVIEW_RUBRIC_PROMPT`, automatically deferred when `~/.review-hub/REVIEW.md` is present), automatically adapts walkthrough depth via `classifyReviewProfile()` (`compact` for small/docs-only diffs, `standard` for typical PRs, `deep` with `Suggested Reading Order` for large or sensitive-path PRs), and ends with a fenced ```` ```json:review_action_plan ```` block containing `verdict`, `risk`, `summary`, `draft_comments` (with optional integer `confidence` `0–100`), and optional `resolve_thread_ids`. Initial review and Cross-Check endpoints (`/review`, `/crosscheck`) also accept an optional `focus` string (≤ 2000 chars) injected as trusted `## Reviewer Focus Instructions`.
+   - Every initial review injects the built-in Karpathy-inspired high-signal rubric (`DEFAULT_REVIEW_RUBRIC_PROMPT`, automatically deferred when `~/.review-hub/REVIEW.md` is present or when an explicit `reviewSkill` is selected without `includeBuiltinRubric`), automatically adapts walkthrough depth via `classifyReviewProfile()` (`compact` for small/docs-only diffs, `standard` for typical PRs, `deep` with `Suggested Reading Order` for large or sensitive-path PRs), and ends with a fenced ```` ```json:review_action_plan ```` block containing `verdict`, `risk`, `summary`, `draft_comments` (with optional integer `confidence` `0–100`), and optional `resolve_thread_ids`. Initial review and Cross-Check endpoints (`/review`, `/crosscheck`) also accept an optional `focus` string (≤ 2000 chars) injected as trusted `## Reviewer Focus Instructions` and an optional `reviewSkill` (`auto` | `builtin` | `{ mode: 'skill', source: 'local' | 'repo', path, includeBuiltinRubric? }`), backed by `defaultReviewSkill` in `~/.review-hub/config.json`.
    - `parseReviewActionPlan()` normalizes confidence values (`0–1` decimals or numeric strings), filters out findings explicitly scored below `minConfidence` (default `DEFAULT_MIN_CONFIDENCE = 80`, configurable in `~/.review-hub/config.json`), and preserves comments that omit `confidence`.
    - Follow-up and direct PR chat (`POST /api/prs/:owner/:repo/:number/chat`, `mode: 'chat'`, resuming via `POST /api/sessions/:id/followup`) ask the agent to emit `json:review_action_plan` **only** when findings, verdict, or risk actually change; plain-prose answers preserve the existing action plan, drafts, and `lastReviewedSha` / PR state.
    - Uses a string/escape-aware character state machine rather than a naive regex so embedded triple-backtick code fences inside a comment's JSON string never terminate extraction early.
@@ -224,10 +228,10 @@ All agent integrations implement `HarnessDriver` (`startSession` + optional `sen
 
 ```bash
 review-hub serve [--port 4317] [--no-open]   # Start localhost daemon + cockpit UI (auto-discovers git cwd)
-review-hub local [path] [--branch|--uncommitted|--staged] [--base <ref>] [--cli] [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open]
+review-hub local [path] [--branch|--uncommitted|--staged] [--base <ref>] [--cli] [--harness <id>] [--model <id>] [--skill <spec>] [--keep-default-rubric] [--html [path]] [--html-out <path>] [--open]
 review-hub doctor                            # Verify gh auth, node:sqlite, harnesses, and local review skills/agent MDs
 review-hub inbox [--limit <n>]               # List open GitHub PR review requests in terminal
-review-hub pr <url|owner/repo#num> [opts]    # Run single-PR review (--harness, --model, --html [path], --html-out <path>, --open)
+review-hub pr <url|owner/repo#num> [opts]    # Run single-PR review (--harness, --model, --skill, --keep-default-rubric, --html [path], --html-out <path>, --open)
 review-hub verify <url|owner/repo#num>       # Run Delta Verify Fixes (--base <sha>, --harness, --model, --html [path], --html-out <path>, --open)
 review-hub skill [--init] [--force]          # Print or initialize default ~/.review-hub/REVIEW.md rubric
 review-hub stats                             # Print local per-harness acceptance precision table

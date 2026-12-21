@@ -1,6 +1,9 @@
 import type {
   HarnessInfo,
   HarnessModelOption,
+  RepoSkillScanSource,
+  ReviewSkillCatalogItem,
+  ReviewSkillSelection,
   ReviewVerdict,
 } from '@review-hub/shared';
 import {
@@ -24,7 +27,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { formatReviewSkillShortLabel } from '../lib/review-skill.js';
 import { ModelSelector } from './ModelSelector.js';
+import { ReviewSkillSelector } from './ReviewSkillSelector.js';
 
 export type StageTab = 'report' | 'files' | 'conversation';
 
@@ -60,6 +65,17 @@ interface HarnessToolbarProps {
   canRunReview?: boolean;
   reviewFocus?: string;
   onChangeReviewFocus?: (value: string) => void;
+  reviewSkill?: ReviewSkillSelection;
+  globalDefaultReviewSkill?: ReviewSkillSelection;
+  onChangeReviewSkill?: (next: ReviewSkillSelection) => void;
+  localSkills?: ReviewSkillCatalogItem[];
+  repoSkills?: ReviewSkillCatalogItem[];
+  repoScanSource?: RepoSkillScanSource;
+  skillsLoading?: boolean;
+  skillsError?: string | null;
+  onEnsureTargetSkills?: () => void;
+  onRefreshTargetSkills?: () => void;
+  onOpenManageSkills?: () => void;
   onCancelReview: () => Promise<void>;
   onRunCrossCheck: (harnessIds: string[]) => Promise<void>;
   canCopyReport?: boolean;
@@ -113,6 +129,17 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   canRunReview = true,
   reviewFocus = '',
   onChangeReviewFocus,
+  reviewSkill = { mode: 'auto' },
+  globalDefaultReviewSkill,
+  onChangeReviewSkill,
+  localSkills = [],
+  repoSkills = [],
+  repoScanSource = 'none',
+  skillsLoading = false,
+  skillsError = null,
+  onEnsureTargetSkills,
+  onRefreshTargetSkills,
+  onOpenManageSkills,
   onCancelReview,
   onRunCrossCheck,
   canCopyReport = false,
@@ -164,6 +191,11 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
       setPickedHarnesses([]);
     }
   }, [menuOpen]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    onEnsureTargetSkills?.();
+  }, [menuOpen, onEnsureTargetSkills]);
 
   useEffect(() => {
     if (!menuOpen || !effectiveHarnessAvailable) return;
@@ -246,12 +278,22 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   const focusHint = trimmedFocus
     ? ` · Focus: ${trimmedFocus.slice(0, 60)}${trimmedFocus.length > 60 ? '...' : ''}`
     : '';
+  const allSkillsCatalog = useMemo(
+    () => [...repoSkills, ...localSkills],
+    [repoSkills, localSkills],
+  );
+  const activeSkillShortLabel = useMemo(
+    () => formatReviewSkillShortLabel(reviewSkill, allSkillsCatalog),
+    [reviewSkill, allSkillsCatalog],
+  );
+  const hasCustomSkill = reviewSkill.mode !== 'auto';
+  const skillHint = hasCustomSkill ? ` · Skill: ${activeSkillShortLabel}` : '';
   const runReviewTitle = runModelLabel
-    ? `Run review with ${selectedHarnessId} · ${runModelLabel}${focusHint}`
-    : `Run review with ${selectedHarnessId}${focusHint}`;
+    ? `Run review with ${selectedHarnessId} · ${runModelLabel}${skillHint}${focusHint}`
+    : `Run review with ${selectedHarnessId}${skillHint}${focusHint}`;
   const rerunReviewTitle = runModelLabel
-    ? `Start a fresh review session with ${selectedHarnessId} · ${runModelLabel}${focusHint}`
-    : `Start a fresh review session with ${selectedHarnessId}${focusHint}`;
+    ? `Start a fresh review session with ${selectedHarnessId} · ${runModelLabel}${skillHint}${focusHint}`
+    : `Start a fresh review session with ${selectedHarnessId}${skillHint}${focusHint}`;
 
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border)] bg-[var(--rh-surface)] px-2.5 sm:px-3 @[1100px]:px-6">
@@ -507,9 +549,14 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                   ? `${effectivePopoverHarnessId} · ${selectedModelLabel}`
                   : effectivePopoverHarnessId}
               </span>
-              {trimmedFocus && (
+              {(trimmedFocus || hasCustomSkill) && (
                 <span
-                  title={`Custom review focus active: ${trimmedFocus}`}
+                  title={[
+                    hasCustomSkill ? `Review skill: ${activeSkillShortLabel}` : '',
+                    trimmedFocus ? `Custom review focus: ${trimmedFocus}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                   className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--rh-accent)]"
                 />
               )}
@@ -687,6 +734,30 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                     error={modelsError}
                     onRefresh={onRefreshModels}
                   />
+
+                  {onChangeReviewSkill && (
+                    <ReviewSkillSelector
+                      idPrefix="rh-toolbar-skill"
+                      value={reviewSkill}
+                      onChange={onChangeReviewSkill}
+                      globalDefault={globalDefaultReviewSkill}
+                      localSkills={localSkills}
+                      repoSkills={repoSkills}
+                      repoScanSource={repoScanSource}
+                      loading={skillsLoading}
+                      error={skillsError}
+                      onRefresh={onRefreshTargetSkills}
+                      onManageSkills={
+                        onOpenManageSkills
+                          ? () => {
+                              setMenuOpen(false);
+                              onOpenManageSkills();
+                            }
+                          : undefined
+                      }
+                      compact
+                    />
+                  )}
 
                   {onChangeReviewFocus && (
                     <div>

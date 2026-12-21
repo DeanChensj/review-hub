@@ -46,6 +46,7 @@ export interface RouteContext {
   harnesses: HarnessRegistry;
   config: ReviewHubConfig;
   configHomeDir?: string;
+  userHomeDir?: string;
   shutdownSignal?: AbortSignal;
   runner: ReviewRunner;
   deltaVerifier: DeltaVerifier;
@@ -53,6 +54,7 @@ export interface RouteContext {
   localGit: LocalGitSource;
   initialLocalPaths: string[];
   localWorkspacePaths: Map<string, string>;
+  repoSkillCache: Map<string, { paths: string[]; fetchedAt: number }>;
   broadcast: (event: StreamEvent | Record<string, unknown>) => void;
 }
 

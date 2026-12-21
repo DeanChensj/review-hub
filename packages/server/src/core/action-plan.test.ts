@@ -1029,4 +1029,75 @@ describe('action-plan parser & prompt builder', () => {
     expect(parseConfs(['1%', 90])).toEqual([1, 90]);
     expect(parseConfs(['1%', 0.9])).toEqual([1, 90]);
   });
+
+  it('respects explicit rules.includeDefaultRubric override in buildInitialReviewPrompt', () => {
+    const basePr = {
+      id: 'github:acme/app#42',
+      forge: 'github' as const,
+      owner: 'acme',
+      repo: 'app',
+      number: 42,
+      title: 'Explicit skill test',
+      url: 'https://github.com/acme/app/pull/42',
+      state: 'OPEN' as const,
+      isDraft: false,
+      author: { login: 'alice' },
+      baseRef: 'main',
+      headRef: 'feat/skill',
+      baseSha: '1111111',
+      headSha: '2222222',
+      additions: 2,
+      deletions: 1,
+      changedFiles: 1,
+      ciStatus: 'SUCCESS' as const,
+      reviewState: 'NONE' as const,
+      createdAt: '2026-12-17T00:00:00Z',
+      updatedAt: '2026-12-17T00:00:00Z',
+      labels: [],
+      body: '',
+      nodeId: 'PR_42',
+      commitsCount: 1,
+    };
+    const baseDiff = {
+      prId: 'github:acme/app#42',
+      baseSha: '1111111',
+      headSha: '2222222',
+      rawDiff: '+const a = 1;',
+      files: [],
+    };
+
+    const withoutBuiltin = buildInitialReviewPrompt({
+      pr: basePr,
+      diff: baseDiff,
+      threads: [],
+      rules: {
+        files: [
+          {
+            relativePath: '.claude/skills/custom/SKILL.md',
+            content: 'Use custom security rubric.',
+            truncated: false,
+            source: 'repo',
+            kind: 'skill',
+            reason: 'selected review skill',
+          },
+        ],
+        combinedPromptSection: '## Review Skills & Playbooks\nUse custom security rubric.',
+        includeDefaultRubric: false,
+      },
+    });
+    expect(withoutBuiltin).not.toContain('## Default Review Rubric (Karpathy Principles & Evidence Gate)');
+    expect(withoutBuiltin).toContain('Use custom security rubric.');
+
+    const withBuiltin = buildInitialReviewPrompt({
+      pr: basePr,
+      diff: baseDiff,
+      threads: [],
+      rules: {
+        files: [],
+        combinedPromptSection: '',
+        includeDefaultRubric: true,
+      },
+    });
+    expect(withBuiltin).toContain('## Default Review Rubric (Karpathy Principles & Evidence Gate)');
+  });
 });

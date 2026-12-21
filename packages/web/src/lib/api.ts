@@ -13,9 +13,12 @@ import type {
   PullRequestDetail,
   PullRequestDiff,
   PullRequestSummary,
+  RepoSkillScanSource,
   ReviewCapabilities,
   ReviewHubConfig,
   ReviewSession,
+  ReviewSkillCatalogItem,
+  ReviewSkillSelection,
   ReviewThread,
   SessionMessage,
   StreamEvent,
@@ -187,6 +190,64 @@ export function fetchHarnessModels(
   );
 }
 
+export interface SkillsConfigResponse {
+  defaultReviewSkill: ReviewSkillSelection;
+  discoverLocalContext: boolean;
+  extraSkillDirs: string[];
+  localSkills: ReviewSkillCatalogItem[];
+  builtinSkill: {
+    id: string;
+    label: string;
+    description: string;
+  };
+}
+
+export interface TargetSkillsResponse {
+  defaultReviewSkill: ReviewSkillSelection;
+  localSkills: ReviewSkillCatalogItem[];
+  repoSkills: ReviewSkillCatalogItem[];
+  repoScanSource: RepoSkillScanSource;
+}
+
+export function fetchSkillsConfig(): Promise<SkillsConfigResponse> {
+  if (isStaticDemoMode()) return demoApi.demoFetchSkillsConfig();
+  return apiRequest<SkillsConfigResponse>('/api/skills');
+}
+
+export function updateSkillsConfig(patch: {
+  defaultReviewSkill?: ReviewSkillSelection;
+  discoverLocalContext?: boolean;
+  extraSkillDirs?: string[];
+}): Promise<SkillsConfigResponse> {
+  if (isStaticDemoMode()) return demoApi.demoUpdateSkillsConfig(patch);
+  return apiRequest<SkillsConfigResponse>('/api/skills/config', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+}
+
+export function fetchPrSkills(
+  owner: string,
+  repo: string,
+  number: number,
+  opts: { refresh?: boolean } = {},
+): Promise<TargetSkillsResponse> {
+  if (isStaticDemoMode()) return demoApi.demoFetchPrSkills(owner, repo, number);
+  const qs = opts.refresh ? '?refresh=1' : '';
+  return apiRequest<TargetSkillsResponse>(
+    `/api/prs/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}/skills${qs}`,
+  );
+}
+
+export function fetchLocalTargetSkills(
+  workspaceId: string,
+): Promise<TargetSkillsResponse> {
+  if (isStaticDemoMode()) return demoApi.demoFetchLocalTargetSkills();
+  return apiRequest<TargetSkillsResponse>(
+    `/api/local/targets/${encodeURIComponent(workspaceId)}/skills`,
+  );
+}
+
 export function fetchInbox(
   limit = 30,
   scope: InboxScope = 'all',
@@ -279,6 +340,7 @@ export function triggerLocalReview(
     harnessId?: string;
     model?: string;
     focus?: string;
+    reviewSkill?: ReviewSkillSelection;
   },
 ): Promise<{ started: boolean; jobId: string; prId: string }> {
   if (isStaticDemoMode()) return demoApi.demoTriggerLocalReview();
@@ -320,6 +382,7 @@ export function triggerLocalCrossCheck(
     model?: string;
     models?: Record<string, string>;
     focus?: string;
+    reviewSkill?: ReviewSkillSelection;
   },
 ): Promise<{ started: boolean; jobId: string; prId: string; harnessIds: string[] }> {
   if (isStaticDemoMode()) return demoApi.demoTriggerLocalCrossCheck();
@@ -411,6 +474,7 @@ export function triggerBatchReview(input: {
   prs: Array<{ owner: string; repo: string; number: number }>;
   harnessId?: string;
   model?: string;
+  reviewSkill?: ReviewSkillSelection;
 }): Promise<{ started: boolean; batchId: string; count: number }> {
   if (isStaticDemoMode()) return demoApi.demoTriggerBatchReview(input);
   return apiRequest('/api/inbox/batch-review', {
@@ -450,7 +514,12 @@ export function triggerPrReview(
   owner: string,
   repo: string,
   number: number,
-  input: { harnessId?: string; model?: string; focus?: string },
+  input: {
+    harnessId?: string;
+    model?: string;
+    focus?: string;
+    reviewSkill?: ReviewSkillSelection;
+  },
 ): Promise<{ started: boolean; jobId: string; prId: string }> {
   if (isStaticDemoMode()) return demoApi.demoTriggerPrReview(owner, repo, number, input);
   return apiRequest(
@@ -500,6 +569,7 @@ export function triggerCrossCheck(
     model?: string;
     models?: Record<string, string>;
     focus?: string;
+    reviewSkill?: ReviewSkillSelection;
   },
 ): Promise<{ started: boolean; jobId: string; prId: string; harnessIds: string[] }> {
   if (isStaticDemoMode()) return demoApi.demoTriggerCrossCheck(owner, repo, number, input);

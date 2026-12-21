@@ -7,10 +7,16 @@ import {
   LocalWorkspaceTarget,
   renderHtmlReviewReport,
   ReviewCapabilities,
+  ReviewSkillSelection,
+  ReviewSkillSelectionSchema,
 } from '@review-hub/shared';
 import { z } from 'zod';
 import { saveConfig } from '../config.js';
 import { computeDeltaStatus, shasMatch } from '../core/delta.js';
+import {
+  assertSafeRepoRelativeSkillPath,
+  listAvailableReviewSkills,
+} from '../core/rules.js';
 import { assertValidGitRef, computeWorkspaceId } from '../local/git.js';
 import {
   assertNoActiveReviewJob,
@@ -56,6 +62,7 @@ const LocalReviewBodySchema = z.object({
   harnessId: z.string().optional(),
   model: z.string().optional(),
   focus: z.string().trim().max(2000).optional(),
+  reviewSkill: ReviewSkillSelectionSchema.optional(),
 });
 
 const LocalVerifyBodySchema = z.object({
@@ -72,7 +79,21 @@ const LocalCrossCheckBodySchema = z.object({
   model: z.string().optional(),
   models: z.record(z.string(), z.string().trim().min(1)).optional(),
   focus: z.string().trim().max(2000).optional(),
+  reviewSkill: ReviewSkillSelectionSchema.optional(),
 });
+
+function validateLocalReviewSkillSyntax(selection?: ReviewSkillSelection): void {
+  if (!selection || selection.mode !== 'skill') return;
+  if (selection.source === 'repo') {
+    try {
+      assertSafeRepoRelativeSkillPath(selection.path);
+    } catch (err) {
+      throw new HttpError(400, err instanceof Error ? err.message : String(err));
+    }
+  } else if (selection.path.includes('\0') || !selection.path.trim()) {
+    throw new HttpError(400, 'Invalid local review skill path');
+  }
+}
 
 const LocalChatBodySchema = z.object({
   mode: LocalDiffModeSchema.optional(),
@@ -299,6 +320,25 @@ export async function handleLocalRoutes(
     return true;
   }
 
+  const skillsMatch = /^\/api\/local\/targets\/([^/]+)\/skills$/.exec(pathname);
+  if (method === 'GET' && skillsMatch?.[1]) {
+    const repoPath = await resolveWorkspacePath(ctx, skillsMatch[1]);
+    const listed = await listAvailableReviewSkills({
+      worktreePath: repoPath,
+      userHomeDir: ctx.userHomeDir,
+      reviewHubHomeDir: ctx.configHomeDir,
+      extraSkillDirs: ctx.config.extraSkillDirs,
+      includeUserLocal: ctx.config.discoverLocalContext !== false,
+    });
+    sendJson(res, 200, {
+      defaultReviewSkill: ctx.config.defaultReviewSkill ?? { mode: 'auto' as const },
+      localSkills: listed.localSkills,
+      repoSkills: listed.repoSkills,
+      repoScanSource: 'local_workspace',
+    });
+    return true;
+  }
+
   const reportMatch = /^\/api\/local\/targets\/([^/]+)\/report\.html$/.exec(
     pathname,
   );
@@ -435,6 +475,7 @@ export async function handleLocalRoutes(
 
   if (action === 'review') {
     const body = LocalReviewBodySchema.parse(await readJsonBody(req));
+    validateLocalReviewSkillSyntax(body.reviewSkill);
     const baseRef = parseBaseParam(body.base);
     const { target, diff } = await inspectWorktreeOr400(ctx, repoPath, {
       mode: body.mode,
@@ -462,6 +503,7 @@ export async function handleLocalRoutes(
         harnessId: body.harnessId,
         model: body.model,
         focus: body.focus || undefined,
+        reviewSkill: body.reviewSkill,
         signal: controller.signal,
         onEvent,
       });
@@ -527,6 +569,7 @@ export async function handleLocalRoutes(
 
   if (action === 'crosscheck') {
     const body = LocalCrossCheckBodySchema.parse(await readJsonBody(req));
+    validateLocalReviewSkillSyntax(body.reviewSkill);
     const baseRef = parseBaseParam(body.base);
     const { target, diff } = await inspectWorktreeOr400(ctx, repoPath, {
       mode: body.mode,
@@ -555,6 +598,7 @@ export async function handleLocalRoutes(
         model: body.model,
         models: body.models,
         focus: body.focus || undefined,
+        reviewSkill: body.reviewSkill,
         signal: controller.signal,
         onEvent,
       });

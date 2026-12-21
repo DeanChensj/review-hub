@@ -13,6 +13,7 @@ import {
   ReviewPerspective,
   ReviewSession,
   ReviewSessionMode,
+  ReviewSkillSelection,
   ReviewThread,
   ReviewVerdict,
   RiskLevel,
@@ -79,6 +80,7 @@ export interface RunPrReviewOptions {
   model?: string;
   perspective?: ReviewPerspective;
   focus?: string;
+  reviewSkill?: ReviewSkillSelection;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
   mode?: ReviewSessionMode;
@@ -92,6 +94,7 @@ export interface RunLocalReviewOptions {
   harnessId?: string;
   model?: string;
   focus?: string;
+  reviewSkill?: ReviewSkillSelection;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
   mode?: ReviewSessionMode;
@@ -108,6 +111,7 @@ export interface CrossCheckPullRequestOptions {
   models?: Record<string, string>;
   perspective?: ReviewPerspective;
   focus?: string;
+  reviewSkill?: ReviewSkillSelection;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
 }
@@ -119,6 +123,7 @@ export interface CrossCheckLocalTargetOptions {
   model?: string;
   models?: Record<string, string>;
   focus?: string;
+  reviewSkill?: ReviewSkillSelection;
   signal?: AbortSignal;
   onEvent?: (event: StreamEvent) => void;
 }
@@ -344,6 +349,7 @@ export class ReviewRunner {
     owner: string;
     repo: string;
     number: number;
+    reviewSkill?: ReviewSkillSelection;
   }): Promise<PreparedPrContext> {
     const pr = await this.forge.getPullRequest(
       opts.owner,
@@ -379,6 +385,7 @@ export class ReviewRunner {
       userHomeDir: this.userHomeDir,
       reviewHubHomeDir: this.reviewHubHomeDir,
       extraSkillDirs: this.config.extraSkillDirs,
+      reviewSkill: opts.reviewSkill ?? this.config.defaultReviewSkill,
     });
 
     return {
@@ -393,7 +400,7 @@ export class ReviewRunner {
   private async prepareLocalContext(
     target: LocalWorkspaceTarget,
     diff: PullRequestDiff,
-    opts: { allowEmptyDiff?: boolean } = {},
+    opts: { allowEmptyDiff?: boolean; reviewSkill?: ReviewSkillSelection } = {},
   ): Promise<PreparedReviewContext> {
     if (!opts.allowEmptyDiff && diff.files.length === 0) {
       throw new Error('No local changes to review');
@@ -407,6 +414,7 @@ export class ReviewRunner {
       userHomeDir: this.userHomeDir,
       reviewHubHomeDir: this.reviewHubHomeDir,
       extraSkillDirs: this.config.extraSkillDirs,
+      reviewSkill: opts.reviewSkill ?? this.config.defaultReviewSkill,
     });
 
     return {
@@ -594,6 +602,7 @@ export class ReviewRunner {
         owner: opts.owner,
         repo: opts.repo,
         number: opts.number,
+        reviewSkill: opts.reviewSkill,
       }));
     const ctx: PreparedReviewContext = {
       target: prToPromptTarget(prCtx.pr),
@@ -623,7 +632,9 @@ export class ReviewRunner {
     await this.resolveDriver(opts.harnessId);
     const ctx =
       opts.preparedContext ??
-      (await this.prepareLocalContext(opts.target, opts.diff));
+      (await this.prepareLocalContext(opts.target, opts.diff, {
+        reviewSkill: opts.reviewSkill,
+      }));
     const res = await this.runReviewContext(ctx, opts);
     return {
       target: opts.target,
@@ -1032,6 +1043,7 @@ export class ReviewRunner {
       owner: opts.owner,
       repo: opts.repo,
       number: opts.number,
+      reviewSkill: opts.reviewSkill,
     });
     const ctx: PreparedReviewContext = {
       target: prToPromptTarget(prCtx.pr),
@@ -1059,7 +1071,9 @@ export class ReviewRunner {
     }
     await Promise.all(uniqueHarnesses.map((id) => this.resolveDriver(id)));
 
-    const ctx = await this.prepareLocalContext(opts.target, opts.diff);
+    const ctx = await this.prepareLocalContext(opts.target, opts.diff, {
+      reviewSkill: opts.reviewSkill,
+    });
     return this.crossCheckContext(ctx, opts);
   }
 

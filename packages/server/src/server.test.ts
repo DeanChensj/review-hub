@@ -33,6 +33,7 @@ describe('ReviewHubServer', () => {
   let inboxCallOpts: ListReviewRequestsOptions[] = [];
   let modelFetchCalls = 0;
   let recordedModelsByHarness: Record<string, string | undefined> = {};
+  let recordedPromptByHarness: Record<string, string | undefined> = {};
   let prReviewStateOverride: 'NONE' | 'CHANGES_REQUESTED' | null = null;
   let prViewerReviewedShaOverride: string | undefined;
   let prViewerPendingReviewOverride: ViewerPendingReviewInfo | undefined;
@@ -68,6 +69,7 @@ describe('ReviewHubServer', () => {
     inboxCallOpts = [];
     modelFetchCalls = 0;
     recordedModelsByHarness = {};
+    recordedPromptByHarness = {};
     prReviewStateOverride = null;
     prViewerReviewedShaOverride = undefined;
     prViewerPendingReviewOverride = undefined;
@@ -234,6 +236,7 @@ describe('ReviewHubServer', () => {
       },
       async *startSession(opts): AsyncIterable<HarnessEvent> {
         recordedModelsByHarness.agy = opts.model;
+        recordedPromptByHarness.agy = opts.prompt;
         yield { type: 'session_id', sessionId: 'ext-srv-1' };
         yield {
           type: 'text_delta',
@@ -304,6 +307,7 @@ describe('ReviewHubServer', () => {
         discoverLocalContext: false,
       },
       configHomeDir: path.join(tmpRoot, 'rh-home'),
+      userHomeDir: path.join(tmpRoot, 'user-home'),
       port: 0,
       token: 'test-session-token-1234',
       staticDir,
@@ -1671,5 +1675,177 @@ describe('ReviewHubServer', () => {
 
     await server.close();
     expect(signal?.aborted).toBe(true);
+  });
+
+  it('supports listing, configuring, validating, and applying local/repo review skills', async () => {
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    // Add a repo skill and commit it so PR worktree contains it
+    const skillDir = path.join(localRepo, '.claude/skills/custom-security');
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(skillDir, 'SKILL.md'),
+      '---\nname: custom-security\ndescription: Custom security audit rubric\n---\n# Custom Security Skill\nCheck SSRF and auth tokens.\n',
+    );
+    await execFile('git', ['-C', localRepo, 'add', '.']);
+    await execFile('git', ['-C', localRepo, 'commit', '-m', 'add custom security skill']);
+    headSha = (
+      await execFile('git', ['-C', localRepo, 'rev-parse', 'HEAD'])
+    ).stdout.trim();
+
+    // Add a local skill file inside tmpRoot
+    const localSkillFile = path.join(tmpRoot, 'my-local-skill.md');
+    await fs.writeFile(
+      localSkillFile,
+      '---\nname: my-local-skill\ndescription: Personal review rubric\n---\n# My Local Skill\n',
+    );
+
+    // GET /api/skills returns default auto config
+    const listRes = await fetch(`${baseUrl}/api/skills`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as {
+      defaultReviewSkill: { mode: string };
+      localSkills: unknown[];
+    };
+    expect(listJson.defaultReviewSkill.mode).toBe('auto');
+
+    // Reject invalid extraSkillDirs and traversal repo skill paths
+    const badExtraRes = await fetch(`${baseUrl}/api/skills/config`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({ extraSkillDirs: [path.join(tmpRoot, 'does-not-exist')] }),
+    });
+    expect(badExtraRes.status).toBe(400);
+
+    const badRepoSkillRes = await fetch(`${baseUrl}/api/skills/config`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        defaultReviewSkill: { mode: 'skill', source: 'repo', path: '../secret.md' },
+      }),
+    });
+    expect(badRepoSkillRes.status).toBe(400);
+
+    // Persist extraSkillDirs + discoverLocalContext + local default skill
+    const saveRes = await fetch(`${baseUrl}/api/skills/config`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        discoverLocalContext: true,
+        extraSkillDirs: [localSkillFile],
+        defaultReviewSkill: { mode: 'skill', source: 'local', path: localSkillFile },
+      }),
+    });
+    expect(saveRes.status).toBe(200);
+    const savedJson = (await saveRes.json()) as {
+      defaultReviewSkill: { mode: string; source?: string; path?: string };
+      discoverLocalContext: boolean;
+      extraSkillDirs: string[];
+      localSkills: Array<{ label: string }>;
+    };
+    expect(savedJson.defaultReviewSkill.mode).toBe('skill');
+    expect(savedJson.defaultReviewSkill.source).toBe('local');
+    expect(savedJson.discoverLocalContext).toBe(true);
+    expect(savedJson.extraSkillDirs).toEqual([localSkillFile]);
+    expect(savedJson.localSkills.some((s) => s.label === 'my-local-skill')).toBe(true);
+
+    // Discover PR repo skills via linkedRepo before worktree exists
+    const prSkillsRes = await fetch(`${baseUrl}/api/prs/acme/app/7/skills`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(prSkillsRes.status).toBe(200);
+    const prSkillsJson = (await prSkillsRes.json()) as {
+      repoScanSource: string;
+      repoSkills: Array<{ path: string; label: string }>;
+      localSkills: Array<{ label: string }>;
+    };
+    expect(prSkillsJson.repoScanSource).toBe('linked_repo');
+    expect(
+      prSkillsJson.repoSkills.some(
+        (s) => s.path === '.claude/skills/custom-security/SKILL.md',
+      ),
+    ).toBe(true);
+    expect(prSkillsJson.localSkills.some((s) => s.label === 'my-local-skill')).toBe(true);
+
+    // Discover local workspace repo skills
+    const localTargetsRes = await fetch(`${baseUrl}/api/local/targets`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(localTargetsRes.status).toBe(200);
+    await fs.writeFile(path.join(localRepo, 'a.ts'), 'export const a = 2;\n');
+    const addLocalRes = await fetch(`${baseUrl}/api/local/repos`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ path: localRepo }),
+    });
+    expect(addLocalRes.status).toBe(200);
+    const addLocalJson = (await addLocalRes.json()) as { workspaceId: string };
+    const wsSkillsRes = await fetch(
+      `${baseUrl}/api/local/targets/${addLocalJson.workspaceId}/skills`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    expect(wsSkillsRes.status).toBe(200);
+    const wsSkillsJson = (await wsSkillsRes.json()) as {
+      repoScanSource: string;
+      repoSkills: Array<{ path: string; label: string }>;
+      localSkills: Array<{ label: string }>;
+    };
+    expect(wsSkillsJson.repoScanSource).toBe('local_workspace');
+    expect(wsSkillsJson.repoSkills.some((s) => s.path === '.claude/skills/custom-security/SKILL.md')).toBe(true);
+    expect(wsSkillsJson.localSkills.some((s) => s.label === 'my-local-skill')).toBe(true);
+
+    // Trigger PR review with explicit repo skill & reject invalid traversal path
+    const badTrigger = await fetch(`${baseUrl}/api/prs/acme/app/7/review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        harnessId: 'agy',
+        reviewSkill: { mode: 'skill', source: 'repo', path: '../escape.md' },
+      }),
+    });
+    expect(badTrigger.status).toBe(400);
+
+    const triggerRes = await fetch(`${baseUrl}/api/prs/acme/app/7/review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        harnessId: 'agy',
+        reviewSkill: {
+          mode: 'skill',
+          source: 'repo',
+          path: '.claude/skills/custom-security/SKILL.md',
+        },
+      }),
+    });
+    expect(triggerRes.status).toBe(202);
+
+    // Wait briefly for the mock review session to complete
+    let completedSession: ReturnType<ReviewHubStore['listSessionsByPr']>[number] | undefined;
+    for (let i = 0; i < 40; i++) {
+      const sessions = store.listSessionsByPr('github:acme/app#7');
+      if (sessions[0]?.status === 'completed') {
+        completedSession = sessions[0];
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(completedSession).toBeDefined();
+    expect(recordedPromptByHarness.agy).toContain('Check SSRF and auth tokens.');
+    expect(recordedPromptByHarness.agy).not.toContain(
+      '## Default Review Rubric (Karpathy Principles & Evidence Gate)',
+    );
+    expect(completedSession?.contextSources).toContainEqual(
+      expect.objectContaining({
+        path: '.claude/skills/custom-security/SKILL.md',
+        source: 'repo',
+        kind: 'skill',
+        reason: 'selected review skill',
+      }),
+    );
   });
 });

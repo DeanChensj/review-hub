@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   createDemoDataset,
   DEMO_MODELS_BY_HARNESS,
+  DEMO_REPO_SKILLS_BY_SLUG,
   DemoDataset,
   generateDemoChatReply,
   HarnessInfo,
@@ -213,6 +214,16 @@ export class DemoForgeProvider implements ForgeProvider {
 
   async resolveReviewThread(threadId: string): Promise<void> {
     this.threadResolved.add(threadId);
+  }
+
+  async listRepoSkillPaths(
+    owner: string,
+    repo: string,
+    _ref: string,
+  ): Promise<string[]> {
+    const key = `${owner}/${repo}`;
+    const items = DEMO_REPO_SKILLS_BY_SLUG[key] ?? [];
+    return items.map((item) => item.path);
   }
 
   parsePrUrl(urlOrRef: string): ParsedPrReference | null {

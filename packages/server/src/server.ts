@@ -19,6 +19,7 @@ import { handleInboxRoutes } from './routes/inbox.js';
 import { handleLocalRoutes } from './routes/local.js';
 import { handlePrRoutes } from './routes/prs.js';
 import { handleSessionRoutes } from './routes/sessions.js';
+import { handleSkillRoutes } from './routes/skills.js';
 import { ReviewHubStore } from './store/db.js';
 import { getPackageVersion } from './version.js';
 
@@ -92,11 +93,13 @@ export class ReviewHubServer {
   private readonly harnesses: HarnessRegistry;
   private readonly config: ReviewHubConfig;
   private readonly configHomeDir?: string;
+  private readonly userHomeDir?: string;
   private readonly runner: ReviewRunner;
   private readonly deltaVerifier: DeltaVerifier;
   private readonly localGit: LocalGitSource;
   private readonly initialLocalPaths: string[];
   private readonly localWorkspacePaths = new Map<string, string>();
+  private readonly repoSkillCache = new Map<string, { paths: string[]; fetchedAt: number }>();
   private readonly requestedPort: number;
   private readonly token: string;
   private readonly staticDir: string;
@@ -122,6 +125,7 @@ export class ReviewHubServer {
     this.harnesses = opts.harnesses;
     this.config = opts.config;
     this.configHomeDir = opts.configHomeDir;
+    this.userHomeDir = opts.userHomeDir;
     this.requestedPort = opts.port ?? 4317;
     this.token = opts.token ?? crypto.randomBytes(32).toString('hex');
     this.staticDir = path.resolve(opts.staticDir ?? defaultStaticDir());
@@ -329,12 +333,14 @@ export class ReviewHubServer {
       harnesses: this.harnesses,
       config: this.config,
       configHomeDir: this.configHomeDir,
+      userHomeDir: this.userHomeDir,
       runner: this.runner,
       deltaVerifier: this.deltaVerifier,
       activeJobs: this.activeJobs,
       localGit: this.localGit,
       initialLocalPaths: this.initialLocalPaths,
       localWorkspacePaths: this.localWorkspacePaths,
+      repoSkillCache: this.repoSkillCache,
       shutdownSignal: this.shutdownController.signal,
       broadcast: (event) => this.broadcast(event),
     };
@@ -483,6 +489,7 @@ export class ReviewHubServer {
     if (await handleInboxRoutes(ctx, method, pathname, urlObj, req, res)) return;
     if (await handleLocalRoutes(ctx, method, pathname, urlObj, req, res)) return;
     if (await handleDraftRoutes(ctx, method, pathname, req, res)) return;
+    if (await handleSkillRoutes(ctx, method, pathname, urlObj, req, res)) return;
     if (await handlePrRoutes(ctx, method, pathname, req, res)) return;
     if (await handleSessionRoutes(ctx, method, pathname, req, res)) return;
 

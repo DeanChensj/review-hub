@@ -9,8 +9,11 @@ import type {
   LocalWorkspaceTarget,
   PrLocalState,
   PullRequestDetail,
+  RepoSkillScanSource,
   ReviewContextSource,
   ReviewSession,
+  ReviewSkillCatalogItem,
+  ReviewSkillSelection,
 } from '@review-hub/shared';
 import {
   AlertTriangle,
@@ -37,6 +40,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { confidenceBadgeClass } from '../lib/confidence.js';
 import { sanitizeUrl } from '../lib/markdown.js';
 import { getStaleReportInfo } from '../lib/publish-guardrails.js';
+import { formatReviewSkillShortLabel } from '../lib/review-skill.js';
+import { ReviewSkillSelector } from './ReviewSkillSelector.js';
 import {
   hasReviewReportContent,
   shouldShowReportLaunchCard,
@@ -72,6 +77,17 @@ interface ReviewReportViewProps {
   onRunReview?: () => Promise<void>;
   reviewFocus?: string;
   onChangeReviewFocus?: (value: string) => void;
+  reviewSkill?: ReviewSkillSelection;
+  globalDefaultReviewSkill?: ReviewSkillSelection;
+  onChangeReviewSkill?: (next: ReviewSkillSelection) => void;
+  localSkills?: ReviewSkillCatalogItem[];
+  repoSkills?: ReviewSkillCatalogItem[];
+  repoScanSource?: RepoSkillScanSource;
+  skillsLoading?: boolean;
+  skillsError?: string | null;
+  onEnsureTargetSkills?: () => void;
+  onRefreshTargetSkills?: () => void;
+  onOpenManageSkills?: () => void;
   onVerifyFixes?: () => Promise<void>;
   onRetryWithHarness?: (
     harnessId: string,
@@ -196,6 +212,17 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   onRunReview,
   reviewFocus = '',
   onChangeReviewFocus,
+  reviewSkill = { mode: 'auto' },
+  globalDefaultReviewSkill,
+  onChangeReviewSkill,
+  localSkills = [],
+  repoSkills = [],
+  repoScanSource = 'none',
+  skillsLoading = false,
+  skillsError = null,
+  onEnsureTargetSkills,
+  onRefreshTargetSkills,
+  onOpenManageSkills,
   onVerifyFixes,
   onRetryWithHarness,
   streamingText,
@@ -211,6 +238,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   const [contextOpen, setContextOpen] = useState(false);
   const [expandedIssueKey, setExpandedIssueKey] = useState<string | null>(null);
   const [focusExpanded, setFocusExpanded] = useState(false);
+  const [skillExpanded, setSkillExpanded] = useState(false);
   const [addDraftOpen, setAddDraftOpen] = useState(false);
   const [newDraftFile, setNewDraftFile] = useState('');
   const [newDraftLine, setNewDraftLine] = useState('1');
@@ -234,6 +262,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     setContextOpen(false);
     setTraceOpen(false);
     setFocusExpanded(false);
+    setSkillExpanded(false);
     setAddDraftOpen(false);
     setNewDraftFile('');
     setNewDraftLine('1');
@@ -449,6 +478,16 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   const canAddManualItem =
     Boolean(onCreateDraft) && !(localTarget && localTarget.changedFiles === 0);
   const showFocusInput = focusExpanded || reviewFocus.length > 0;
+  const skillShortLabel = useMemo(
+    () =>
+      formatReviewSkillShortLabel(reviewSkill, [...repoSkills, ...localSkills]),
+    [reviewSkill, repoSkills, localSkills],
+  );
+  useEffect(() => {
+    if (showLaunchCard && onEnsureTargetSkills) {
+      onEnsureTargetSkills();
+    }
+  }, [showLaunchCard, onEnsureTargetSkills]);
   const checklistTitle = localTarget
     ? 'Findings Checklist'
     : 'Action Plan Checklist';
@@ -1011,6 +1050,55 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                     <Play className="h-3 w-3" />
                     <span>Run Review</span>
                   </button>
+
+                  {onChangeReviewSkill &&
+                    (skillExpanded ? (
+                      <div className="mt-1 w-full rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] p-3 text-left">
+                        <ReviewSkillSelector
+                          idPrefix="rh-launch-skill"
+                          value={reviewSkill}
+                          onChange={onChangeReviewSkill}
+                          globalDefault={globalDefaultReviewSkill}
+                          localSkills={localSkills}
+                          repoSkills={repoSkills}
+                          repoScanSource={repoScanSource}
+                          loading={skillsLoading}
+                          error={skillsError}
+                          onRefresh={onRefreshTargetSkills}
+                          onManageSkills={onOpenManageSkills}
+                        />
+                        <div className="mt-2 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => setSkillExpanded(false)}
+                            className="text-[10.5px] font-medium text-[var(--rh-muted)] transition hover:text-[var(--rh-text)]"
+                          >
+                            Done
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSkillExpanded(true);
+                          onEnsureTargetSkills?.();
+                        }}
+                        className={`mt-0.5 inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-[var(--rh-surface-hover)] ${
+                          reviewSkill.mode !== 'auto'
+                            ? 'bg-[var(--rh-accent-soft)] font-medium text-[var(--rh-accent)]'
+                            : 'text-[var(--rh-muted)] hover:text-[var(--rh-text-secondary)]'
+                        }`}
+                      >
+                        <BookOpen className="h-3 w-3 shrink-0" />
+                        <span className="truncate">
+                          Skill: {skillShortLabel}
+                          {reviewSkill.mode === 'skill'
+                            ? ` [${reviewSkill.source}]`
+                            : ''}
+                        </span>
+                      </button>
+                    ))}
 
                   {onChangeReviewFocus &&
                     (showFocusInput ? (

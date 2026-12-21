@@ -10,6 +10,7 @@ import {
   type PullRequestDetail,
   renderHtmlReviewReport,
   type ReviewContextSource,
+  type ReviewSkillSelection,
 } from '@review-hub/shared';
 import { ensureSecureDir, getReviewHubHome, loadConfig } from './config.js';
 import { DEFAULT_REVIEW_SKILL_MARKDOWN } from './core/default-review-skill.js';
@@ -33,10 +34,10 @@ function printUsage(): void {
       '',
       'Usage:',
       '  review-hub [serve] [--port <n>] [--no-open] [--demo]',
-      '  review-hub local [path] [--base <ref>] [--branch|--uncommitted|--staged] [--cli] [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open] [--port <n>] [--no-open]',
+      '  review-hub local [path] [--base <ref>] [--branch|--uncommitted|--staged] [--cli] [--harness <id>] [--model <id>] [--skill <spec>] [--keep-default-rubric] [--html [path]] [--html-out <path>] [--open] [--port <n>] [--no-open]',
       '  review-hub doctor',
       '  review-hub inbox [--limit <n>] [--scope <all|requested|my_repos|authored>]',
-      '  review-hub pr <url|owner/repo#num> [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open]',
+      '  review-hub pr <url|owner/repo#num> [--harness <id>] [--model <id>] [--skill <spec>] [--keep-default-rubric] [--html [path]] [--html-out <path>] [--open]',
       '  review-hub verify <url|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open]',
       '  review-hub skill [--init] [--force]',
       '  review-hub stats',
@@ -102,6 +103,64 @@ function parseHtmlOutputFlag(args: string[]): {
     return { enabled: true, path: next };
   }
   return { enabled: true };
+}
+
+function parseCliReviewSkill(
+  raw: string | undefined,
+  keepDefaultRubric: boolean,
+): ReviewSkillSelection | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'auto') {
+    return { mode: 'auto' };
+  }
+  if (lower === 'builtin' || lower === 'default') {
+    return { mode: 'builtin' };
+  }
+  if (lower.startsWith('local:')) {
+    const skillPath = trimmed.slice('local:'.length).trim();
+    if (!skillPath) {
+      throw new Error('Missing path after local: in --skill');
+    }
+    return {
+      mode: 'skill',
+      source: 'local',
+      path: skillPath,
+      ...(keepDefaultRubric ? { includeBuiltinRubric: true } : {}),
+    };
+  }
+  if (lower.startsWith('repo:')) {
+    const skillPath = trimmed.slice('repo:'.length).trim();
+    if (!skillPath) {
+      throw new Error('Missing path after repo: in --skill');
+    }
+    return {
+      mode: 'skill',
+      source: 'repo',
+      path: skillPath,
+      ...(keepDefaultRubric ? { includeBuiltinRubric: true } : {}),
+    };
+  }
+  const isLocalPath =
+    trimmed.startsWith('~/') ||
+    trimmed.startsWith('~\\') ||
+    trimmed.startsWith('/') ||
+    /^[A-Za-z]:[\\/]/.test(trimmed);
+  return {
+    mode: 'skill',
+    source: isLocalPath ? 'local' : 'repo',
+    path: trimmed,
+    ...(keepDefaultRubric ? { includeBuiltinRubric: true } : {}),
+  };
+}
+
+function formatDefaultSkillConfig(sel?: ReviewSkillSelection): string {
+  if (!sel || sel.mode === 'auto') return 'auto (built-in + auto-discovered)';
+  if (sel.mode === 'builtin') return 'builtin (review-hub-default)';
+  const suffix = sel.includeBuiltinRubric ? ' + built-in rubric' : '';
+  return `${sel.source}:${sel.path}${suffix}`;
 }
 
 function formatDraftConfidence(confidence?: number): string {
@@ -215,6 +274,7 @@ async function runDoctor(): Promise<number> {
   }
 
   console.log('\nLocal Review Skills & Agent MDs:');
+  console.log(`  Default Review Skill: ${formatDefaultSkillConfig(config.defaultReviewSkill)}`);
   if (!localContextEnabled) {
     console.log('  (disabled via discoverLocalContext: false in config.json)');
   } else if (localContext.length === 0) {
@@ -278,7 +338,7 @@ async function runInbox(args: string[]): Promise<number> {
 async function runPrReview(args: string[]): Promise<number> {
   const target = extractPositionalArgs(
     args,
-    new Set(['--harness', '--model', '--html-out']),
+    new Set(['--harness', '--model', '--skill', '--html-out']),
     true,
   )[0];
   if (!target) {
@@ -289,6 +349,17 @@ async function runPrReview(args: string[]): Promise<number> {
 
   const harnessId = getFlagValue(args, '--harness');
   const model = getFlagValue(args, '--model');
+  const keepDefaultRubric = args.includes('--keep-default-rubric');
+  let reviewSkill: ReviewSkillSelection | undefined;
+  try {
+    reviewSkill = parseCliReviewSkill(
+      getFlagValue(args, '--skill'),
+      keepDefaultRubric,
+    );
+  } catch (err) {
+    console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
   const htmlFlag = parseHtmlOutputFlag(args);
   if (htmlFlag.error) {
     console.error(`Error: ${htmlFlag.error}`);
@@ -324,6 +395,7 @@ async function runPrReview(args: string[]): Promise<number> {
       number: parsed.number,
       harnessId,
       model,
+      reviewSkill,
       onEvent: (ev) => {
         if (ev.type === 'session_started') {
           process.stderr.write(
@@ -614,12 +686,23 @@ async function runStats(): Promise<number> {
 async function runLocal(args: string[]): Promise<number> {
   const targetPathArg = extractPositionalArgs(
     args,
-    new Set(['--base', '--harness', '--model', '--port', '--html-out']),
+    new Set(['--base', '--harness', '--model', '--skill', '--port', '--html-out']),
     true,
   )[0];
   const baseRef = getFlagValue(args, '--base');
   const harnessId = getFlagValue(args, '--harness');
   const model = getFlagValue(args, '--model');
+  const keepDefaultRubric = args.includes('--keep-default-rubric');
+  let reviewSkill: ReviewSkillSelection | undefined;
+  try {
+    reviewSkill = parseCliReviewSkill(
+      getFlagValue(args, '--skill'),
+      keepDefaultRubric,
+    );
+  } catch (err) {
+    console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
   const htmlFlag = parseHtmlOutputFlag(args);
   if (htmlFlag.error) {
     console.error(`Error: ${htmlFlag.error}`);
@@ -695,6 +778,7 @@ async function runLocal(args: string[]): Promise<number> {
       diff: inspected.diff,
       harnessId,
       model,
+      reviewSkill,
       onEvent: (ev) => {
         if (ev.type === 'session_started') {
           process.stderr.write(
