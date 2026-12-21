@@ -13,6 +13,7 @@ function makeDraft(overrides: Partial<DraftComment>): DraftComment {
     sessionId: 's1',
     file: overrides.file ?? 'src/a.ts',
     line: overrides.line ?? 10,
+    ...(overrides.startLine !== undefined ? { startLine: overrides.startLine } : {}),
     side: overrides.side ?? 'RIGHT',
     severity: overrides.severity ?? 'nit',
     body: overrides.body ?? 'Fix me',
@@ -242,5 +243,21 @@ describe('buildFixPrompt', () => {
     expect(prompt).toContain('**[blocking]** `src/core.ts:8` (RIGHT)');
     expect(prompt).toContain('### Unresolved GitHub Review Threads');
     expect(prompt).toContain('1. `src/api.ts:22` (RIGHT) — @reviewer');
+  });
+
+  it('includes startLine range for multi-line drafts', () => {
+    const prompt = buildFixPrompt({
+      title: 'acme/app#8',
+      drafts: [
+        makeDraft({
+          id: 'd-ml',
+          file: 'src/multi.ts',
+          startLine: 10,
+          line: 13,
+          body: '```suggestion\nreturn null;\n```',
+        }),
+      ],
+    });
+    expect(prompt).toContain('1. **[nit]** `src/multi.ts:10-13` (RIGHT)');
   });
 });

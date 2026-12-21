@@ -85,3 +85,25 @@ export function shouldHideToolbarRunButton(
   }
   return true;
 }
+
+/**
+ * Toggles a leading `nit:` prefix without breaking fenced code/suggestion blocks
+ * that must start at column 0 of their own line.
+ */
+export function toggleNitPrefix(body: string): {
+  nextBody: string;
+  enablingNit: boolean;
+} {
+  const hasNitPrefix = /^\s*nit:\s*/i.test(body);
+  if (hasNitPrefix) {
+    return {
+      nextBody: body.replace(/^\s*nit:[ \t]*(?:\r?\n)?/i, ''),
+      enablingNit: false,
+    };
+  }
+  const startsWithFence = /^[ \t]*`{3,}/.test(body);
+  return {
+    nextBody: startsWithFence ? `nit:\n${body}` : `nit: ${body}`,
+    enablingNit: true,
+  };
+}

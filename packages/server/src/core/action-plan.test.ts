@@ -1492,4 +1492,69 @@ describe('action-plan parser & prompt builder', () => {
     expect(prompt).toContain('```suggestion```');
     expect(prompt).toContain('"startLine"');
   });
+
+  it('preserves startLine ranges in follow-up and ad-hoc chat prompts', () => {
+    const draft = {
+      id: 'd1',
+      prId: 'github:acme/app#1',
+      sessionId: 's1',
+      file: 'src/a.ts',
+      startLine: 10,
+      line: 12,
+      side: 'RIGHT' as const,
+      severity: 'blocking' as const,
+      body: '```suggestion\nreturn 1;\n```',
+      originalBody: '```suggestion\nreturn 1;\n```',
+      isNit: false,
+      enabled: true,
+      source: 'ai' as const,
+      harnessIds: ['codex'],
+      status: 'active' as const,
+      createdAt: '2026-12-20T00:00:00Z',
+      updatedAt: '2026-12-20T00:00:00Z',
+    };
+    const followUp = buildFollowUpPrompt({
+      question: 'Double check?',
+      currentDrafts: [draft],
+    });
+    expect(followUp).toContain('`src/a.ts:10-12` (RIGHT)');
+    expect(followUp).toContain('"startLine"');
+
+    const chat = buildAdHocChatPrompt({
+      pr: {
+        id: 'github:acme/app#1',
+        forge: 'github',
+        owner: 'acme',
+        repo: 'app',
+        number: 1,
+        title: 'Test',
+        url: 'https://github.com/acme/app/pull/1',
+        state: 'OPEN',
+        isDraft: false,
+        author: { login: 'alice' },
+        baseRef: 'main',
+        headRef: 'feat',
+        baseSha: '1111111',
+        headSha: '2222222',
+        additions: 1,
+        deletions: 0,
+        changedFiles: 1,
+        ciStatus: 'SUCCESS',
+        reviewState: 'NONE',
+        createdAt: '2026-12-20T00:00:00Z',
+        updatedAt: '2026-12-20T00:00:00Z',
+        labels: [],
+        body: '',
+        nodeId: 'PR_1',
+        commitsCount: 1,
+      },
+      diff: { prId: 'github:acme/app#1', baseSha: '1111111', headSha: '2222222', rawDiff: '', files: [] },
+      threads: [],
+      rules: { files: [], combinedPromptSection: '' },
+      currentDrafts: [draft],
+      question: 'Check range?',
+    });
+    expect(chat).toContain('`src/a.ts:10-12` (RIGHT)');
+    expect(chat).toContain('"startLine"');
+  });
 });

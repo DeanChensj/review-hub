@@ -571,10 +571,13 @@ export function buildFollowUpPrompt(input: BuildFollowUpPromptInput): string {
   const draftsList =
     activeDrafts.length > 0
       ? activeDrafts
-          .map(
-            (d) =>
-              `- [${d.severity}] \`${d.file}:${d.line}\` (${d.side}): ${d.body}`,
-          )
+          .map((d) => {
+            const loc =
+              typeof d.startLine === 'number' && d.startLine < d.line
+                ? `${d.file}:${d.startLine}-${d.line}`
+                : `${d.file}:${d.line}`;
+            return `- [${d.severity}] \`${loc}\` (${d.side}): ${d.body}`;
+          })
           .join('\n')
       : '- (No active draft comments currently queued)';
 
@@ -584,11 +587,11 @@ export function buildFollowUpPrompt(input: BuildFollowUpPromptInput): string {
     [
       'Please investigate in the checked-out read-only worktree (using read-only file/search tools only — do NOT modify files or run shell commands/tests). Verify callers and edge cases directly rather than guessing, and answer clearly and concisely.',
       'Your Markdown answer will appear in the Conversation tab AND be appended to the Review Report (under `## Follow-up Updates`), so write it clearly enough to stand as a report update.',
-      `ONLY if your investigation changes the verdict/risk or adds, updates, or removes draft comments (keep only verified issues with integer \`confidence\` 0–100 >= ${threshold}), append an updated trailing fenced block reflecting the complete updated review state (keeping valid prior comments) — this also refreshes the Report verdict, risk, executive summary, and Action Plan drafts:`,
+      `ONLY if your investigation changes the verdict/risk or adds, updates, or removes draft comments (keep only verified issues with integer \`confidence\` 0–100 >= ${threshold}), append an updated trailing fenced block reflecting the complete updated review state (keeping valid prior comments and any existing \`startLine\`) — this also refreshes the Report verdict, risk, executive summary, and Action Plan drafts:`,
       '```json:review_action_plan',
-      `{ "verdict": "...", "risk": "...", "summary": "...", "draft_comments": [{ "file": "...", "line": 1, "side": "RIGHT", "severity": "blocking | nit | style", "confidence": ${exampleConfidence}, "message": "..." }], "resolve_thread_ids": [...] }`,
+      `{ "verdict": "...", "risk": "...", "summary": "...", "draft_comments": [{ "file": "...", "line": 1, "startLine": 1, "side": "RIGHT", "severity": "blocking | nit | style", "confidence": ${exampleConfidence}, "message": "..." }], "resolve_thread_ids": [...] }`,
       '```',
-      'If the existing review state and draft comments do not need changes, omit the JSON block and answer in plain prose.',
+      'Omit `startLine` for single-line comments; include it only when `< line`. If the existing review state and draft comments do not need changes, omit the JSON block and answer in plain prose.',
     ].join('\n'),
   ].join('\n\n');
 }
@@ -622,10 +625,13 @@ export function buildAdHocChatPrompt(
   const draftsList =
     activeDrafts.length > 0
       ? activeDrafts
-          .map(
-            (d) =>
-              `- [${d.severity}] \`${d.file}:${d.line}\` (${d.side}): ${d.body}`,
-          )
+          .map((d) => {
+            const loc =
+              typeof d.startLine === 'number' && d.startLine < d.line
+                ? `${d.file}:${d.startLine}-${d.line}`
+                : `${d.file}:${d.line}`;
+            return `- [${d.severity}] \`${loc}\` (${d.side}): ${d.body}`;
+          })
           .join('\n')
       : '- (No active draft comments currently queued)';
 
@@ -673,11 +679,11 @@ export function buildAdHocChatPrompt(
     `## Reviewer Question\n${input.question.trim()}`,
     [
       'Verify callers and edge cases directly in this read-only workspace rather than guessing, then answer clearly and concisely in plain prose.',
-      `ONLY if the reviewer asked for a review/verdict or asked to add, update, or remove draft comments (keep only verified issues with integer \`confidence\` 0–100 >= ${threshold}), append a trailing fenced block reflecting the complete updated review state (keeping valid prior comments):`,
+      `ONLY if the reviewer asked for a review/verdict or asked to add, update, or remove draft comments (keep only verified issues with integer \`confidence\` 0–100 >= ${threshold}), append a trailing fenced block reflecting the complete updated review state (keeping valid prior comments and any existing \`startLine\`):`,
       '```json:review_action_plan',
-      `{ "verdict": "LGTM | LGTM with Nits | Needs Work", "risk": "Low | Medium | High", "summary": "...", "draft_comments": [{ "file": "...", "line": 1, "side": "RIGHT", "severity": "blocking | nit | style", "confidence": ${exampleConfidence}, "message": "..." }], "resolve_thread_ids": [...] }`,
+      `{ "verdict": "LGTM | LGTM with Nits | Needs Work", "risk": "Low | Medium | High", "summary": "...", "draft_comments": [{ "file": "...", "line": 1, "startLine": 1, "side": "RIGHT", "severity": "blocking | nit | style", "confidence": ${exampleConfidence}, "message": "..." }], "resolve_thread_ids": [...] }`,
       '```',
-      'Otherwise, omit the JSON block and answer in plain prose.',
+      'Omit `startLine` for single-line comments; include it only when `< line`. Otherwise, omit the JSON block and answer in plain prose.',
     ].join('\n'),
   ].filter(Boolean);
 

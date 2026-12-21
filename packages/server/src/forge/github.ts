@@ -610,6 +610,12 @@ export function extractFailedLogTail(
   };
 }
 
+function finalizeTailText(text: string, truncatedBytes: boolean): string {
+  if (!truncatedBytes) return text;
+  const firstNewline = text.indexOf('\n');
+  return firstNewline >= 0 ? text.slice(firstNewline + 1) : '';
+}
+
 async function readBoundedResponseTailText(
   response: Response,
   maxBytes: number,
@@ -620,7 +626,10 @@ async function readBoundedResponseTailText(
       return { text: buf.toString('utf8'), truncatedBytes: false };
     }
     return {
-      text: buf.subarray(buf.byteLength - maxBytes).toString('utf8'),
+      text: finalizeTailText(
+        buf.subarray(buf.byteLength - maxBytes).toString('utf8'),
+        true,
+      ),
       truncatedBytes: true,
     };
   }
@@ -657,7 +666,10 @@ async function readBoundedResponseTailText(
   }
 
   return {
-    text: Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8'),
+    text: finalizeTailText(
+      Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8'),
+      truncatedBytes,
+    ),
     truncatedBytes,
   };
 }

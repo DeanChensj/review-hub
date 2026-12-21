@@ -39,7 +39,7 @@ import {
 } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import { confidenceBadgeClass } from '../lib/confidence.js';
-import { getOriginalDiffLines } from '../lib/diff.js';
+import { analyzeDraftPlacements, getOriginalDiffLines } from '../lib/diff.js';
 import { sanitizeUrl } from '../lib/markdown.js';
 import { getStaleReportInfo } from '../lib/publish-guardrails.js';
 import { formatSkillLabel } from '../lib/review-skill.js';
@@ -48,6 +48,7 @@ import {
   shouldShowReportLaunchCard,
   sortDraftsForChecklist,
   stripRedundantReportHeader,
+  toggleNitPrefix,
 } from '../lib/report.js';
 import {
   formatToolTraceEntry,
@@ -256,6 +257,10 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     'all',
   );
   const anyRunning = isRunning || crossCheckRunning;
+  const draftPlacements = useMemo(
+    () => analyzeDraftPlacements(drafts, files),
+    [drafts, files],
+  );
 
   useEffect(() => {
     setExpandedIssueKey(null);
@@ -1670,15 +1675,13 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                const nextBody = hasNit
-                                  ? d.body.replace(/^\s*nit:\s*/i, '')
-                                  : `nit: ${d.body}`;
+                                const { nextBody, enablingNit } = toggleNitPrefix(d.body);
                                 if (!nextBody.trim()) return;
                                 void runDraftMutation(() =>
                                   onUpdateDraft(d.id, {
                                     body: nextBody,
-                                    isNit: !hasNit,
-                                    severity: !hasNit ? 'nit' : d.severity,
+                                    isNit: enablingNit,
+                                    severity: enablingNit ? 'nit' : d.severity,
                                   }),
                                 );
                               }}
@@ -1732,6 +1735,14 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                               d.line,
                               d.startLine,
                             )}
+                            willDegrade={(() => {
+                              const p = draftPlacements.get(d.id);
+                              return (
+                                d.side === 'LEFT' ||
+                                p?.inHunk === false ||
+                                Boolean(p?.rangeInvalid)
+                              );
+                            })()}
                             compact
                             className="text-[13px] leading-relaxed text-[var(--rh-text-secondary)]"
                           />

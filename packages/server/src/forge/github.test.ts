@@ -2929,6 +2929,18 @@ describe('GitHubForgeProvider', () => {
     expect(tailed.truncated).toBe(true);
     expect(tailed.lines).toHaveLength(10);
     expect(tailed.lines[9]).toBe('line 79');
+
+    // Oversized (>2 MB) log discards the partial first line after byte-tail slicing
+    const bigProvider = new GitHubForgeProvider({
+      token: 'ghs_secret_token',
+      fetchFn: vi.fn(async () => {
+        const pad = 'a'.repeat(2 * 1024 * 1024 + 50);
+        return new Response(`${pad}\nCOMPLETE_TAIL_LINE_1\nCOMPLETE_TAIL_LINE_2\n`);
+      }),
+    });
+    const bigLog = await bigProvider.getCiCheckLog('acme', 'core', '55555');
+    expect(bigLog.truncated).toBe(true);
+    expect(bigLog.lines).toEqual(['COMPLETE_TAIL_LINE_1', 'COMPLETE_TAIL_LINE_2']);
   });
 
   it('serializes startLine and startSide when publishing multi-line review threads', async () => {

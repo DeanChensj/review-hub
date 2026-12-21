@@ -33,6 +33,7 @@ import {
 import {
   assertNoActiveReviewJob,
   assertValidReviewSkillInput,
+  decodeRouteParam,
   HttpError,
   parsePrRouteParams,
   readJsonBody,
@@ -330,7 +331,7 @@ export async function handlePrRoutes(
       checkLogMatch[2],
       checkLogMatch[3],
     );
-    const checkId = decodeURIComponent(checkLogMatch[4]).trim();
+    const checkId = decodeRouteParam(checkLogMatch[4]).trim();
     if (!/^\d{1,20}$/.test(checkId)) {
       throw new HttpError(400, `Invalid checkId '${checkId}'`);
     }

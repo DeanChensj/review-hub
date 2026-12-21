@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { confidenceBadgeClass } from '../lib/confidence.js';
+import { toggleNitPrefix } from '../lib/report.js';
 import { DraftBodyView } from './DraftBodyView.js';
 
 interface InlineDraftStripProps {
@@ -118,10 +119,7 @@ export const InlineDraftStrip: React.FC<InlineDraftStripProps> = ({
 
   const handleToggleNitPrefix = async () => {
     if (editing || saving) return;
-    const enablingNit = !hasNitPrefix;
-    const nextBody = enablingNit
-      ? `nit: ${draft.body}`
-      : draft.body.replace(/^\s*nit:\s*/i, '');
+    const { nextBody, enablingNit } = toggleNitPrefix(draft.body);
     if (!nextBody.trim()) return;
     const prevSavedSeverity = previousSeverityRef.current;
     const nextSeverity: DraftComment['severity'] = enablingNit

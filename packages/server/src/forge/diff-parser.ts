@@ -492,13 +492,17 @@ export function formatDegradedThreadsMarkdown(
       : thread.body;
     const lines = safeBody.trim().split(/\r?\n/);
     const first = lines[0] ?? '';
-    const rest = lines.slice(1).map((l) => `  ${l}`);
     const rangeLabel =
       typeof thread.startLine === 'number' &&
       thread.startLine >= 1 &&
       thread.startLine < thread.line
         ? `${thread.path}:${thread.startLine}-${thread.line}`
         : `${thread.path}:${thread.line}`;
+    if (/^[ \t]*`{3,}/.test(first)) {
+      const indented = lines.map((l) => `  ${l}`);
+      return [`- **\`${rangeLabel}\`** (${thread.side}):`, ...indented].join('\n');
+    }
+    const rest = lines.slice(1).map((l) => `  ${l}`);
     const bullet = `- **\`${rangeLabel}\`** (${thread.side}): ${first}`;
     return rest.length > 0 ? [bullet, ...rest].join('\n') : bullet;
   });

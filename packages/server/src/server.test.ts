@@ -2524,6 +2524,11 @@ describe('ReviewHubServer', () => {
     });
     expect(invalid.status).toBe(400);
 
+    const malformed = await fetch(`${baseUrl}/api/prs/acme/app/7/checks/%E0%A4%A/log`, {
+      headers: authHeaders,
+    });
+    expect(malformed.status).toBe(400);
+
     const ok = await fetch(`${baseUrl}/api/prs/acme/app/7/checks/12345/log`, {
       headers: authHeaders,
     });

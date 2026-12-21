@@ -441,5 +441,18 @@ describe('parseUnifiedDiff', () => {
     expect(md).toContain('src/app.ts:30-32');
     expect(md).toContain('```ts');
     expect(md).not.toContain('```suggestion');
+
+    const fenceFirstMd = appendDegradedThreadsToBody('Summary', [
+      {
+        reason: 'line_outside_hunk',
+        thread: {
+          path: 'src/app.ts',
+          line: 99,
+          side: 'RIGHT',
+          body: '```suggestion\nconst z = 1;\n```',
+        },
+      },
+    ]);
+    expect(fenceFirstMd).toContain('- **`src/app.ts:99`** (RIGHT):\n  ```ts\n  const z = 1;\n  ```');
   });
 });
