@@ -79,8 +79,6 @@ interface InboxPrCardProps {
   selected: boolean;
   showRepoEyebrow: boolean;
   repoShortLabel: string;
-  isMine?: boolean;
-  showMineLabel?: boolean;
   stackInfo?: PrStackInfo;
   jobStatus?: PrCardJobStatus;
   onSelect: (pr: InboxPullRequest) => void;
@@ -92,8 +90,6 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
   selected,
   showRepoEyebrow,
   repoShortLabel,
-  isMine,
-  showMineLabel = true,
   stackInfo,
   jobStatus,
   onSelect,
@@ -105,8 +101,6 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
   const sizeMeta = computePrSize(pr.additions, pr.deletions);
   const relTime = formatRelativeTime(pr.updatedAt);
   const stacked = Boolean(stackInfo) || isStackedBaseRef(pr.baseRef);
-  const showMineBadge =
-    showMineLabel && (isMine ?? Boolean(pr.isAuthoredByViewer));
 
   return (
     <div
@@ -127,17 +121,9 @@ export const InboxPrCard: React.FC<InboxPrCardProps> = ({
           : 'hover:bg-[var(--rh-surface-hover)]'
       }`}
     >
-      {(showRepoEyebrow || relTime || stacked || showMineBadge) && (
+      {(showRepoEyebrow || relTime || stacked) && (
         <div className="mb-0.5 flex items-center justify-between gap-2 text-[10px] text-[var(--rh-muted)]">
           <div className="flex min-w-0 items-center gap-1.5">
-            {showMineBadge && (
-              <span
-                title="Authored by you"
-                className="shrink-0 text-[9.5px] font-medium text-[var(--rh-muted)]"
-              >
-                Mine
-              </span>
-            )}
             {stackInfo && (
               <span
                 title={
