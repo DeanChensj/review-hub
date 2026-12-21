@@ -74,7 +74,7 @@ import {
   normalizeReviewSkill,
   reviewSkillEquals,
 } from '../lib/review-skill.js';
-import { deriveConversationState } from '../lib/conversation.js';
+import { derivePrConversationState } from '../lib/conversation.js';
 import {
   addOrReplaceQuote,
   DiffQuote,
@@ -1260,16 +1260,18 @@ export function useReviewHub() {
   );
   const conversationState = useMemo(
     () =>
-      deriveConversationState({
-        session: activeSession,
-        messages: activeMessages,
+      derivePrConversationState({
+        activeSession,
+        sessions: bundle?.sessions ?? [],
+        messagesBySession: bundle?.messagesBySession ?? {},
         isChatRunning,
         pendingQuestion: pendingChatQuestion,
         pendingAnswer: pendingChatAnswer,
       }),
     [
       activeSession,
-      activeMessages,
+      bundle?.sessions,
+      bundle?.messagesBySession,
       isChatRunning,
       pendingChatQuestion,
       pendingChatAnswer,

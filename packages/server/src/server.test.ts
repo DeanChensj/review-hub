@@ -661,7 +661,8 @@ describe('ReviewHubServer', () => {
     const bundle3 = (await (
       await fetch(`${baseUrl}/api/prs/acme/app/7`, { headers: authHeaders })
     ).json()) as {
-      sessions: Array<{ mode: string; headSha: string }>;
+      sessions: Array<{ id: string; mode: string; headSha: string }>;
+      messagesBySession: Record<string, Array<{ role: string; content: string }>>;
       localState: { lastReviewedSha: string | null } | null;
       deltaInfo?: { available: boolean };
       suggestedResolveThreadIds?: string[];
@@ -671,6 +672,10 @@ describe('ReviewHubServer', () => {
     expect(bundle3.localState?.lastReviewedSha).toBe(headSha);
     expect(bundle3.deltaInfo?.available).toBe(false);
     expect(bundle3.suggestedResolveThreadIds).toEqual(['TH_1']);
+    const priorFull = bundle3.sessions.find((s) => s.mode === 'full');
+    expect(priorFull).toBeDefined();
+    expect(bundle3.messagesBySession[priorFull!.id]?.length).toBeGreaterThanOrEqual(2);
+    expect(bundle3.messagesBySession[bundle3.sessions[0]!.id]?.length).toBeGreaterThanOrEqual(2);
 
     // Advance headSha again -> suggestedResolveThreadIds resets to [] for the new commit
     await fs.writeFile(path.join(localRepo, 'a.ts'), 'export const a = 3;\n');
