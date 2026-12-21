@@ -111,10 +111,34 @@ export function downloadHtmlReport(html: string, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function openHtmlReportInNewTab(html: string): boolean {
+export function openHtmlReportInNewTab(
+  html: string,
+  existingWindow?: Window | null,
+): boolean {
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
   const url = URL.createObjectURL(blob);
-  const opened = window.open(url, '_blank', 'noopener,noreferrer');
+  const win =
+    existingWindow === undefined ? window.open('', '_blank') : existingWindow;
+  if (!win || win.closed) {
+    URL.revokeObjectURL(url);
+    return false;
+  }
+  try {
+    win.opener = null;
+  } catch {
+    // Ignore restricted opener assignment
+  }
+  try {
+    win.location.href = url;
+  } catch {
+    try {
+      win.close();
+    } catch {
+      // Ignore close errors
+    }
+    URL.revokeObjectURL(url);
+    return false;
+  }
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  return Boolean(opened);
+  return true;
 }

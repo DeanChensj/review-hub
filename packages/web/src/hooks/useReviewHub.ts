@@ -184,8 +184,7 @@ export function useReviewHub() {
   const [localRefsLoading, setLocalRefsLoading] = useState(false);
   const localRefsByWorkspaceRef = useRef(localRefsByWorkspace);
   localRefsByWorkspaceRef.current = localRefsByWorkspace;
-  const localRefsLoadingRef = useRef(localRefsLoading);
-  localRefsLoadingRef.current = localRefsLoading;
+  const localRefsLoadingSetRef = useRef<Set<string>>(new Set());
   const [inboxScope, setInboxScope] = useState<InboxScope>(() => {
     const saved = localStorage.getItem('rh-inbox-scope');
     if (
@@ -225,6 +224,8 @@ export function useReviewHub() {
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [focusDiff, setFocusDiff] = useState(false);
+  const focusDiffRef = useRef(focusDiff);
+  focusDiffRef.current = focusDiff;
   const [showShortcuts, setShowShortcuts] = useState(false);
 
   const [activeTab, setActiveTab] = useState<StageTab>('report');
@@ -476,6 +477,8 @@ export function useReviewHub() {
     },
     [inboxScope, showToast],
   );
+  const loadInboxRef = useRef(loadInbox);
+  loadInboxRef.current = loadInbox;
 
   const handleLoadMoreInbox = useCallback(() => {
     const cur = inboxLimitRef.current;
@@ -500,24 +503,46 @@ export function useReviewHub() {
         if (bundleRequestIdRef.current === reqId) {
           setBundle(data);
           if (isLocalBundle(data)) {
-            setLocalTargets((prev) =>
-              data.target.changedFiles === 0
-                ? prev.filter(
-                    (item) => item.workspaceId !== data.target.workspaceId,
-                  )
-                : prev.map((item) =>
-                    item.workspaceId === data.target.workspaceId
-                      ? {
-                          ...item,
-                          ...data.target,
-                          localState: data.localState,
-                          activeDraftCount: data.drafts.filter((d) => d.enabled)
-                            .length,
-                          hasNewChanges: Boolean(data.deltaInfo?.available),
-                        }
-                      : item,
-                  ),
-            );
+            const isDefaultView =
+              ref.kind === 'local' && !ref.diffMode && !ref.baseRef;
+            const isCompletelyClean =
+              data.target.aheadCount === 0 &&
+              data.target.dirtyFileCount === 0 &&
+              data.target.untrackedFileCount === 0;
+            const shouldRemove =
+              data.target.changedFiles === 0 &&
+              (isDefaultView || isCompletelyClean);
+            const updatedItem: InboxLocalTarget = {
+              ...data.target,
+              localState: data.localState,
+              activeDraftCount: data.drafts.filter((d) => d.enabled).length,
+              hasNewChanges: Boolean(data.deltaInfo?.available),
+              pinned: false,
+            };
+            setLocalTargets((prev) => {
+              const existingIdx = prev.findIndex(
+                (item) => item.workspaceId === data.target.workspaceId,
+              );
+              if (shouldRemove) {
+                return existingIdx === -1
+                  ? prev
+                  : prev.filter(
+                      (item) => item.workspaceId !== data.target.workspaceId,
+                    );
+              }
+              if (data.target.changedFiles === 0) {
+                return prev;
+              }
+              if (existingIdx !== -1) {
+                const existing = prev[existingIdx]!;
+                return prev.map((item) =>
+                  item.workspaceId === data.target.workspaceId
+                    ? { ...updatedItem, pinned: existing.pinned }
+                    : item,
+                );
+              }
+              return [updatedItem, ...prev];
+            });
           }
         }
       } catch (err) {
@@ -803,7 +828,7 @@ export function useReviewHub() {
           if (prId.startsWith('local:')) {
             void loadLocalTargets();
           } else {
-            void loadInbox();
+            void loadInboxRef.current();
           }
         } else if (ev.type === 'crosscheck_progress') {
           patchPrJob(ev.prId, (prev) => ({
@@ -831,7 +856,7 @@ export function useReviewHub() {
           if (ev.prId.startsWith('local:')) {
             void loadLocalTargets();
           } else {
-            void loadInbox();
+            void loadInboxRef.current();
           }
         } else if (ev.type === 'session_error') {
           const prId = resolvePrIdForSession(ev.sessionId);
@@ -952,7 +977,7 @@ export function useReviewHub() {
                 outcome.failedCount > 0 ? `, ${outcome.failedCount} failed` : ''
               }`,
             );
-            void loadInbox();
+            void loadInboxRef.current();
           } else if (outcome.next !== batchProgressRef.current) {
             batchProgressRef.current = outcome.next;
             setBatchProgress(outcome.next);
@@ -993,6 +1018,21 @@ export function useReviewHub() {
             );
             jobsByPrIdRef.current = reconciled;
             setJobsByPrId(reconciled);
+            const curBatch = batchProgressRef.current;
+            if (curBatch) {
+              const batchStillActive = res.jobs.some(
+                (job) =>
+                  job.jobId === curBatch.batchId ||
+                  (job.kind === 'batch' &&
+                    (job.prId === 'batch' ||
+                      curBatch.prIds.includes(job.prId))),
+              );
+              if (!batchStillActive) {
+                batchProgressRef.current = null;
+                setBatchProgress(null);
+                void loadInboxRef.current();
+              }
+            }
             if (cur && wasCurRunning) {
               const nowCurJob = reconciled[cur.prId];
               const stillRunning = Boolean(
@@ -1007,7 +1047,7 @@ export function useReviewHub() {
                 if (cur.kind === 'local') {
                   void loadLocalTargets();
                 } else {
-                  void loadInbox();
+                  void loadInboxRef.current();
                 }
               }
             }
@@ -1019,7 +1059,6 @@ export function useReviewHub() {
     );
   }, [
     loadBundleForRef,
-    loadInbox,
     loadLocalTargets,
     patchPrJob,
     resolvePrIdForSession,
@@ -1035,14 +1074,16 @@ export function useReviewHub() {
             item.id === pr.id ? { ...item, localState: res.localState } : item,
           ),
         );
-        if (bundle && !isLocalBundle(bundle) && bundle.pr.id === pr.id) {
-          setBundle({ ...bundle, localState: res.localState });
-        }
+        setBundle((prev) =>
+          prev && !isLocalBundle(prev) && prev.pr.id === pr.id
+            ? { ...prev, localState: res.localState }
+            : prev,
+        );
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err));
       }
     },
-    [bundle, showToast],
+    [showToast],
   );
 
   const handleToggleLocalStar = useCallback(
@@ -1056,14 +1097,16 @@ export function useReviewHub() {
               : item,
           ),
         );
-        if (bundle && isLocalBundle(bundle) && bundle.target.id === target.id) {
-          setBundle({ ...bundle, localState: res.localState });
-        }
+        setBundle((prev) =>
+          prev && isLocalBundle(prev) && prev.target.id === target.id
+            ? { ...prev, localState: res.localState }
+            : prev,
+        );
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err));
       }
     },
-    [bundle, showToast],
+    [showToast],
   );
 
   const currentJob = selectedRef ? jobsByPrId[selectedRef.prId] : undefined;
@@ -1179,7 +1222,7 @@ export function useReviewHub() {
         lastError: null,
       }));
       try {
-        if (activeSession?.externalSessionId) {
+        if (activeSession?.externalSessionId && activeSession.prId === targetPrId) {
           sessionIdToPrIdRef.current.set(activeSession.id, targetPrId);
           patchPrJob(targetPrId, (prev) => ({
             ...prev,
@@ -1351,13 +1394,11 @@ export function useReviewHub() {
         }
       } else if (e.key === 'd') {
         e.preventDefault();
-        setFocusDiff((prev) => {
-          const next = !prev;
-          if (next) {
-            switchTab('files');
-          }
-          return next;
-        });
+        const next = !focusDiffRef.current;
+        setFocusDiff(next);
+        if (next) {
+          switchTab('files');
+        }
       } else if (e.key === 'c') {
         e.preventDefault();
         chatInputRef.current?.focus();
@@ -1665,12 +1706,43 @@ export function useReviewHub() {
       try {
         await removeLocalRepo(target.workspaceId);
         showToast(`Removed ${target.repoName}`);
+        const remainingLocal = localTargets.filter(
+          (t) => t.workspaceId !== target.workspaceId,
+        );
+        setLocalTargets(remainingLocal);
+        if (
+          selectedRefCurrent.current?.kind === 'local' &&
+          selectedRefCurrent.current.workspaceId === target.workspaceId
+        ) {
+          const nextLocal = remainingLocal[0];
+          const nextPr = inbox[0];
+          if (nextLocal) {
+            setSelectedRef({
+              kind: 'local',
+              workspaceId: nextLocal.workspaceId,
+              prId: nextLocal.id,
+            });
+          } else if (nextPr) {
+            setSelectedRef({
+              kind: 'pr',
+              owner: nextPr.owner,
+              repo: nextPr.repo,
+              number: nextPr.number,
+              prId: nextPr.id,
+            });
+          } else {
+            bundleRequestIdRef.current += 1;
+            setBundleLoading(false);
+            setSelectedRef(null);
+            setBundle(null);
+          }
+        }
         await loadLocalTargets();
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err));
       }
     },
-    [loadLocalTargets, showToast],
+    [inbox, loadLocalTargets, localTargets, showToast],
   );
 
   const ensureLocalRefsLoaded = useCallback(
@@ -1679,10 +1751,11 @@ export function useReviewHub() {
       if (
         !opts.refresh &&
         (workspaceId in localRefsByWorkspaceRef.current ||
-          localRefsLoadingRef.current)
+          localRefsLoadingSetRef.current.has(workspaceId))
       ) {
         return;
       }
+      localRefsLoadingSetRef.current.add(workspaceId);
       setLocalRefsLoading(true);
       try {
         const res = await fetchLocalTargetRefs(workspaceId);
@@ -1693,7 +1766,8 @@ export function useReviewHub() {
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err));
       } finally {
-        setLocalRefsLoading(false);
+        localRefsLoadingSetRef.current.delete(workspaceId);
+        setLocalRefsLoading(localRefsLoadingSetRef.current.size > 0);
       }
     },
     [showToast],
@@ -1720,8 +1794,11 @@ export function useReviewHub() {
       loadLocalTargets(),
       ensureLocalRefsLoaded(cur.workspaceId, { refresh: true }),
     ]);
+    if (selectedRefCurrent.current?.prId !== cur.prId) return;
     await loadBundleForRef(cur);
-    showToast('Refreshed local diff');
+    if (selectedRefCurrent.current?.prId === cur.prId) {
+      showToast('Refreshed local diff');
+    }
   }, [loadBundleForRef, loadLocalTargets, ensureLocalRefsLoaded, showToast]);
 
   const handleAddWatchedRepo = useCallback(
@@ -1822,6 +1899,7 @@ export function useReviewHub() {
       body: string;
     }) => {
       if (!selectedRef) return;
+      const targetPrId = selectedRef.prId;
       const { draft } =
         selectedRef.kind === 'local'
           ? await createLocalHumanDraft(selectedRef.workspaceId, input)
@@ -1831,9 +1909,13 @@ export function useReviewHub() {
               selectedRef.number,
               input,
             );
-      setBundle((prev) =>
-        prev ? { ...prev, drafts: [...prev.drafts, draft] } : prev,
-      );
+      setBundle((prev) => {
+        if (!prev) return prev;
+        const prevId = isLocalBundle(prev) ? prev.target.id : prev.pr.id;
+        if (prevId !== targetPrId) return prev;
+        if (prev.drafts.some((d) => d.id === draft.id)) return prev;
+        return { ...prev, drafts: [...prev.drafts, draft] };
+      });
     },
     [selectedRef],
   );
@@ -1888,14 +1970,15 @@ export function useReviewHub() {
       opts?: { replaceExistingPending?: boolean },
     ) => {
       if (!bundle || isLocalBundle(bundle)) return;
+      const targetPr = bundle.pr;
       const { result } = await savePendingReview(
-        bundle.pr.owner,
-        bundle.pr.repo,
-        bundle.pr.number,
+        targetPr.owner,
+        targetPr.repo,
+        targetPr.number,
         {
           body,
           draftIds,
-          expectedHeadSha: bundle.pr.headSha,
+          expectedHeadSha: targetPr.headSha,
           ...(opts?.replaceExistingPending
             ? { replaceExistingPending: true }
             : {}),
@@ -1906,13 +1989,15 @@ export function useReviewHub() {
           ? `${result.publishedCommentCount} inline + ${result.degradedCommentCount} merged into review body`
           : `${result.publishedCommentCount} comment(s)`;
       showToast(`Saved GitHub PENDING review (${commentSummary})`);
-      void loadBundleForRef({
-        kind: 'pr',
-        owner: bundle.pr.owner,
-        repo: bundle.pr.repo,
-        number: bundle.pr.number,
-        prId: bundle.pr.id,
-      });
+      if (selectedRefCurrent.current?.prId === targetPr.id) {
+        void loadBundleForRef({
+          kind: 'pr',
+          owner: targetPr.owner,
+          repo: targetPr.repo,
+          number: targetPr.number,
+          prId: targetPr.id,
+        });
+      }
       void loadInbox();
     },
     [bundle, loadBundleForRef, loadInbox, showToast],
@@ -1927,21 +2012,27 @@ export function useReviewHub() {
       replaceExistingPending?: boolean;
     }) => {
       if (!bundle || isLocalBundle(bundle)) return;
+      const targetPr = bundle.pr;
+      const targetPrId = targetPr.id;
       const orderedPrs = orderedPrsRef.current ?? inbox;
-      const nextPr = findNextNeedsReviewPr(orderedPrs, bundle.pr.id);
+      const nextPr = findNextNeedsReviewPr(orderedPrs, targetPrId);
       const { result, drafts: nextDrafts } = await publishReview(
-        bundle.pr.owner,
-        bundle.pr.repo,
-        bundle.pr.number,
+        targetPr.owner,
+        targetPr.repo,
+        targetPr.number,
         {
           ...input,
-          expectedHeadSha: bundle.pr.headSha,
+          expectedHeadSha: targetPr.headSha,
           ...(input.replaceExistingPending
             ? { replaceExistingPending: true }
             : {}),
         },
       );
-      setBundle((prev) => (prev ? { ...prev, drafts: nextDrafts } : prev));
+      setBundle((prev) =>
+        prev && !isLocalBundle(prev) && prev.pr.id === targetPrId
+          ? { ...prev, drafts: nextDrafts }
+          : prev,
+      );
       const commentSummary =
         result.degradedCommentCount && result.degradedCommentCount > 0
           ? `${result.publishedCommentCount} inline + ${result.degradedCommentCount} merged into review body`
@@ -1959,13 +2050,15 @@ export function useReviewHub() {
         });
       } else {
         showToast(`Published GitHub review (${result.state}, ${commentSummary})`);
-        void loadBundleForRef({
-          kind: 'pr',
-          owner: bundle.pr.owner,
-          repo: bundle.pr.repo,
-          number: bundle.pr.number,
-          prId: bundle.pr.id,
-        });
+        if (selectedRefCurrent.current?.prId === targetPrId) {
+          void loadBundleForRef({
+            kind: 'pr',
+            owner: targetPr.owner,
+            repo: targetPr.repo,
+            number: targetPr.number,
+            prId: targetPrId,
+          });
+        }
       }
       void loadInbox();
     },
@@ -2008,8 +2101,8 @@ export function useReviewHub() {
     }
   }, [bundle, includeThreadsInFixPrompt, showToast]);
 
-  const handleCopyReport = useCallback(async () => {
-    if (!bundle) return;
+  const handleCopyReport = useCallback(async (): Promise<boolean> => {
+    if (!bundle) return false;
     const session = reportSession ?? activeSession;
     const v =
       crossCheckResult?.combinedVerdict ??
@@ -2038,13 +2131,15 @@ export function useReviewHub() {
     const text = parts.join('\n\n').trim();
     if (!text) {
       showToast('No report content to copy yet');
-      return;
+      return false;
     }
     try {
       await navigator.clipboard.writeText(text);
       showToast('Copied review report Markdown');
+      return true;
     } catch {
       showToast('Failed to copy report to clipboard');
+      return false;
     }
   }, [bundle, reportSession, activeSession, crossCheckResult, showToast]);
 
@@ -2107,10 +2202,22 @@ export function useReviewHub() {
   }, [bundle, reportSession, activeSession, crossCheckResult, resolvedTheme]);
 
   const handleOpenHtmlReport = useCallback(async () => {
+    const popup =
+      typeof window !== 'undefined' ? window.open('', '_blank') : null;
+    if (popup) {
+      try {
+        popup.opener = null;
+      } catch {
+        // Ignore restricted opener assignment
+      }
+    }
     try {
       const built = await buildCurrentHtmlReport();
-      if (!built) return;
-      const opened = openHtmlReportInNewTab(built.html);
+      if (!built) {
+        popup?.close();
+        return;
+      }
+      const opened = openHtmlReportInNewTab(built.html, popup);
       if (!opened) {
         downloadHtmlReport(built.html, built.filename);
         showToast('Popup blocked — downloaded HTML report instead');
@@ -2118,6 +2225,7 @@ export function useReviewHub() {
         showToast('Opened interactive HTML report');
       }
     } catch (err) {
+      popup?.close();
       showToast(err instanceof Error ? err.message : 'Failed to build HTML report');
     }
   }, [buildCurrentHtmlReport, showToast]);

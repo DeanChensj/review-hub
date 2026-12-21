@@ -57,12 +57,13 @@ interface HarnessToolbarProps {
   onRunReview: () => Promise<void>;
   hasReport?: boolean;
   hidePrimaryRunButton?: boolean;
+  canRunReview?: boolean;
   reviewFocus?: string;
   onChangeReviewFocus?: (value: string) => void;
   onCancelReview: () => Promise<void>;
   onRunCrossCheck: (harnessIds: string[]) => Promise<void>;
   canCopyReport?: boolean;
-  onCopyReport?: () => Promise<void> | void;
+  onCopyReport?: () => Promise<boolean>;
   onOpenHtmlReport?: () => Promise<void> | void;
   onDownloadHtmlReport?: () => Promise<void> | void;
 }
@@ -109,6 +110,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   onRunReview,
   hasReport = false,
   hidePrimaryRunButton = false,
+  canRunReview = true,
   reviewFocus = '',
   onChangeReviewFocus,
   onCancelReview,
@@ -126,6 +128,16 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   const [pickedHarnesses, setPickedHarnesses] = useState<string[]>([]);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const htmlPopoverRef = useRef<HTMLDivElement | null>(null);
+  const reportCopiedTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (reportCopiedTimerRef.current !== null) {
+        window.clearTimeout(reportCopiedTimerRef.current);
+      }
+    },
+    [],
+  );
 
   const availableHarnesses = useMemo(
     () => harnesses.filter((h) => h.available),
@@ -228,15 +240,17 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
     if (!selectedModel) return '';
     return models.find((m) => m.id === selectedModel)?.label ?? selectedModel;
   }, [models, selectedModel]);
+  const runModelLabel =
+    effectivePopoverHarnessId === selectedHarnessId ? selectedModelLabel : '';
   const trimmedFocus = reviewFocus.trim();
   const focusHint = trimmedFocus
     ? ` · Focus: ${trimmedFocus.slice(0, 60)}${trimmedFocus.length > 60 ? '...' : ''}`
     : '';
-  const runReviewTitle = selectedModelLabel
-    ? `Run review with ${selectedHarnessId} · ${selectedModelLabel}${focusHint}`
+  const runReviewTitle = runModelLabel
+    ? `Run review with ${selectedHarnessId} · ${runModelLabel}${focusHint}`
     : `Run review with ${selectedHarnessId}${focusHint}`;
-  const rerunReviewTitle = selectedModelLabel
-    ? `Start a fresh review session with ${selectedHarnessId} · ${selectedModelLabel}${focusHint}`
+  const rerunReviewTitle = runModelLabel
+    ? `Start a fresh review session with ${selectedHarnessId} · ${runModelLabel}${focusHint}`
     : `Start a fresh review session with ${selectedHarnessId}${focusHint}`;
 
   return (
@@ -415,10 +429,19 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
           <button
             type="button"
             onClick={() => {
-              void Promise.resolve(onCopyReport()).then(() => {
-                setReportCopied(true);
-                window.setTimeout(() => setReportCopied(false), 1600);
-              });
+              void onCopyReport()
+                .then((ok) => {
+                  if (!ok) return;
+                  setReportCopied(true);
+                  if (reportCopiedTimerRef.current !== null) {
+                    window.clearTimeout(reportCopiedTimerRef.current);
+                  }
+                  reportCopiedTimerRef.current = window.setTimeout(() => {
+                    setReportCopied(false);
+                    reportCopiedTimerRef.current = null;
+                  }, 1600);
+                })
+                .catch(() => {});
             }}
             title="Copy review report Markdown"
             aria-label="Copy review report Markdown"
@@ -481,8 +504,8 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
               />
               <span className="max-w-[140px] truncate">
                 {selectedModelLabel
-                  ? `${selectedHarnessId} · ${selectedModelLabel}`
-                  : selectedHarnessId}
+                  ? `${effectivePopoverHarnessId} · ${selectedModelLabel}`
+                  : effectivePopoverHarnessId}
               </span>
               {trimmedFocus && (
                 <span
@@ -681,6 +704,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                             e.preventDefault();
+                            if (!canRunReview) return;
                             setMenuOpen(false);
                             void onRunReview();
                           }
@@ -767,8 +791,9 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
 
                       <button
                         type="button"
-                        disabled={pickedHarnesses.length < 2}
+                        disabled={pickedHarnesses.length < 2 || !canRunReview}
                         onClick={() => {
+                          if (!canRunReview || pickedHarnesses.length < 2) return;
                           const chosen = [...pickedHarnesses];
                           setCompareOpen(false);
                           setPickedHarnesses([]);

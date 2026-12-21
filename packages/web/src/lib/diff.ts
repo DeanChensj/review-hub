@@ -375,7 +375,7 @@ export function analyzeDraftPlacements(
     }
     const entry = { left, right };
     fileLineMaps.set(file.path, entry);
-    if (file.oldPath) {
+    if (file.oldPath && !fileLineMaps.has(file.oldPath)) {
       fileLineMaps.set(file.oldPath, entry);
     }
   }

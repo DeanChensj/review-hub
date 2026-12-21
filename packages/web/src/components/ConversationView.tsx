@@ -47,6 +47,7 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
   targetKind = 'pr',
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [copiedKey, setCopiedKey] = useState<CopyKey | null>(null);
@@ -94,7 +95,23 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
   useEffect(() => {
     setDetailsOpen(false);
     setCopiedKey(null);
+    stickToBottomRef.current = true;
   }, [session?.id]);
+
+  useEffect(() => {
+    stickToBottomRef.current = true;
+  }, [state.turnCount]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onScroll = () => {
+      stickToBottomRef.current =
+        el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, [state.hasContent]);
 
   useEffect(
     () => () => {
@@ -117,14 +134,12 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
     };
 
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).then(markCopied).catch(markCopied);
-    } else {
-      markCopied();
+      navigator.clipboard.writeText(text).then(markCopied).catch(() => {});
     }
   }, []);
 
   useEffect(() => {
-    if (state.hasContent && scrollRef.current) {
+    if (state.hasContent && scrollRef.current && stickToBottomRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [

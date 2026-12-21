@@ -62,9 +62,27 @@ export const TargetDetailHeader: React.FC<TargetDetailHeaderProps> = ({
   onRefreshLocalTarget,
 }) => {
   const [copiedSession, setCopiedSession] = useState(false);
+  const copiedSessionTimerRef = useRef<number | null>(null);
   const [checksOpen, setChecksOpen] = useState(false);
   const [localMenuOpen, setLocalMenuOpen] = useState(false);
   const localPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setCopiedSession(false);
+    if (copiedSessionTimerRef.current !== null) {
+      window.clearTimeout(copiedSessionTimerRef.current);
+      copiedSessionTimerRef.current = null;
+    }
+  }, [activeSession?.id]);
+
+  useEffect(
+    () => () => {
+      if (copiedSessionTimerRef.current !== null) {
+        window.clearTimeout(copiedSessionTimerRef.current);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     setChecksOpen(false);
@@ -120,13 +138,23 @@ export const TargetDetailHeader: React.FC<TargetDetailHeaderProps> = ({
   const starred = Boolean(localState?.starred);
   const stacked = pr ? isStackedBaseRef(pr.baseRef) : false;
   const shortSessionId = activeSession ? activeSession.id.slice(0, 8) : null;
+  const safePrUrl = pr ? sanitizeUrl(pr.url) : undefined;
 
   const handleCopySession = () => {
-    if (!activeSession) return;
-    void navigator.clipboard?.writeText(activeSession.id).then(() => {
-      setCopiedSession(true);
-      window.setTimeout(() => setCopiedSession(false), 1600);
-    });
+    if (!activeSession || !navigator.clipboard?.writeText) return;
+    navigator.clipboard
+      .writeText(activeSession.id)
+      .then(() => {
+        setCopiedSession(true);
+        if (copiedSessionTimerRef.current !== null) {
+          window.clearTimeout(copiedSessionTimerRef.current);
+        }
+        copiedSessionTimerRef.current = window.setTimeout(() => {
+          setCopiedSession(false);
+          copiedSessionTimerRef.current = null;
+        }, 1600);
+      })
+      .catch(() => {});
   };
 
   if (!pr && !localTarget) return null;
@@ -143,16 +171,22 @@ export const TargetDetailHeader: React.FC<TargetDetailHeaderProps> = ({
             {title}
           </h1>
           {pr ? (
-            <a
-              href={pr.url}
-              target="_blank"
-              rel="noreferrer"
-              title={`Open ${pr.owner}/${pr.repo}#${pr.number} on GitHub`}
-              className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[11.5px] font-medium tabular-nums text-[var(--rh-accent)] hover:underline"
-            >
-              <span>#{pr.number}</span>
-              <ExternalLink className="h-2.5 w-2.5 opacity-80" />
-            </a>
+            safePrUrl ? (
+              <a
+                href={safePrUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`Open ${pr.owner}/${pr.repo}#${pr.number} on GitHub`}
+                className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[11.5px] font-medium tabular-nums text-[var(--rh-accent)] hover:underline"
+              >
+                <span>#{pr.number}</span>
+                <ExternalLink className="h-2.5 w-2.5 opacity-80" />
+              </a>
+            ) : (
+              <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-[11.5px] font-medium tabular-nums text-[var(--rh-muted)]">
+                #{pr.number}
+              </span>
+            )
           ) : (
             localTarget && (
               <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-[var(--rh-muted)]">

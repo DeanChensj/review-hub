@@ -206,10 +206,14 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
               return (
                 <React.Fragment key={lIdx}>
                   <tr
-                    id={`diff-line-${filePath}:${targetSide}:${targetLine ?? 0}`}
                     className={`group transition-colors ${rowBgClass}`}
                   >
                     <td
+                      id={
+                        line.leftLine !== null
+                          ? `diff-line-${filePath}:LEFT:${line.leftLine}`
+                          : undefined
+                      }
                       onClick={
                         line.leftLine !== null && canQuote
                           ? (e) =>
@@ -233,6 +237,11 @@ export const DiffHunkTable: React.FC<DiffHunkTableProps> = ({
                       {line.leftLine ?? ''}
                     </td>
                     <td
+                      id={
+                        line.rightLine !== null
+                          ? `diff-line-${filePath}:RIGHT:${line.rightLine}`
+                          : undefined
+                      }
                       onClick={
                         line.rightLine !== null && canQuote
                           ? (e) =>
