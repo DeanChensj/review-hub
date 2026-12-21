@@ -635,4 +635,61 @@ describe('html-report', () => {
     const endSnippet = extractDiffSnippet(files, 'src/new-name.ts', 101, 'RIGHT', 3);
     expect(endSnippet.map((l) => l.text)).toEqual(['line100', 'line101']);
   });
+
+  it('rejects HTML5 comment/PI XSS differentials and unclosed CSS url() while allowing standard XML/comments', () => {
+    const diagramCode = 'flowchart LR\n  A --> B';
+    const key = normalizeMermaidSource(diagramCode);
+    const maliciousSvgs = [
+      '<svg><!--><script>alert(1)</script><!-- --></svg>',
+      '<svg><!---><script>alert(1)</script><!-- --></svg>',
+      '<svg><!-- --!><script>alert(1)</script><!-- --></svg>',
+      '<?xml ><script>alert(1)</script> ?><svg></svg>',
+      '<svg><style>a { background: url(https://evil.com</style></svg>',
+    ];
+
+    for (const bad of maliciousSvgs) {
+      const html = renderHtmlReviewReport({
+        targetKind: 'pr',
+        title: 'Security',
+        author: 'alice',
+        baseRef: 'main',
+        headRef: 'feat/sec',
+        headSha: 'abcdef1234567',
+        additions: 1,
+        deletions: 0,
+        changedFiles: 1,
+        verdict: 'LGTM',
+        risk: 'Low',
+        summary: 'ok',
+        walkthroughMarkdown: `\`\`\`mermaid\n${diagramCode}\n\`\`\``,
+        drafts: [],
+        diffFiles: [],
+        mermaidSvgs: { [key]: bad },
+      });
+      expect(html).not.toContain('<script>alert(1)</script>');
+      expect(html).not.toContain('https://evil.com');
+    }
+
+    const validSvg = '<?xml version="1.0" encoding="UTF-8"?><svg><!-- safe comment --><text>ok</text></svg>';
+    const validHtml = renderHtmlReviewReport({
+      targetKind: 'pr',
+      title: 'Security',
+      author: 'alice',
+      baseRef: 'main',
+      headRef: 'feat/sec',
+      headSha: 'abcdef1234567',
+      additions: 1,
+      deletions: 0,
+      changedFiles: 1,
+      verdict: 'LGTM',
+      risk: 'Low',
+      summary: 'ok',
+      walkthroughMarkdown: `\`\`\`mermaid\n${diagramCode}\n\`\`\``,
+      drafts: [],
+      diffFiles: [],
+      mermaidSvgs: { [key]: validSvg },
+    });
+    expect(validHtml).toContain('<!-- safe comment -->');
+    expect(validHtml).toContain('<text>ok</text>');
+  });
 });

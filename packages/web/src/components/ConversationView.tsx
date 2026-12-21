@@ -417,6 +417,9 @@ export const ConversationView: React.FC<ConversationViewProps> = ({
       <ConversationTurnRail
         scrollContainerRef={scrollRef}
         turns={railTurns}
+        onBeforeJump={() => {
+          stickToBottomRef.current = false;
+        }}
       />
     </div>
   );

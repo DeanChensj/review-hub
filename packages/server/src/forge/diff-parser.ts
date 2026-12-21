@@ -267,6 +267,7 @@ function buildValidDiffLineIndex(files: DiffFile[]): {
   oldPathToNewPath: Map<string, string>;
 } {
   const validLines = new Map<string, ValidDiffFileLines>();
+  const occupiedPaths = new Set<string>();
   const renameFallbacks: Array<{
     oldPath: string;
     newPath: string;
@@ -274,6 +275,9 @@ function buildValidDiffLineIndex(files: DiffFile[]): {
   }> = [];
 
   for (const file of files) {
+    // Record every destination path (including binary/empty files) so a renamed
+    // file's oldPath never aliases onto a newly added binary/empty file.
+    occupiedPaths.add(file.path);
     if (file.isBinary || !file.patch) {
       continue;
     }
@@ -329,8 +333,10 @@ function buildValidDiffLineIndex(files: DiffFile[]): {
 
   const oldPathToNewPath = new Map<string, string>();
   for (const fallback of renameFallbacks) {
-    // Never overwrite an existing destination file.path entry with another file's oldPath.
-    if (!validLines.has(fallback.oldPath)) {
+    // Never overwrite an existing destination file.path (including binary/empty)
+    // with another file's oldPath.
+    if (!occupiedPaths.has(fallback.oldPath)) {
+      occupiedPaths.add(fallback.oldPath);
       validLines.set(fallback.oldPath, fallback.entry);
       oldPathToNewPath.set(fallback.oldPath, fallback.newPath);
     }
@@ -439,12 +445,12 @@ export function appendDegradedThreadsToBody(
 export function validateThreadsAgainstDiff(
   threads: DraftThreadInput[],
   files: DiffFile[],
-): void {
+): DraftThreadInput[] {
   if (threads.length === 0) {
-    return;
+    return [];
   }
 
-  const { invalid } = partitionThreadsAgainstDiff(threads, files);
+  const { valid, invalid } = partitionThreadsAgainstDiff(threads, files);
   if (invalid.length > 0) {
     const formatted = invalid.map(({ thread, reason }) =>
       reason === 'file_not_in_diff'
@@ -455,4 +461,5 @@ export function validateThreadsAgainstDiff(
       `Cannot attach inline comments outside diff hunks: ${formatted.join('; ')}`,
     );
   }
+  return valid;
 }

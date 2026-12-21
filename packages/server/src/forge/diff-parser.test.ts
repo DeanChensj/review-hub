@@ -334,4 +334,56 @@ describe('parseUnifiedDiff', () => {
       { path: 'modern.ts', line: 1, side: 'RIGHT', body: 'Comment on old rename path' },
     ]);
   });
+
+  it('does not let renamed oldPath alias onto a newly added binary or empty file and returns remapped threads from validateThreadsAgainstDiff', () => {
+    const files: DiffFile[] = [
+      {
+        path: 'src/a.ts',
+        status: 'added',
+        additions: 0,
+        deletions: 0,
+        isBinary: true,
+        patch: '',
+      },
+      {
+        path: 'src/b.ts',
+        oldPath: 'src/a.ts',
+        status: 'renamed',
+        additions: 1,
+        deletions: 1,
+        isBinary: false,
+        patch: ['@@ -1,1 +1,1 @@', '-old', '+new'].join('\n'),
+      },
+      {
+        path: 'src/legacy-new.ts',
+        oldPath: 'src/legacy-old.ts',
+        status: 'renamed',
+        additions: 1,
+        deletions: 1,
+        isBinary: false,
+        patch: ['@@ -1,1 +1,1 @@', '-legacy', '+modern'].join('\n'),
+      },
+    ];
+
+    const part = partitionThreadsAgainstDiff(
+      [
+        { path: 'src/a.ts', line: 1, side: 'LEFT', body: 'On new binary' },
+        { path: 'src/legacy-old.ts', line: 1, side: 'LEFT', body: 'On renamed' },
+      ],
+      files,
+    );
+    expect(part.invalid).toHaveLength(1);
+    expect(part.invalid[0]?.reason).toBe('file_not_in_diff');
+    expect(part.valid).toEqual([
+      { path: 'src/legacy-new.ts', line: 1, side: 'LEFT', body: 'On renamed' },
+    ]);
+
+    const validated = validateThreadsAgainstDiff(
+      [{ path: 'src/legacy-old.ts', line: 1, side: 'LEFT', body: 'On renamed' }],
+      files,
+    );
+    expect(validated).toEqual([
+      { path: 'src/legacy-new.ts', line: 1, side: 'LEFT', body: 'On renamed' },
+    ]);
+  });
 });

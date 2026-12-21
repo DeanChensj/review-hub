@@ -10,6 +10,7 @@ export interface ConversationRailTurn {
 interface ConversationTurnRailProps {
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   turns: ConversationRailTurn[];
+  onBeforeJump?: () => void;
 }
 
 function findTurnElement(
@@ -28,6 +29,7 @@ function findTurnElement(
 export const ConversationTurnRail: React.FC<ConversationTurnRailProps> = ({
   scrollContainerRef,
   turns,
+  onBeforeJump,
 }) => {
   const [activeIndex, setActiveIndex] = useState(0);
   const [expanded, setExpanded] = useState(false);
@@ -100,6 +102,7 @@ export const ConversationTurnRail: React.FC<ConversationTurnRailProps> = ({
     if (!container) return;
     const el = findTurnElement(container, turn.id);
     if (el) {
+      onBeforeJump?.();
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   };

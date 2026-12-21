@@ -931,17 +931,23 @@ export class ReviewRunner {
         })),
       );
 
-    let combinedVerdict: ReviewVerdict = 'LGTM';
-    let combinedRisk: RiskLevel = 'Low';
+    let combinedVerdict: ReviewVerdict | null = null;
+    let combinedRisk: RiskLevel | null = null;
     const summaries: string[] = [];
 
     for (const s of successes) {
       const plan = s.result.actionPlan;
       if (plan) {
-        if (verdictRank[plan.verdict] > verdictRank[combinedVerdict]) {
+        if (
+          combinedVerdict === null ||
+          verdictRank[plan.verdict] > verdictRank[combinedVerdict]
+        ) {
           combinedVerdict = plan.verdict;
         }
-        if (riskRank[plan.risk] > riskRank[combinedRisk]) {
+        if (
+          combinedRisk === null ||
+          riskRank[plan.risk] > riskRank[combinedRisk]
+        ) {
           combinedRisk = plan.risk;
         }
         if (plan.summary.trim()) {
