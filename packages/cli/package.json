@@ -7,7 +7,7 @@
   },
   "type": "module",
   "license": "Apache-2.0",
-  "description": "Local-first AI PR & self-review cockpit — reuse Claude Code, Codex, Antigravity, Copilot, DeepSeek & ACP CLIs with zero bot spam, Cross-Check consensus, and offline HTML reports.",
+  "description": "Local-first AI code review cockpit for GitHub PRs & local self-review — reuse Claude Code, Codex, Antigravity, Gemini, OpenCode, Copilot & DeepSeek CLIs with zero bot spam, Cross-Check consensus, and offline HTML reports.",
   "bin": {
     "review-hub": "dist/cli.js"
   },
@@ -28,23 +28,30 @@
     "type": "git",
     "url": "git+https://github.com/DeanChensj/review-hub.git"
   },
-  "homepage": "https://github.com/DeanChensj/review-hub#readme",
+  "homepage": "https://deanchen.me/review-hub/",
   "bugs": {
     "url": "https://github.com/DeanChensj/review-hub/issues"
   },
   "keywords": [
     "code-review",
+    "ai-code-review",
+    "pr-review",
+    "ai-pr-review",
     "github",
     "pull-request",
+    "self-review",
+    "git-diff",
+    "local-first",
     "claude-code",
     "codex",
-    "acp",
-    "deepseek",
+    "antigravity",
     "gemini-cli",
+    "opencode",
     "copilot",
-    "self-review",
-    "ai-code-review",
-    "developer-tools",
-    "local-first"
+    "deepseek",
+    "acp",
+    "github-cli",
+    "cli",
+    "developer-tools"
   ]
 }

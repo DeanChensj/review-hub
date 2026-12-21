@@ -5,8 +5,8 @@
 <h1 align="center">Review Hub</h1>
 
 <p align="center">
-  <strong>把你本机的 Claude Code、Codex 和 Antigravity 变成一个私人 GitHub PR 与本地自审驾驶舱。</strong><br />
-  既能审团队 PR，也能在推送前自审本地分支与未提交改动——没有 SaaS 账号、没有 API 加价、不会在团队 PR 里刷屏，所有 AI 草稿先留在本地 SQLite，等你亲手确认后再发布或一键复制 Fix Prompt。
+  <strong>面向 GitHub PR 与本地 git 自审的本地优先 AI 代码审查驾驶舱。</strong><br />
+  复用你本机的 Claude Code、OpenAI Codex、Antigravity、Gemini CLI、OpenCode、GitHub Copilot CLI 与 DeepSeek CLI，既能审团队 PR，也能在推送前自审本地分支与未提交改动——没有 SaaS 账号、没有 API 加价、不会在团队 PR 里刷屏，所有 AI 草稿先留在本地 SQLite，等你亲手确认后再发布或一键复制 Fix Prompt。
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <a href="https://deanchen.me/review-hub"><strong>▶ 10 秒在线可点 Demo</strong></a> ·
+  <a href="https://deanchen.me/review-hub/"><strong>▶ 10 秒在线可点 Demo</strong></a> ·
   <a href="#为什么做-review-hub">为什么用</a> ·
   <a href="#目前支持什么">支持引擎</a> ·
   <a href="#快速开始">快速开始</a> ·
@@ -139,7 +139,7 @@ npx @review-hub/cli doctor
 npx @review-hub/cli
 ```
 
-也可以直接打开 **[▶ 10 秒在线可点 Demo（deanchen.me/review-hub）](https://deanchen.me/review-hub)** 在浏览器里直接体验（零安装）。
+也可以直接打开 **[▶ 10 秒在线可点 Demo（deanchen.me/review-hub/）](https://deanchen.me/review-hub/)** 在浏览器里直接体验（零安装）。
 
 <details>
 <summary>从源码运行（git clone）</summary>

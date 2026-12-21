@@ -5,8 +5,8 @@
 <h1 align="center">Review Hub</h1>
 
 <p align="center">
-  <strong>Turn your local Claude Code, Codex, and Antigravity CLIs into a private GitHub PR &amp; local self-review cockpit.</strong><br />
-  Review team PRs or self-review your own local branches and uncommitted changes before pushing — no SaaS accounts, no API markups, no bot spam, and every AI draft stays in local SQLite until you publish or copy a Fix Prompt.
+  <strong>Local-first AI code review cockpit for GitHub PRs and local git self-review.</strong><br />
+  Reuse your local Claude Code, OpenAI Codex, Antigravity, Gemini CLI, OpenCode, GitHub Copilot CLI, and DeepSeek CLIs to review team PRs or self-review local branches and uncommitted diffs — no SaaS accounts, no API markups, no bot spam, and every AI draft stays in local SQLite until you publish or copy a Fix Prompt.
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <a href="https://deanchen.me/review-hub"><strong>▶ Try 10-Second Interactive Demo</strong></a> ·
+  <a href="https://deanchen.me/review-hub/"><strong>▶ Try 10-Second Interactive Demo</strong></a> ·
   <a href="#why-review-hub">Why</a> ·
   <a href="#what-works-today">Harnesses</a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -139,7 +139,7 @@ npx @review-hub/cli doctor
 npx @review-hub/cli
 ```
 
-Or click **[▶ Try the 10-Second Interactive Demo (deanchen.me/review-hub)](https://deanchen.me/review-hub)** right in your browser (zero install).
+Or click **[▶ Try the 10-Second Interactive Demo (deanchen.me/review-hub/)](https://deanchen.me/review-hub/)** right in your browser (zero install).
 
 <details>
 <summary>Run from Source (git clone)</summary>
