@@ -71,9 +71,6 @@ interface HarnessToolbarProps {
   savedRepoReviewSkill?: ReviewSkillSelection;
   repoLabel?: string | null;
   onChangeReviewSkill?: (next: ReviewSkillSelection) => void;
-  onSaveRepoReviewSkill?: (next: ReviewSkillSelection) => Promise<void> | void;
-  onClearRepoReviewSkill?: () => Promise<void> | void;
-  onSetGlobalDefaultSkill?: (next: ReviewSkillSelection) => Promise<void> | void;
   skills?: ReviewSkillCatalogItem[];
   skillsLoading?: boolean;
   onEnsureTargetSkills?: () => Promise<void> | void;
@@ -140,9 +137,6 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   savedRepoReviewSkill,
   repoLabel = null,
   onChangeReviewSkill,
-  onSaveRepoReviewSkill,
-  onClearRepoReviewSkill,
-  onSetGlobalDefaultSkill,
   skills = [],
   skillsLoading = false,
   onEnsureTargetSkills,
@@ -785,9 +779,6 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                       globalDefault={globalDefaultReviewSkill}
                       savedRepoSkill={savedRepoReviewSkill}
                       repoLabel={repoLabel}
-                      onSaveForRepo={onSaveRepoReviewSkill}
-                      onClearRepoSkill={onClearRepoReviewSkill}
-                      onSetGlobalDefault={onSetGlobalDefaultSkill}
                       skills={skills}
                       loading={skillsLoading}
                       onRefresh={onRefreshTargetSkills}

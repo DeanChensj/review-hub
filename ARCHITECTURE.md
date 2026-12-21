@@ -97,12 +97,12 @@ packages/
     │   ├── syntax.ts           # Zero-dependency line tokenizer & word-diff/syntax merger
     │   └── tool-trace.ts       # Collapsible 1-line tool/permission trace formatter
     └── components/
-        ├── ReviewInbox.tsx     # Pure collapsible PR & Local workspace queue sidebar (incl. truncation banner & Load more)
-        ├── inbox/              # `InboxTriageBar` (human turn-taking pills `Needs Review`/`Waiting`/`Approved`/`All`, structured search, `Verdict`/`Size` filters, view/watched-repos popover, open/refresh), `EmptyResultGuard`, `InboxLocalCard`, `InboxPrCard` (size, age, stack badge, `Approved` & `AI:` badges)
+        ├── ReviewInbox.tsx     # Pure collapsible PR & Local workspace queue sidebar (incl. truncation banner, Load more & per-repo skill picker triggers)
+        ├── inbox/              # `InboxTriageBar` (human turn-taking pills `Needs Review`/`Waiting`/`Approved`/`All`, structured search, `Verdict`/`Size` filters, view/watched-repos popover, open/refresh), `EmptyResultGuard`, `InboxLocalCard`, `InboxPrCard` (size, age, stack badge, `Approved` & `AI:` badges), `RepoSkillPopover` (minimal per-repo review skill selector)
         ├── TargetDetailHeader.tsx # Calm 2-row PR/Local triage header (size, `Conflict` & clickable failed CI checks, metadata strip, session copy, Star)
         ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, HTML export menu, Copy report, Local context pill, single Engine/Model/Review Skill/Pre-Review Focus/Compare popover, Run Review / Verify Fixes
         ├── ModelSelector.tsx   # Lazy-loaded native model select with L2 Custom model fallback
-        ├── ReviewSkillSelector.tsx # Single Run Config review skill selector (Auto summary, folded other skills, repo/global save actions, custom path & built-in rubric toggle)
+        ├── ReviewSkillSelector.tsx # Single Run Config per-PR review skill selector (Auto summary, folded other skills, Reset to repo/global default, custom path & built-in rubric toggle)
         ├── ReviewSkillsModal.tsx   # Global Review Skills settings modal (global default cards, per-repo overrides, extraSkillDirs, discovered local skills)
         ├── ReviewReportView.tsx# Persistent failure recovery banner (`Retry` / `Switch Engine`), verdict/risk/Delta cards, Cross-Check consensus, merged context/tool-trace inline strip, Action Plan w/ severity-first sorting & filters
         ├── ConversationTurnRail.tsx # Floating right-edge conversation turn progress tick rail (`N/M`) with hover mini-TOC popover

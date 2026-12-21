@@ -504,6 +504,10 @@ export function App() {
             onToggleLocalStar={hub.handleToggleLocalStar}
             onRemoveLocalRepo={hub.handleRemoveLocalRepo}
             onToggleStar={hub.handleToggleStar}
+            repoReviewSkills={hub.repoReviewSkills}
+            globalDefaultReviewSkill={hub.globalDefaultReviewSkill}
+            localSkills={hub.skillsConfig?.skills ?? []}
+            onSaveRepoReviewSkill={hub.handleSaveRepoReviewSkill}
           />
         )}
 
@@ -596,9 +600,6 @@ export function App() {
               savedRepoReviewSkill={hub.savedRepoReviewSkill}
               repoLabel={hub.activeRepoLabel}
               onChangeReviewSkill={hub.handleChangeReviewSkill}
-              onSaveRepoReviewSkill={hub.handleSaveActiveRepoReviewSkill}
-              onClearRepoReviewSkill={hub.handleClearActiveRepoReviewSkill}
-              onSetGlobalDefaultSkill={hub.handleSetGlobalDefaultSkill}
               skills={hub.activeSkills}
               skillsLoading={hub.skillsLoading}
               onEnsureTargetSkills={hub.ensureTargetSkillsLoaded}

@@ -1,5 +1,10 @@
-import type { InboxScope } from '@review-hub/shared';
-import { ChevronDown, ChevronRight, Filter } from 'lucide-react';
+import {
+  type InboxScope,
+  makeLocalRepoSkillKey,
+  type ReviewSkillCatalogItem,
+  type ReviewSkillSelection,
+} from '@review-hub/shared';
+import { BookOpen, ChevronDown, ChevronRight, Filter } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import type { InboxLocalTarget, InboxPullRequest } from '../lib/api.js';
 import type { PrSizeTier } from '../lib/format-meta.js';
@@ -10,9 +15,14 @@ import type {
   PrStackInfo,
 } from '../lib/inbox-view.js';
 import type { PrCardJobStatus } from '../lib/job-state.js';
+import { formatSkillLabel } from '../lib/review-skill.js';
 import { EmptyResultGuard } from './inbox/EmptyResultGuard.js';
 import { InboxLocalCard } from './inbox/InboxLocalCard.js';
 import { InboxPrCard } from './inbox/InboxPrCard.js';
+import {
+  type RepoSkillPickerTarget,
+  RepoSkillPopover,
+} from './inbox/RepoSkillPopover.js';
 
 interface ReviewInboxProps {
   groups: InboxGroup[];
@@ -46,6 +56,14 @@ interface ReviewInboxProps {
   onToggleLocalStar?: (target: InboxLocalTarget, starred: boolean) => void;
   onRemoveLocalRepo?: (target: InboxLocalTarget) => Promise<void>;
   onToggleStar: (pr: InboxPullRequest, starred: boolean) => void;
+  repoReviewSkills?: Record<string, ReviewSkillSelection>;
+  globalDefaultReviewSkill?: ReviewSkillSelection;
+  localSkills?: ReviewSkillCatalogItem[];
+  onSaveRepoReviewSkill?: (
+    repoKey: string,
+    repoLabel: string,
+    skill: ReviewSkillSelection | null,
+  ) => Promise<void>;
 }
 
 function readStoredStringArray(key: string): string[] {
@@ -102,10 +120,16 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   onToggleLocalStar,
   onRemoveLocalRepo,
   onToggleStar,
+  repoReviewSkills,
+  globalDefaultReviewSkill = { mode: 'auto' },
+  localSkills = [],
+  onSaveRepoReviewSkill,
 }) => {
   const [internalCollapsedGroups, setInternalCollapsedGroups] = useState<Set<string>>(
     () => new Set(readStoredStringArray('rh-inbox-collapsed-groups')),
   );
+  const [activeSkillPicker, setActiveSkillPicker] =
+    useState<RepoSkillPickerTarget | null>(null);
 
   useEffect(() => {
     if (!externalCollapsedGroups) {
@@ -155,21 +179,54 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
               </button>
             </div>
             {!collapsedGroups.has('__local__') &&
-              filteredLocalTargets.map((target) => (
-                <InboxLocalCard
-                  key={target.id}
-                  target={target}
-                  selected={target.id === selectedPrId}
-                  jobStatus={jobStatusByPrId?.[target.id]}
-                  onSelect={onSelectLocalTarget}
-                  onToggleStar={onToggleLocalStar ?? (() => undefined)}
-                  onRemovePinned={
-                    target.pinned && onRemoveLocalRepo
-                      ? (t) => void onRemoveLocalRepo(t)
-                      : undefined
-                  }
-                />
-              ))}
+              filteredLocalTargets.map((target) => {
+                const repoKey = makeLocalRepoSkillKey(target.workspaceId);
+                const saved = repoReviewSkills?.[repoKey];
+                const savedSkillLabel = saved
+                  ? formatSkillLabel(saved, localSkills)
+                  : null;
+                return (
+                  <InboxLocalCard
+                    key={target.id}
+                    target={target}
+                    selected={target.id === selectedPrId}
+                    jobStatus={jobStatusByPrId?.[target.id]}
+                    savedSkillLabel={savedSkillLabel}
+                    skillPickerOpen={activeSkillPicker?.repoKey === repoKey}
+                    onOpenSkillPicker={
+                      onSaveRepoReviewSkill
+                        ? (t, rect) => {
+                            setActiveSkillPicker((prev) =>
+                              prev?.repoKey === repoKey
+                                ? null
+                                : {
+                                    repoKey,
+                                    repoLabel: t.repoName,
+                                    skillsTarget: {
+                                      kind: 'local',
+                                      workspaceId: t.workspaceId,
+                                    },
+                                    anchorRect: {
+                                      top: rect.top,
+                                      left: rect.left,
+                                      right: rect.right,
+                                      bottom: rect.bottom,
+                                    },
+                                  },
+                            );
+                          }
+                        : undefined
+                    }
+                    onSelect={onSelectLocalTarget}
+                    onToggleStar={onToggleLocalStar ?? (() => undefined)}
+                    onRemovePinned={
+                      target.pinned && onRemoveLocalRepo
+                        ? (t) => void onRemoveLocalRepo(t)
+                        : undefined
+                    }
+                  />
+                );
+              })}
           </div>
         )}
         {filteredPrCount === 0 ? (
@@ -234,27 +291,115 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                       {group.prs.length}
                     </span>
                   </button>
-                  {group.repoSlug && (
-                    <button
-                      type="button"
-                      onClick={() => onToggleRepoFilter(group.repoSlug!)}
-                      title={
-                        effectiveRepoFilter?.toLowerCase() ===
-                        group.repoSlug.toLowerCase()
-                          ? 'Show all repos'
-                          : `Only show ${group.fullLabel ?? group.label}`
-                      }
-                      aria-label={`Filter to ${group.fullLabel ?? group.label}`}
-                      className={`rounded p-0.5 transition ${
-                        effectiveRepoFilter?.toLowerCase() ===
-                        group.repoSlug.toLowerCase()
-                          ? 'text-[var(--rh-accent)]'
-                          : 'text-[var(--rh-muted)] opacity-0 hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] focus-visible:opacity-100 group-hover:opacity-100'
-                      }`}
-                    >
-                      <Filter className="h-3 w-3" />
-                    </button>
-                  )}
+                  {group.repoSlug && (() => {
+                    const repoKey = group.repoSlug.toLowerCase();
+                    const firstPr = group.prs[0];
+                    const saved = repoReviewSkills?.[repoKey];
+                    const savedLabel = saved
+                      ? formatSkillLabel(saved, localSkills)
+                      : null;
+                    const pickerOpen = activeSkillPicker?.repoKey === repoKey;
+                    const filtered =
+                      effectiveRepoFilter?.toLowerCase() === repoKey;
+                    return (
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {onSaveRepoReviewSkill && firstPr &&
+                          (savedLabel ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const rect =
+                                  e.currentTarget.getBoundingClientRect();
+                                setActiveSkillPicker((prev) =>
+                                  prev?.repoKey === repoKey
+                                    ? null
+                                    : {
+                                        repoKey,
+                                        repoLabel:
+                                          group.fullLabel ?? group.label,
+                                        skillsTarget: {
+                                          kind: 'pr',
+                                          owner: firstPr.owner,
+                                          repo: firstPr.repo,
+                                          number: firstPr.number,
+                                        },
+                                        anchorRect: {
+                                          top: rect.top,
+                                          left: rect.left,
+                                          right: rect.right,
+                                          bottom: rect.bottom,
+                                        },
+                                      },
+                                );
+                              }}
+                              title={`Repo review skill: ${savedLabel} (click to change)`}
+                              aria-label={`Change review skill for ${group.fullLabel ?? group.label}`}
+                              className="inline-flex max-w-[76px] items-center gap-1 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+                            >
+                              <BookOpen className="h-2.5 w-2.5 shrink-0" />
+                              <span className="truncate">{savedLabel}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const rect =
+                                  e.currentTarget.getBoundingClientRect();
+                                setActiveSkillPicker((prev) =>
+                                  prev?.repoKey === repoKey
+                                    ? null
+                                    : {
+                                        repoKey,
+                                        repoLabel:
+                                          group.fullLabel ?? group.label,
+                                        skillsTarget: {
+                                          kind: 'pr',
+                                          owner: firstPr.owner,
+                                          repo: firstPr.repo,
+                                          number: firstPr.number,
+                                        },
+                                        anchorRect: {
+                                          top: rect.top,
+                                          left: rect.left,
+                                          right: rect.right,
+                                          bottom: rect.bottom,
+                                        },
+                                      },
+                                );
+                              }}
+                              title={`Set review skill for ${group.fullLabel ?? group.label}`}
+                              aria-label={`Set review skill for ${group.fullLabel ?? group.label}`}
+                              className={`rounded p-0.5 transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] ${
+                                pickerOpen
+                                  ? 'text-[var(--rh-accent)] opacity-100'
+                                  : 'text-[var(--rh-muted)] opacity-0 focus-visible:opacity-100 group-hover:opacity-100'
+                              }`}
+                            >
+                              <BookOpen className="h-3 w-3" />
+                            </button>
+                          ))}
+                        <button
+                          type="button"
+                          onClick={() => onToggleRepoFilter(group.repoSlug!)}
+                          title={
+                            filtered
+                              ? 'Show all repos'
+                              : `Only show ${group.fullLabel ?? group.label}`
+                          }
+                          aria-label={`Filter to ${group.fullLabel ?? group.label}`}
+                          className={`rounded p-0.5 transition ${
+                            filtered
+                              ? 'text-[var(--rh-accent)]'
+                              : 'text-[var(--rh-muted)] opacity-0 hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] focus-visible:opacity-100 group-hover:opacity-100'
+                          }`}
+                        >
+                          <Filter className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
                 {!isCollapsed && cards}
               </div>
@@ -283,6 +428,16 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
           </div>
         )}
       </div>
+      {activeSkillPicker && onSaveRepoReviewSkill && (
+        <RepoSkillPopover
+          target={activeSkillPicker}
+          currentSelection={repoReviewSkills?.[activeSkillPicker.repoKey]}
+          globalDefault={globalDefaultReviewSkill}
+          localSkillsFallback={localSkills}
+          onSelect={onSaveRepoReviewSkill}
+          onClose={() => setActiveSkillPicker(null)}
+        />
+      )}
     </aside>
   );
 };

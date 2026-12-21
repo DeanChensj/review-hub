@@ -32,9 +32,6 @@ interface ReviewSkillSelectorProps {
   globalDefault?: ReviewSkillSelection;
   savedRepoSkill?: ReviewSkillSelection;
   repoLabel?: string | null;
-  onSaveForRepo?: (next: ReviewSkillSelection) => Promise<void> | void;
-  onClearRepoSkill?: () => Promise<void> | void;
-  onSetGlobalDefault?: (next: ReviewSkillSelection) => Promise<void> | void;
   skills: ReviewSkillCatalogItem[];
   allowRepoSkills?: boolean;
   loading?: boolean;
@@ -60,9 +57,6 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
   globalDefault,
   savedRepoSkill,
   repoLabel = null,
-  onSaveForRepo,
-  onClearRepoSkill,
-  onSetGlobalDefault,
   skills,
   allowRepoSkills = true,
   loading = false,
@@ -73,7 +67,6 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
   const normalized = useMemo(() => normalizeReviewSkill(value), [value]);
   const [open, setOpen] = useState(false);
   const [otherExpanded, setOtherExpanded] = useState(false);
-  const [savingDefault, setSavingDefault] = useState(false);
   const [customSource, setCustomSource] = useState<'repo' | 'local' | null>(null);
   const [draftPath, setDraftPath] = useState('');
   const dropdownRef = useRef<HTMLDivElement | null>(null);
@@ -111,13 +104,6 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
         : undefined;
   const hasPrOverride =
     effectiveDefault !== undefined && !reviewSkillEquals(normalized, effectiveDefault);
-  const isUsingSavedRepo = !hasPrOverride && savedRepoSkill !== undefined;
-  const canSaveForRepo = hasPrOverride && Boolean(onSaveForRepo) && Boolean(repoLabel);
-  const canSetGlobalDefault =
-    hasPrOverride &&
-    !canSaveForRepo &&
-    Boolean(onSetGlobalDefault) &&
-    (normalized.mode !== 'skill' || normalized.source === 'local');
   const selectId = `${idPrefix}-select`;
   const keepBuiltin =
     normalized.mode === 'skill' && Boolean(normalized.includeBuiltinRubric);
@@ -179,36 +165,6 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open]);
-
-  const handleSaveGlobalDefault = async () => {
-    if (!onSetGlobalDefault || savingDefault) return;
-    setSavingDefault(true);
-    try {
-      await onSetGlobalDefault(normalized);
-    } finally {
-      setSavingDefault(false);
-    }
-  };
-
-  const handleSaveForRepo = async () => {
-    if (!onSaveForRepo || savingDefault) return;
-    setSavingDefault(true);
-    try {
-      await onSaveForRepo(normalized);
-    } finally {
-      setSavingDefault(false);
-    }
-  };
-
-  const handleClearRepoSkill = async () => {
-    if (!onClearRepoSkill || savingDefault) return;
-    setSavingDefault(true);
-    try {
-      await onClearRepoSkill();
-    } finally {
-      setSavingDefault(false);
-    }
-  };
 
   const selectOption = (next: ReviewSkillSelection) => {
     if (!reviewSkillEquals(next, normalized)) {
@@ -326,28 +282,6 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
           Review Skill
         </label>
         <div className="flex items-center gap-1">
-          {canSaveForRepo && onSaveForRepo && (
-            <button
-              type="button"
-              disabled={disabled || savingDefault}
-              onClick={() => void handleSaveForRepo()}
-              title={`Save for all PRs in ${repoLabel}`}
-              className="rounded px-1 text-[10px] font-medium text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-40"
-            >
-              Save for repo
-            </button>
-          )}
-          {canSetGlobalDefault && onSetGlobalDefault && (
-            <button
-              type="button"
-              disabled={disabled || savingDefault}
-              onClick={() => void handleSaveGlobalDefault()}
-              title="Save as global default review skill"
-              className="rounded px-1 text-[10px] font-medium text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-40"
-            >
-              Set default
-            </button>
-          )}
           {hasPrOverride && effectiveDefault && (
             <button
               type="button"
@@ -362,31 +296,6 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
             >
               Reset
             </button>
-          )}
-          {isUsingSavedRepo && (
-            <>
-              <span
-                title={
-                  repoLabel
-                    ? `Saved for ${repoLabel}`
-                    : 'Saved for this repo'
-                }
-                className="rounded bg-emerald-500/12 px-1 py-0.5 font-mono text-[9.5px] font-semibold uppercase text-emerald-700 dark:text-emerald-300"
-              >
-                Repo
-              </span>
-              {onClearRepoSkill && (
-                <button
-                  type="button"
-                  disabled={disabled || savingDefault}
-                  onClick={() => void handleClearRepoSkill()}
-                  title={`Clear saved skill for ${repoLabel ?? 'this repo'} and use global default`}
-                  className="rounded px-1 text-[10px] font-medium text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-40"
-                >
-                  Reset
-                </button>
-              )}
-            </>
           )}
           {onRefresh && (
             <button
