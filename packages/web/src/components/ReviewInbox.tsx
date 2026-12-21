@@ -14,7 +14,6 @@ import {
   type InboxAiVerdictFilter,
   type InboxGroup,
   type InboxStatusFilter,
-  isPrAuthoredByViewer,
   type PrStackInfo,
 } from '../lib/inbox-view.js';
 import type { PrCardJobStatus } from '../lib/job-state.js';
@@ -46,7 +45,6 @@ interface ReviewInboxProps {
   statusFilter?: InboxStatusFilter;
   hideDrafts?: boolean;
   hideBots?: boolean;
-  viewerLogin?: string | null;
   sizeFilter?: PrSizeTier | null;
   aiVerdictFilter?: InboxAiVerdictFilter | null;
   inboxLimit?: number;
@@ -112,7 +110,6 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   statusFilter = 'All',
   hideDrafts = false,
   hideBots = false,
-  viewerLogin = null,
   sizeFilter = null,
   aiVerdictFilter = null,
   inboxLimit = INBOX_DEFAULT_LIMIT,
@@ -267,8 +264,6 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
                   repoLabelBySlug.get(`${pr.owner}/${pr.repo}`.toLowerCase()) ??
                   pr.repo
                 }
-                isMine={isPrAuthoredByViewer(pr, viewerLogin)}
-                showMineLabel={scope !== 'authored'}
                 stackInfo={stackMap.get(pr.id)}
                 jobStatus={jobStatusByPrId?.[pr.id]}
                 onSelect={onSelectPr}

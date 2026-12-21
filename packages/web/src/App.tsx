@@ -479,7 +479,6 @@ export function App() {
             statusFilter={triage.filter}
             hideDrafts={triage.hideDrafts}
             hideBots={triage.hideBots}
-            viewerLogin={hub.health?.auth.username ?? null}
             sizeFilter={triage.sizeFilter}
             aiVerdictFilter={triage.aiVerdictFilter}
             inboxLimit={hub.inboxLimit}
