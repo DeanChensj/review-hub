@@ -1301,4 +1301,80 @@ describe('GitHubForgeProvider', () => {
       }),
     ).rejects.toThrow(/previous GitHub PENDING review was cleared/);
   });
+
+  it('remaps renamed oldPath threads to destination path in direct savePendingReview and publishReview calls', async () => {
+    const sentPaths: string[] = [];
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+        if (body.query.includes('ViewerPendingReviews')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'reviewer1' },
+                repository: { pullRequest: { id: 'PR_RN_1', reviews: { nodes: [] } } },
+              },
+            }),
+          );
+        }
+        if (body.query.includes('AddPullRequestReview')) {
+          const threads = (body.variables.input as { threads: Array<{ path: string }> }).threads;
+          sentPaths.push(...threads.map((t) => t.path));
+          return new Response(
+            JSON.stringify({
+              data: {
+                addPullRequestReview: {
+                  pullRequestReview: { id: 'REV_RN', state: 'PENDING', comments: { totalCount: threads.length } },
+                },
+              },
+            }),
+          );
+        }
+        if (body.query.includes('SubmitPullRequestReview')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                submitPullRequestReview: {
+                  pullRequestReview: { id: 'REV_RN', state: 'COMMENTED' },
+                },
+              },
+            }),
+          );
+        }
+        throw new Error(`Unexpected query: ${body.query}`);
+      }),
+    });
+
+    const renamedDiff = [
+      {
+        path: 'src/new-name.ts',
+        oldPath: 'src/old-name.ts',
+        status: 'renamed' as const,
+        additions: 1,
+        deletions: 1,
+        isBinary: false,
+        patch: ['@@ -1,1 +1,1 @@', '-old', '+new'].join('\n'),
+      },
+    ];
+
+    await provider.savePendingReview({
+      owner: 'acme',
+      repo: 'core',
+      number: 12,
+      threads: [{ path: 'src/old-name.ts', line: 1, side: 'LEFT', body: 'Check rename' }],
+      diffFiles: renamedDiff,
+    });
+    await provider.publishReview({
+      owner: 'acme',
+      repo: 'core',
+      number: 12,
+      action: 'COMMENT',
+      body: 'Note',
+      threads: [{ path: 'src/old-name.ts', line: 1, side: 'LEFT', body: 'Check rename' }],
+      diffFiles: renamedDiff,
+    });
+
+    expect(sentPaths).toEqual(['src/new-name.ts', 'src/new-name.ts']);
+  });
 });

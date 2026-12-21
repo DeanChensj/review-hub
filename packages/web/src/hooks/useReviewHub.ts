@@ -1213,24 +1213,31 @@ export function useReviewHub() {
     void loadHarnessModels(activeToolbarHarnessId, { refresh: true });
   }, [loadHarnessModels, activeToolbarHarnessId]);
 
-  const reconcileActiveJobsAfterConflict = useCallback(async () => {
-    try {
-      const res = await fetchActiveJobs();
-      for (const job of res.jobs) {
-        if (job.sessionId && job.prId !== 'batch') {
-          sessionIdToPrIdRef.current.set(job.sessionId, job.prId);
+  const reconcileActiveJobsAfterConflict = useCallback(
+    async (targetPrId: string, rollbackState?: PrJobState) => {
+      const restored = rollbackState ?? createEmptyPrJobState(targetPrId);
+      const nextLocal = { ...jobsByPrIdRef.current, [targetPrId]: restored };
+      jobsByPrIdRef.current = nextLocal;
+      setJobsByPrId(nextLocal);
+      try {
+        const res = await fetchActiveJobs();
+        for (const job of res.jobs) {
+          if (job.sessionId && job.prId !== 'batch') {
+            sessionIdToPrIdRef.current.set(job.sessionId, job.prId);
+          }
         }
+        const reconciled = reconcileJobsWithActiveList(
+          res.jobs,
+          jobsByPrIdRef.current,
+        );
+        jobsByPrIdRef.current = reconciled;
+        setJobsByPrId(reconciled);
+      } catch {
+        // Optimistic state was already rolled back above.
       }
-      const reconciled = reconcileJobsWithActiveList(
-        res.jobs,
-        jobsByPrIdRef.current,
-      );
-      jobsByPrIdRef.current = reconciled;
-      setJobsByPrId(reconciled);
-    } catch {
-      // Best-effort reconciliation after 409 conflict
-    }
-  }, []);
+    },
+    [],
+  );
 
   const handleSendChat = useCallback(
     async (q: string) => {
@@ -1238,6 +1245,7 @@ export function useReviewHub() {
       if (!target) return;
       const targetPrId = target.prId;
       if (isPrJobActive(jobsByPrIdRef.current[targetPrId])) return;
+      const prevJobState = jobsByPrIdRef.current[targetPrId];
       switchTab('conversation');
       patchPrJob(targetPrId, (prev) => ({
         ...prev,
@@ -1295,7 +1303,7 @@ export function useReviewHub() {
         const msg = err instanceof Error ? err.message : String(err);
         if (err instanceof ApiError && err.status === 409) {
           showToast(msg);
-          void reconcileActiveJobsAfterConflict();
+          void reconcileActiveJobsAfterConflict(targetPrId, prevJobState);
           return;
         }
         patchPrJob(targetPrId, (prev) => ({
@@ -1528,6 +1536,7 @@ export function useReviewHub() {
       if (!target) return;
       const targetPrId = target.prId;
       if (isPrJobActive(jobsByPrIdRef.current[targetPrId])) return;
+      const prevJobState = jobsByPrIdRef.current[targetPrId];
       const model = selectedModelByHarness[harnessId]?.trim() || undefined;
       switchTab('report');
       patchPrJob(targetPrId, (prev) => ({
@@ -1599,7 +1608,7 @@ export function useReviewHub() {
         const msg = err instanceof Error ? err.message : String(err);
         if (err instanceof ApiError && err.status === 409) {
           showToast(msg);
-          void reconcileActiveJobsAfterConflict();
+          void reconcileActiveJobsAfterConflict(targetPrId, prevJobState);
           return;
         }
         patchPrJob(targetPrId, (prev) => ({
@@ -1648,6 +1657,7 @@ export function useReviewHub() {
       if (!target) return;
       const targetPrId = target.prId;
       if (isPrJobActive(jobsByPrIdRef.current[targetPrId])) return;
+      const prevJobState = jobsByPrIdRef.current[targetPrId];
       switchTab('report');
       patchPrJob(targetPrId, (prev) => ({
         ...prev,
@@ -1701,7 +1711,7 @@ export function useReviewHub() {
         const msg = err instanceof Error ? err.message : String(err);
         if (err instanceof ApiError && err.status === 409) {
           showToast(msg);
-          void reconcileActiveJobsAfterConflict();
+          void reconcileActiveJobsAfterConflict(targetPrId, prevJobState);
           return;
         }
         patchPrJob(targetPrId, (prev) => ({

@@ -668,7 +668,7 @@ export function App() {
             </div>
 
             <ChatPane
-              key={activeBundleId ?? 'none'}
+              key={hub.selectedRef?.prId ?? activeBundleId ?? 'none'}
               targetKind={localBundle ? 'local' : 'pr'}
               isChatRunning={hub.isChatRunning}
               disabled={hub.isReviewRunning || hub.crossCheckRunning}

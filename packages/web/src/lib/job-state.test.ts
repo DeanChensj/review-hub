@@ -290,4 +290,40 @@ describe('job-state helpers', () => {
       'o/r#2': { status: 'failed', kind: 'verify', error: 'timeout after 180s' },
     });
   });
+
+  it('clears stale sessionId, pending chat, and crossCheckProgress when hydrating a different jobId', () => {
+    const existing = updatePrJob({}, 'o/r#1', (prev) => ({
+      ...prev,
+      status: 'running',
+      kind: 'chat',
+      jobId: 'old-job',
+      sessionId: 'old-session',
+      pendingChatQuestion: 'rejected question',
+      pendingChatAnswer: 'stale answer',
+      crossCheckProgress: { claude: 'started' },
+    }));
+
+    const hydrated = hydrateJobsFromActiveList(
+      [
+        {
+          jobId: 'server-job',
+          prId: 'o/r#1',
+          kind: 'review',
+          startedAt: '2026-12-20T00:00:00.000Z',
+        },
+      ],
+      existing,
+    );
+
+    expect(hydrated['o/r#1']).toMatchObject({
+      jobId: 'server-job',
+      sessionId: null,
+      pendingChatQuestion: null,
+      pendingChatAnswer: null,
+      crossCheckProgress: {},
+      isReviewRunning: true,
+      isChatRunning: false,
+      crossCheckRunning: false,
+    });
+  });
 });

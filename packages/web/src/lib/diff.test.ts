@@ -313,4 +313,52 @@ describe('web diff utilities', () => {
       inHunk: true,
     });
   });
+
+  it('does not let a renamed file oldPath alias onto a newly added empty or binary file', () => {
+    const files: DiffFile[] = [
+      {
+        path: 'src/a.ts',
+        status: 'added',
+        additions: 0,
+        deletions: 0,
+        patch: '',
+        isBinary: true,
+      },
+      {
+        path: 'src/b.ts',
+        oldPath: 'src/a.ts',
+        status: 'renamed',
+        additions: 1,
+        deletions: 1,
+        patch: ['@@ -1,1 +1,1 @@', '-old', '+new'].join('\n'),
+        isBinary: false,
+      },
+    ];
+
+    const draft: DraftComment = {
+      id: 'd-binary',
+      prId: 'github:acme/app#1',
+      sessionId: null,
+      file: 'src/a.ts',
+      line: 1,
+      side: 'LEFT',
+      severity: 'nit',
+      body: 'comment',
+      originalBody: 'comment',
+      isNit: true,
+      enabled: true,
+      source: 'ai',
+      harnessIds: ['agy'],
+      status: 'active',
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:00:00Z',
+    };
+
+    const placements = analyzeDraftPlacements([draft], files);
+    expect(placements.get('d-binary')).toEqual({
+      draftId: 'd-binary',
+      inHunk: false,
+      reason: 'file_not_in_diff',
+    });
+  });
 });

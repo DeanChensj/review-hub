@@ -358,8 +358,16 @@ export function analyzeDraftPlacements(
     string,
     { left: Map<number, string>; right: Map<number, string> }
   >();
+  const occupiedPaths = new Set<string>();
+  const renameFallbacks: Array<{
+    oldPath: string;
+    entry: { left: Map<number, string>; right: Map<number, string> };
+  }> = [];
 
   for (const file of files) {
+    // Track every destination path (including binary/empty files) so a renamed
+    // file's oldPath never aliases onto a newly added binary/empty file.
+    occupiedPaths.add(file.path);
     if (file.isBinary || !file.patch) continue;
     const left = new Map<number, string>();
     const right = new Map<number, string>();
@@ -375,8 +383,15 @@ export function analyzeDraftPlacements(
     }
     const entry = { left, right };
     fileLineMaps.set(file.path, entry);
-    if (file.oldPath && !fileLineMaps.has(file.oldPath)) {
-      fileLineMaps.set(file.oldPath, entry);
+    if (file.oldPath && file.oldPath !== file.path) {
+      renameFallbacks.push({ oldPath: file.oldPath, entry });
+    }
+  }
+
+  for (const fallback of renameFallbacks) {
+    if (!occupiedPaths.has(fallback.oldPath)) {
+      occupiedPaths.add(fallback.oldPath);
+      fileLineMaps.set(fallback.oldPath, fallback.entry);
     }
   }
 

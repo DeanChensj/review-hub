@@ -351,8 +351,8 @@ export const CrossCheckResultSchema = z.object({
   sessionIds: z.record(z.string(), z.string()),
   consensusFindings: z.array(CrossCheckFindingSchema),
   singleHarnessFindings: z.array(CrossCheckFindingSchema),
-  combinedVerdict: ReviewVerdictSchema,
-  combinedRisk: RiskLevelSchema,
+  combinedVerdict: ReviewVerdictSchema.nullable(),
+  combinedRisk: RiskLevelSchema.nullable(),
   createdAt: z.string(),
 });
 export type CrossCheckResult = z.infer<typeof CrossCheckResultSchema>;

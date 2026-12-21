@@ -1469,9 +1469,10 @@ export class GitHubForgeProvider implements ForgeProvider {
     if (input.commitOid) {
       assertValidSha(input.commitOid, 'commitOid');
     }
-    if (input.diffFiles && input.threads.length > 0) {
-      validateThreadsAgainstDiff(input.threads, input.diffFiles);
-    }
+    const validatedThreads =
+      input.diffFiles && input.threads.length > 0
+        ? validateThreadsAgainstDiff(input.threads, input.diffFiles)
+        : input.threads;
 
     const { pullRequestId, deletedCount } =
       await this.cleanupViewerPendingReviews(
@@ -1484,7 +1485,7 @@ export class GitHubForgeProvider implements ForgeProvider {
     const gqlInput: Record<string, unknown> = {
       pullRequestId,
       body: input.body ?? '',
-      threads: input.threads.map((t) => ({
+      threads: validatedThreads.map((t) => ({
         path: t.path,
         line: t.line,
         side: t.side,
@@ -1546,9 +1547,10 @@ export class GitHubForgeProvider implements ForgeProvider {
         `Cannot publish an empty ${input.action} review without a body or inline comments.`,
       );
     }
-    if (input.diffFiles && input.threads.length > 0) {
-      validateThreadsAgainstDiff(input.threads, input.diffFiles);
-    }
+    const validatedThreads =
+      input.diffFiles && input.threads.length > 0
+        ? validateThreadsAgainstDiff(input.threads, input.diffFiles)
+        : input.threads;
 
     const { pullRequestId, deletedCount } =
       await this.cleanupViewerPendingReviews(
@@ -1563,10 +1565,10 @@ export class GitHubForgeProvider implements ForgeProvider {
     let url: string | undefined;
 
     try {
-      if (input.threads.length > 0) {
+      if (validatedThreads.length > 0) {
         const addInput: Record<string, unknown> = {
           pullRequestId,
-          threads: input.threads.map((t) => ({
+          threads: validatedThreads.map((t) => ({
             path: t.path,
             line: t.line,
             side: t.side,

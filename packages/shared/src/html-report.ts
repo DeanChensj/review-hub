@@ -230,7 +230,7 @@ function hasUnsafeCss(rawCss: string): boolean {
   if (/image-set\s*\(/i.test(cleaned)) return true;
   if (/(?:javascript|vbscript)\s*:/i.test(cleaned)) return true;
   if (/data\s*:\s*(?:text\/html|image\/svg)/i.test(cleaned)) return true;
-  const urlPattern = /url\s*\(([^)]*)\)/gi;
+  const urlPattern = /url\s*\(([^)]*)(?:\)|$)/gi;
   let m: RegExpExecArray | null;
   while ((m = urlPattern.exec(cleaned)) !== null) {
     const target = (m[1] ?? '').trim().replace(/^['"]|['"]$/g, '').trim();
@@ -425,8 +425,14 @@ function sanitizeSvgMarkup(svg: string | undefined): string | null {
     }
 
     if (trimmed.startsWith('<!--', lt)) {
+      if (trimmed.startsWith('<!-->', lt) || trimmed.startsWith('<!--->', lt)) {
+        return null;
+      }
       const commentEnd = trimmed.indexOf('-->', lt + 4);
       if (commentEnd === -1) return null;
+      if (trimmed.slice(lt + 4, commentEnd).includes('>')) {
+        return null;
+      }
       pos = commentEnd + 3;
       continue;
     }
@@ -441,6 +447,9 @@ function sanitizeSvgMarkup(svg: string | undefined): string | null {
       }
       const piEnd = trimmed.indexOf('?>', lt + 2);
       if (piEnd === -1) return null;
+      if (trimmed.slice(lt + 2, piEnd).includes('>')) {
+        return null;
+      }
       pos = piEnd + 2;
       continue;
     }

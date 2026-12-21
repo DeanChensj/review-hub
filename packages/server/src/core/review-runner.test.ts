@@ -1501,12 +1501,23 @@ describe('ReviewRunner', () => {
       body: 'Existing draft should survive',
     });
 
-    await runner.crossCheckPullRequest({
+    const noPlanEvents: Array<{ type: string; result?: { combinedVerdict: unknown; combinedRisk: unknown } }> = [];
+    const noPlanRes = await runner.crossCheckPullRequest({
       owner: 'acme',
       repo: 'demo',
       number: 31,
       harnessIds: ['h1', 'h2'],
+      onEvent: (ev) => {
+        if (ev.type === 'crosscheck_completed') {
+          noPlanEvents.push(ev);
+        }
+      },
     });
+    expect(noPlanRes.combinedVerdict).toBeNull();
+    expect(noPlanRes.combinedRisk).toBeNull();
+    expect(noPlanEvents).toHaveLength(1);
+    expect(noPlanEvents[0]?.result?.combinedVerdict).toBeNull();
+    expect(noPlanEvents[0]?.result?.combinedRisk).toBeNull();
     expect(store.getPrState('github:acme/demo#31')).toBeNull();
     expect(store.listDraftsByPr('github:acme/demo#31')).toHaveLength(1);
   });
