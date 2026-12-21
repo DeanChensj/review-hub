@@ -67,6 +67,9 @@ interface ReviewReportViewProps {
   showEngineBadges?: boolean;
   harnesses?: HarnessInfo[];
   selectedHarnessId?: string;
+  runningHarnessId?: string | null;
+  runningModelLabel?: string | null;
+  sessionModelLabel?: string | null;
   lastJobError?: string | null;
   deltaInfo?: {
     available: boolean;
@@ -203,6 +206,9 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   showEngineBadges = false,
   harnesses = [],
   selectedHarnessId,
+  runningHarnessId = null,
+  runningModelLabel = null,
+  sessionModelLabel = null,
   lastJobError = null,
   deltaInfo = null,
   onRunReview,
@@ -639,19 +645,33 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
         )}
 
         {/* Live streaming state */}
-        {anyRunning && (
-          <section className="rounded-xl border border-[var(--rh-accent-border)] bg-[var(--rh-surface)] p-5">
-            <div className="mb-3 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-accent)]">
-              <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--rh-accent)]" />
-              {crossCheckRunning
-                ? 'Running multi-agent compare in read-only worktree...'
-                : 'Running read-only analysis...'}
-            </div>
-            {streamingText && (
-              <RichMarkdown content={streamingText} theme={theme} size="report" />
-            )}
-          </section>
-        )}
+        {anyRunning && (() => {
+          const activeRunningHarness = runningHarnessId || selectedHarnessId || '';
+          const activeRunningModel = runningModelLabel || 'CLI default';
+          return (
+            <section className="rounded-xl border border-[var(--rh-accent-border)] bg-[var(--rh-surface)] p-5">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-accent)]">
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--rh-accent)]" />
+                  {crossCheckRunning
+                    ? 'Running multi-agent compare in read-only worktree...'
+                    : 'Running read-only analysis...'}
+                </div>
+                {!crossCheckRunning && activeRunningHarness && (
+                  <span
+                    title={`Running with ${activeRunningHarness} · ${activeRunningModel}`}
+                    className="inline-flex max-w-[260px] items-center gap-1 truncate rounded-md border border-[var(--rh-border)] bg-[var(--rh-surface-2)]/70 px-2 py-0.5 font-mono text-[11px] text-[var(--rh-text-secondary)]"
+                  >
+                    {activeRunningHarness} · {activeRunningModel}
+                  </span>
+                )}
+              </div>
+              {streamingText && (
+                <RichMarkdown content={streamingText} theme={theme} size="report" />
+              )}
+            </section>
+          );
+        })()}
 
         {/* Persistent failure recovery banner */}
         {showErrorBanner && errorMessage && (
@@ -822,13 +842,20 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                         Delta Verify
                       </span>
                     )}
-                    {showEngineBadges && (crossCheckResult || session) && (
+                    {crossCheckResult ? (
                       <span className="inline-flex items-center gap-1 rounded-md bg-[var(--rh-surface-2)] px-2 py-1 font-mono text-[11px] text-[var(--rh-muted)]">
                         <GitCompareArrows className="h-3 w-3 text-[var(--rh-accent)]" />
-                        {crossCheckResult
-                          ? crossCheckResult.harnessIds.join(' + ')
-                          : session?.harnessId}
+                        {crossCheckResult.harnessIds.join(' + ')}
                       </span>
+                    ) : (
+                      session?.harnessId && (
+                        <span
+                          title={`Reviewed with ${session.harnessId} · ${sessionModelLabel || 'CLI default'}`}
+                          className="inline-flex max-w-[260px] items-center gap-1 truncate rounded-md bg-[var(--rh-surface-2)] px-2 py-1 font-mono text-[11px] text-[var(--rh-muted)]"
+                        >
+                          {session.harnessId} · {sessionModelLabel || 'CLI default'}
+                        </span>
+                      )
                     )}
                   </div>
 

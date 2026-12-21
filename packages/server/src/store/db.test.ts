@@ -1,3 +1,7 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ReviewHubStore } from './db.js';
 
@@ -474,5 +478,71 @@ describe('ReviewHubStore', () => {
     });
     rawDb.prepare('UPDATE draft_comments SET harness_ids_json = ? WHERE id = ?').run('{broken', draft.id);
     expect(store.getDraft(draft.id)?.harnessIds).toEqual([]);
+  });
+
+  it('persists session model and migrates legacy review_sessions tables without model column', async () => {
+    const created = store.createSession({
+      prId: 'github:acme/api#29',
+      headSha: 'aaaa111',
+      harnessId: 'codex',
+      model: '  o3-mini  ',
+      mode: 'full',
+    });
+    expect(created.model).toBe('o3-mini');
+    expect(store.getSession(created.id)?.model).toBe('o3-mini');
+
+    const cleared = store.updateSession(created.id, { model: '   ' });
+    expect(cleared?.model).toBeNull();
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rh-db-mig-'));
+    try {
+      const legacyPath = path.join(tmpDir, 'legacy.db');
+      const legacyDb = new DatabaseSync(legacyPath);
+      legacyDb.exec(`
+        CREATE TABLE review_sessions (
+          id TEXT PRIMARY KEY,
+          pr_id TEXT NOT NULL,
+          head_sha TEXT NOT NULL,
+          harness_id TEXT NOT NULL,
+          external_session_id TEXT,
+          mode TEXT NOT NULL,
+          status TEXT NOT NULL,
+          verdict TEXT,
+          risk TEXT,
+          summary TEXT,
+          walkthrough_markdown TEXT NOT NULL DEFAULT '',
+          action_plan_json TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO review_sessions (
+          id, pr_id, head_sha, harness_id, external_session_id,
+          mode, status, verdict, risk, summary, walkthrough_markdown,
+          action_plan_json, created_at, updated_at
+        ) VALUES (
+          'legacy-s1', 'github:acme/api#1', 'abc1234', 'agy', NULL,
+          'full', 'completed', 'LGTM', 'Low', 'old', '',
+          NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
+        );
+      `);
+      legacyDb.close();
+
+      const migrated = new ReviewHubStore(legacyPath);
+      try {
+        expect(migrated.getSession('legacy-s1')?.model).toBeNull();
+        const fresh = migrated.createSession({
+          prId: 'github:acme/api#2',
+          headSha: 'def5678',
+          harnessId: 'claude',
+          model: 'sonnet',
+          mode: 'full',
+        });
+        expect(fresh.model).toBe('sonnet');
+      } finally {
+        migrated.close();
+      }
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

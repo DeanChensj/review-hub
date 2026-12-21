@@ -173,6 +173,17 @@ export function fetchHealth(): Promise<HealthResponse> {
   return apiRequest<HealthResponse>('/api/health');
 }
 
+export function updateConfigDefaults(patch: {
+  defaultHarness?: string;
+  defaultModels?: Record<string, string | null>;
+}): Promise<{ config: ReviewHubConfig }> {
+  if (isStaticDemoMode()) return demoApi.demoUpdateConfigDefaults(patch);
+  return apiRequest<{ config: ReviewHubConfig }>('/api/config/defaults', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
 export function fetchActiveJobs(): Promise<{ jobs: ActiveJobInfo[] }> {
   if (isStaticDemoMode()) return demoApi.demoFetchActiveJobs();
   return apiRequest<{ jobs: ActiveJobInfo[] }>('/api/jobs');

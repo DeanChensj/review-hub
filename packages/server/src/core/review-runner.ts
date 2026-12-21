@@ -216,6 +216,19 @@ export interface ChatPullRequestResult {
   warnings: string[];
 }
 
+export function resolveEffectiveModel(
+  explicitModel: string | undefined,
+  harnessId: string,
+  config: ReviewHubConfig,
+): string | undefined {
+  if (explicitModel !== undefined) {
+    const trimmed = explicitModel.trim();
+    return trimmed || undefined;
+  }
+  const configured = config.defaultModels?.[harnessId]?.trim();
+  return configured || undefined;
+}
+
 export async function resolveHarnessDriver(
   harnesses: HarnessRegistry,
   preferredId?: string,
@@ -441,6 +454,11 @@ export class ReviewRunner {
     },
   ): Promise<RunReviewContextResult> {
     const driver = await this.resolveDriver(opts.harnessId);
+    const effectiveModel = resolveEffectiveModel(
+      opts.model,
+      driver.id,
+      this.config,
+    );
     const { target, diff, threads, worktreePath, rules, perspective } = ctx;
     const contextSources = toReviewContextSources(rules.files);
 
@@ -457,6 +475,7 @@ export class ReviewRunner {
       prId: target.id,
       headSha: target.headSha,
       harnessId: driver.id,
+      model: effectiveModel ?? null,
       mode: opts.mode ?? 'full',
       status: 'running',
       workspacePath: worktreePath,
@@ -467,6 +486,7 @@ export class ReviewRunner {
       sessionId: session.id,
       prId: target.id,
       harnessId: driver.id,
+      ...(effectiveModel ? { model: effectiveModel } : {}),
     });
 
     let externalSessionId: string | null = null;
@@ -479,7 +499,7 @@ export class ReviewRunner {
         cwd: worktreePath,
         prompt,
         readOnly: true,
-        model: opts.model,
+        model: effectiveModel,
         signal: opts.signal,
       });
 
@@ -664,6 +684,11 @@ export class ReviewRunner {
     }
 
     const driver = await this.resolveDriver(existing.harnessId);
+    const effectiveModel = resolveEffectiveModel(
+      opts.model,
+      driver.id,
+      this.config,
+    );
 
     let cwd: string | null = null;
     const savedWorkspacePath = this.store.getSessionWorkspacePath(existing.id);
@@ -718,7 +743,7 @@ export class ReviewRunner {
         cwd,
         prompt,
         readOnly: true,
-        model: opts.model,
+        model: effectiveModel,
         signal: opts.signal,
       });
 
@@ -867,7 +892,11 @@ export class ReviewRunner {
         try {
           const result = await this.runReviewContext(preparedContext, {
             harnessId,
-            model: opts.models?.[harnessId] ?? opts.model,
+            model:
+              opts.models &&
+              Object.prototype.hasOwnProperty.call(opts.models, harnessId)
+                ? opts.models[harnessId]
+                : opts.model,
             focus: opts.focus,
             signal: opts.signal,
             mode: 'crosscheck',
@@ -1088,6 +1117,11 @@ export class ReviewRunner {
     },
   ): Promise<ChatContextResult> {
     const driver = await this.resolveDriver(opts.harnessId);
+    const effectiveModel = resolveEffectiveModel(
+      opts.model,
+      driver.id,
+      this.config,
+    );
     const { target, diff, threads, worktreePath, rules, perspective } = ctx;
     const contextSources = toReviewContextSources(rules.files);
 
@@ -1107,6 +1141,7 @@ export class ReviewRunner {
       prId: target.id,
       headSha: target.headSha,
       harnessId: driver.id,
+      model: effectiveModel ?? null,
       mode: 'chat',
       status: 'running',
       workspacePath: worktreePath,
@@ -1117,6 +1152,7 @@ export class ReviewRunner {
       sessionId: session.id,
       prId: target.id,
       harnessId: driver.id,
+      ...(effectiveModel ? { model: effectiveModel } : {}),
     });
 
     let externalSessionId: string | null = null;
@@ -1129,7 +1165,7 @@ export class ReviewRunner {
         cwd: worktreePath,
         prompt,
         readOnly: true,
-        model: opts.model,
+        model: effectiveModel,
         signal: opts.signal,
       });
 

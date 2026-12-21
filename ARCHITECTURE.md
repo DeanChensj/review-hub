@@ -37,7 +37,7 @@ packages/
 │   ├── server.ts               # Localhost HTTP + SSE API + auth/origin middleware + static web bundle server
 │   ├── routes/
 │   │   ├── context.ts          # Shared RouteContext, HttpError, JSON helpers, tracked job runner
-│   │   ├── health.ts           # `/api/health` (incl. `activeJobs`), `/api/jobs`, `/api/stats/precision`, `/api/harnesses/:id/models`
+│   │   ├── health.ts           # `/api/health` (incl. `activeJobs`), `/api/jobs`, `/api/config/defaults`, `/api/stats/precision`, `/api/harnesses/:id/models`
 │   │   ├── inbox.ts            # `/api/inbox`, watched-repos, resolve-pr, batch-review
 │   │   ├── prs.ts              # `/api/prs/:owner/:repo/:number` (incl. `worktreePath`), `/report.html` + capabilities/star/review/chat/crosscheck/verify-fixes/publish
 │   │   ├── skills.ts           # `GET /api/skills` (optional PR/workspace repo scan), `PUT /api/skills` (default skill & `extraSkillDirs`)
@@ -142,7 +142,7 @@ flowchart LR
 
 ### End-to-End Review Lifecycle
 1. **Inbox Triage (`GET /api/inbox`)**: Calls `GitHubProvider.listReviewRequests()`, merges local SQLite `pr_state` + active draft counts, returns `limit` and `truncated` metadata (backing the sidebar `Load more` button up to the 100-item cap), and computes `hasNewCommits` when `lastReviewedSha !== headSha` (falling back to `hasExternalReviewDelta()` using `viewerReviewedSha` / `viewerReviewedAt` vs head commit timestamps when reviewed on GitHub Web). Returning focus to the browser tab triggers a silent background refresh (30s cooldown, disabled in demo mode) without flashing spinners. PR detail (`GET /api/prs/...`) also surfaces `mergeable === 'CONFLICTING'` and clickable `failedChecks` (`statusCheckRollup.contexts` filtered to sanitized `https?://` links).
-   - **Concurrent Jobs & Recovery (`GET /api/jobs`, `health.activeJobs`)**: Active jobs (`review`, `verify`, `chat`, `crosscheck`, `batch`) are exposed by the server with `kind` and `startedAt`. The frontend tracks running/streaming/crosscheck/chat/failure state per `prId` (`job-state.ts`), consumes live `batch_progress` events, hydrates active jobs on reload, and shows `Running`/`Failed` indicators on inbox cards without dropping state when switching PRs.
+   - **Concurrent Jobs & Recovery (`GET /api/jobs`, `health.activeJobs`)**: Active jobs (`review`, `verify`, `chat`, `crosscheck`, `batch`) are exposed by the server with `kind`, `harnessId`, optional `model`, and `startedAt`. The frontend tracks running/streaming/crosscheck/chat/failure state per `prId` (`job-state.ts`), displays the active engine/model while running and on completed reports (`ReviewSession.model`), persists the last selected engine/model to `~/.review-hub/config.json` (`defaultHarness` / `defaultModels` via `PATCH /api/config/defaults`), consumes live `batch_progress` events, hydrates active jobs on reload, and shows `Running`/`Failed` indicators on inbox cards without dropping state when switching PRs.
 2. **Worktree Isolation (`WorktreeManager`)**:
    - Checks user-configured/discovered local clones first, or maintains a bare clone cache under `~/.review-hub/repos/`.
    - Checks out the exact PR `headSha` into a detached worktree at `~/.review-hub/worktrees/<owner>-<repo>/pr-<number>`. Never mutates your active working copy.

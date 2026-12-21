@@ -274,6 +274,8 @@ export const ActiveJobInfoSchema = z.object({
   prId: z.string(),
   kind: ActiveJobKindSchema,
   sessionId: z.string().optional(),
+  harnessId: z.string().optional(),
+  model: z.string().optional(),
   startedAt: z.string(),
 });
 export type ActiveJobInfo = z.infer<typeof ActiveJobInfoSchema>;
@@ -301,6 +303,7 @@ export const ReviewSessionSchema = z.object({
   prId: z.string(),
   headSha: z.string(),
   harnessId: z.string(),
+  model: z.string().nullable().optional(),
   externalSessionId: z.string().nullable(),
   mode: ReviewSessionModeSchema,
   status: ReviewSessionStatusSchema,
@@ -434,6 +437,7 @@ export const StreamEventSchema = z.discriminatedUnion('type', [
     sessionId: z.string(),
     prId: z.string(),
     harnessId: z.string(),
+    model: z.string().optional(),
   }),
   z.object({
     type: z.literal('text_delta'),
@@ -513,6 +517,7 @@ export type ReviewSkillCatalogItem = z.infer<typeof ReviewSkillCatalogItemSchema
 
 export const ReviewHubConfigSchema = z.object({
   defaultHarness: z.string().optional(),
+  defaultModels: z.record(z.string(), z.string().trim().min(1)).optional(),
   harnessCommands: z.record(z.string(), z.string().trim().min(1)).optional(),
   linkedRepos: z.record(z.string(), z.string()).default({}),
   watchedRepos: z.array(z.string()).default([]),

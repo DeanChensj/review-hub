@@ -19,6 +19,7 @@ import {
   PublishReviewResult,
   PullRequestDetail,
   ReviewContextSource,
+  ReviewHubConfig,
   ReviewSession,
   ReviewSkillSelection,
   SessionMessage,
@@ -129,6 +130,36 @@ export async function demoFetchHarnessModels(
     ...m,
   }));
   return { harnessId, models };
+}
+
+export async function demoUpdateConfigDefaults(patch: {
+  defaultHarness?: string;
+  defaultModels?: Record<string, string | null>;
+}): Promise<{ config: ReviewHubConfig }> {
+  const state = getState();
+  if (patch.defaultHarness !== undefined) {
+    state.dataset.config.defaultHarness = patch.defaultHarness;
+  }
+  if (patch.defaultModels !== undefined) {
+    const nextModels = { ...(state.dataset.config.defaultModels ?? {}) };
+    for (const [k, v] of Object.entries(patch.defaultModels)) {
+      if (v === null || v === '') {
+        delete nextModels[k];
+      } else {
+        nextModels[k] = v;
+      }
+    }
+    state.dataset.config.defaultModels = nextModels;
+  }
+  return {
+    config: {
+      ...state.dataset.config,
+      ...(state.dataset.config.defaultModels
+        ? { defaultModels: { ...state.dataset.config.defaultModels } }
+        : {}),
+      watchedRepos: [...state.watchedRepos],
+    },
+  };
 }
 
 export async function demoFetchHealth(): Promise<HealthResponse> {
@@ -249,6 +280,8 @@ export async function demoResolvePrRef(_ref: string): Promise<{
 
 export async function demoTriggerBatchReview(input: {
   prs: Array<{ owner: string; repo: string; number: number }>;
+  harnessId?: string;
+  model?: string;
 }): Promise<{ started: boolean; batchId: string; count: number }> {
   const batchId = `demo-batch-${Date.now()}`;
   const prIds = input.prs.map((p) => makePrId(p.owner, p.repo, p.number));
@@ -343,7 +376,7 @@ export async function demoTriggerPrReview(
   owner: string,
   repo: string,
   number: number,
-  input: { harnessId?: string; focus?: string; reviewSkill?: ReviewSkillSelection },
+  input: { harnessId?: string; model?: string; focus?: string; reviewSkill?: ReviewSkillSelection },
   opts?: { markVerified?: boolean },
 ): Promise<{ started: boolean; jobId: string; prId: string }> {
   const fixture = findPr(owner, repo, number);
@@ -352,12 +385,19 @@ export async function demoTriggerPrReview(
   }
   const jobId = `demo-job-${Date.now()}`;
   const harnessId = input.harnessId ?? 'codex';
+  const model = input.model?.trim() || undefined;
   const effectiveSkill = input.reviewSkill ?? getState().defaultReviewSkill;
   const existing = fixture.sessions[0];
   const sessionId = `demo-sess-${Date.now()}`;
 
   void (async () => {
-    emit({ type: 'session_started', sessionId, prId: fixture.pr.id, harnessId });
+    emit({
+      type: 'session_started',
+      sessionId,
+      prId: fixture.pr.id,
+      harnessId,
+      ...(model ? { model } : {}),
+    });
     emit({ type: 'tool_call', sessionId, toolName: 'read_file', inputSummary: fixture.diff.files[0]?.path });
     await delay(180);
     const walkthrough =
@@ -374,6 +414,7 @@ export async function demoTriggerPrReview(
       prId: fixture.pr.id,
       headSha: fixture.pr.headSha,
       harnessId,
+      model: model ?? null,
       externalSessionId: `demo-ext-${Date.now()}`,
       mode: 'full',
       status: 'completed',
@@ -424,7 +465,7 @@ export async function demoTriggerVerifyFixes(
   owner: string,
   repo: string,
   number: number,
-  input: { harnessId?: string },
+  input: { harnessId?: string; model?: string },
 ): Promise<{
   started: boolean;
   jobId: string;
@@ -441,7 +482,7 @@ export async function demoTriggerVerifyFixes(
     owner,
     repo,
     number,
-    { harnessId: input.harnessId ?? 'codex' },
+    { harnessId: input.harnessId ?? 'codex', model: input.model },
     { markVerified: true },
   );
   return {
@@ -492,6 +533,7 @@ async function runDemoChatTurn(
   fixture: DemoPrFixture,
   session: ReviewSession,
   question: string,
+  explicitModel?: string,
 ): Promise<void> {
   const now = new Date().toISOString();
   const list = fixture.messagesBySession[session.id] ?? [];
@@ -504,12 +546,17 @@ async function runDemoChatTurn(
   };
   list.push(userMsg);
   fixture.messagesBySession[session.id] = list;
+  const model =
+    explicitModel !== undefined
+      ? explicitModel.trim() || undefined
+      : (session.model ?? undefined);
 
   emit({
     type: 'session_started',
     sessionId: session.id,
     prId: fixture.pr.id,
     harnessId: session.harnessId,
+    ...(model ? { model } : {}),
   });
   await delay(120);
   const reply = generateDemoChatReply(question);
@@ -555,7 +602,7 @@ export async function demoSendSessionFollowUp(
     );
   }
   const jobId = `demo-fu-${Date.now()}`;
-  void runDemoChatTurn(found.fixture, found.session, input.question);
+  void runDemoChatTurn(found.fixture, found.session, input.question, input.model);
   return { started: true, jobId, sessionId };
 }
 
@@ -563,12 +610,13 @@ export async function demoSendPrChat(
   owner: string,
   repo: string,
   number: number,
-  input: { question: string; harnessId?: string },
+  input: { question: string; harnessId?: string; model?: string },
 ): Promise<{ started: boolean; jobId: string; prId: string }> {
   const fixture = findPr(owner, repo, number);
   if (!fixture) {
     throw new Error(`Demo PR not found: ${owner}/${repo}#${number}`);
   }
+  const model = input.model?.trim() || null;
   let session = fixture.sessions[0];
   if (!session) {
     const now = new Date().toISOString();
@@ -577,6 +625,7 @@ export async function demoSendPrChat(
       prId: fixture.pr.id,
       headSha: fixture.pr.headSha,
       harnessId: input.harnessId ?? 'codex',
+      model,
       externalSessionId: `demo-ext-${Date.now()}`,
       mode: 'chat',
       status: 'completed',
@@ -593,7 +642,7 @@ export async function demoSendPrChat(
     fixture.messagesBySession[session.id] = [];
   }
   const jobId = `demo-chat-job-${Date.now()}`;
-  void runDemoChatTurn(fixture, session, input.question);
+  void runDemoChatTurn(fixture, session, input.question, input.model);
   return { started: true, jobId, prId: fixture.pr.id };
 }
 

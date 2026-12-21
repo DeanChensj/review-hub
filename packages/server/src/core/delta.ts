@@ -33,6 +33,7 @@ import {
 } from './prompt-security.js';
 import {
   consumeHarnessEventStream,
+  resolveEffectiveModel,
   resolveHarnessDriver,
 } from './review-runner.js';
 import {
@@ -332,6 +333,11 @@ export class DeltaVerifier {
       opts.harnessId,
       this.config.defaultHarness,
     );
+    const effectiveModel = resolveEffectiveModel(
+      opts.model,
+      driver.id,
+      this.config,
+    );
 
     const pr = await this.forge.getPullRequest(
       opts.owner,
@@ -423,6 +429,7 @@ export class DeltaVerifier {
       prId: pr.id,
       headSha: pr.headSha,
       harnessId: driver.id,
+      model: effectiveModel ?? null,
       externalSessionId: resumableSession?.externalSessionId ?? null,
       mode: 'delta',
       status: 'running',
@@ -434,6 +441,7 @@ export class DeltaVerifier {
       sessionId: session.id,
       prId: pr.id,
       harnessId: driver.id,
+      ...(effectiveModel ? { model: effectiveModel } : {}),
     });
 
     let externalSessionId: string | null =
@@ -450,7 +458,7 @@ export class DeltaVerifier {
           cwd: wt.worktreePath,
           prompt,
           readOnly: true,
-          model: opts.model,
+          model: effectiveModel,
           signal: opts.signal,
         }),
         session.id,
@@ -473,7 +481,7 @@ export class DeltaVerifier {
               cwd: wt.worktreePath,
               prompt,
               readOnly: true,
-              model: opts.model,
+              model: effectiveModel,
               signal: opts.signal,
             }),
             session.id,
@@ -617,6 +625,11 @@ export class DeltaVerifier {
       opts.harnessId,
       this.config.defaultHarness,
     );
+    const effectiveModel = resolveEffectiveModel(
+      opts.model,
+      driver.id,
+      this.config,
+    );
 
     const { target, diff } = opts;
     const localState = this.store.getPrState(target.id);
@@ -670,6 +683,7 @@ export class DeltaVerifier {
       prId: target.id,
       headSha: target.snapshotId,
       harnessId: driver.id,
+      model: effectiveModel ?? null,
       externalSessionId: resumableSession?.externalSessionId ?? null,
       mode: 'delta',
       status: 'running',
@@ -681,6 +695,7 @@ export class DeltaVerifier {
       sessionId: session.id,
       prId: target.id,
       harnessId: driver.id,
+      ...(effectiveModel ? { model: effectiveModel } : {}),
     });
 
     let externalSessionId: string | null =
@@ -697,7 +712,7 @@ export class DeltaVerifier {
           cwd: target.repoPath,
           prompt,
           readOnly: true,
-          model: opts.model,
+          model: effectiveModel,
           signal: opts.signal,
         }),
         session.id,
@@ -720,7 +735,7 @@ export class DeltaVerifier {
               cwd: target.repoPath,
               prompt,
               readOnly: true,
-              model: opts.model,
+              model: effectiveModel,
               signal: opts.signal,
             }),
             session.id,

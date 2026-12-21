@@ -32,6 +32,7 @@ export interface HtmlReviewReportInput {
   contextSources?: ReviewContextSource[];
   crossCheckResult?: CrossCheckResult | null;
   harnessId?: string;
+  model?: string | null;
   generatedAt?: string;
   theme?: 'light' | 'dark';
   mermaidSvgs?: Record<string, string>;
@@ -2172,7 +2173,7 @@ export function renderHtmlReviewReport(input: HtmlReviewReportInput): string {
           <div class="rh-meta-line" style="gap:8px">
             ${input.verdict ? `<span class="rh-pill rh-tone-${verdictTone(input.verdict)}">${escapeHtml(input.verdict)}</span>` : ''}
             ${input.risk ? `<span class="rh-pill rh-tone-${riskTone(input.risk)}">Risk: ${escapeHtml(input.risk)}</span>` : ''}
-            ${input.harnessId ? `<span class="rh-pill rh-tone-muted rh-mono">Engine: ${escapeHtml(input.harnessId)}</span>` : ''}
+            ${input.harnessId ? `<span class="rh-pill rh-tone-muted rh-mono">Engine: ${escapeHtml(input.harnessId)}${input.model ? ` · ${escapeHtml(input.model)}` : ''}</span>` : ''}
             ${input.crossCheckResult ? `<span class="rh-pill rh-tone-sky rh-mono">Cross-Check: ${escapeHtml(input.crossCheckResult.harnessIds.join(' + '))} (${input.crossCheckResult.consensusFindings.length} consensus)</span>` : ''}
           </div>
           ${input.summary ? `<p class="rh-summary-text">${renderInlineMarkdown(input.summary)}</p>` : `<p class="rh-summary-text" style="color:var(--rh-muted)">No executive summary recorded for this review yet.</p>`}

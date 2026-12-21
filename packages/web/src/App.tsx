@@ -566,7 +566,7 @@ export function App() {
               verdict={hub.verdict}
               harnesses={hub.harnesses}
               selectedHarnessId={hub.selectedHarnessId}
-              onSelectHarnessId={hub.setSelectedHarnessId}
+              onSelectHarnessId={hub.handleSelectHarnessId}
               threadHarnessId={hub.threadHarnessId}
               selectedModel={hub.toolbarSelectedModel}
               onSelectModel={hub.handleSelectToolbarModel}
@@ -577,6 +577,8 @@ export function App() {
               onRefreshModels={hub.refreshToolbarModels}
               isRunning={hub.isReviewRunning}
               isChatRunning={hub.isChatRunning}
+              runningHarnessId={hub.runningHarnessId}
+              runningModelLabel={hub.runningModelLabel}
               crossCheckRunning={hub.crossCheckRunning}
               crossCheckProgress={hub.crossCheckProgress}
               deltaAvailable={Boolean(hub.bundle.deltaInfo?.available)}
@@ -626,6 +628,9 @@ export function App() {
                   showEngineBadges={hub.showEngineBadges}
                   harnesses={hub.harnesses}
                   selectedHarnessId={hub.selectedHarnessId}
+                  runningHarnessId={hub.runningHarnessId}
+                  runningModelLabel={hub.runningModelLabel}
+                  sessionModelLabel={hub.reportSessionModelLabel}
                   lastJobError={hub.currentJobError}
                   deltaInfo={hub.bundle.deltaInfo ?? null}
                   onRunReview={hub.handleRunReview}
