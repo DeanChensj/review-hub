@@ -1672,4 +1672,95 @@ describe('ReviewHubServer', () => {
     await server.close();
     expect(signal?.aborted).toBe(true);
   });
+
+  it('updates and clears defaultHarness/defaultModels via PATCH /api/config/defaults and applies precedence on reviews', async () => {
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    const badHarness = await fetch(`${baseUrl}/api/config/defaults`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ defaultHarness: 'nonexistent' }),
+    });
+    expect(badHarness.status).toBe(400);
+
+    const badModelKey = await fetch(`${baseUrl}/api/config/defaults`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ defaultModels: { nonexistent: 'm1' } }),
+    });
+    expect(badModelKey.status).toBe(400);
+
+    const patchRes = await fetch(`${baseUrl}/api/config/defaults`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({
+        defaultHarness: 'codex',
+        defaultModels: { codex: 'o4-mini', agy: 'gemini-pro' },
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as {
+      config: { defaultHarness?: string; defaultModels?: Record<string, string> };
+    };
+    expect(patched.config.defaultHarness).toBe('codex');
+    expect(patched.config.defaultModels).toEqual({
+      codex: 'o4-mini',
+      agy: 'gemini-pro',
+    });
+
+    // Omitting model uses config.defaultModels.codex
+    const r1 = await fetch(`${baseUrl}/api/prs/acme/app/7/review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: 'codex' }),
+    });
+    expect(r1.status).toBe(202);
+    const started1 = (await r1.json()) as { jobId: string };
+    const jobsRes = await fetch(`${baseUrl}/api/jobs`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const jobsBody = (await jobsRes.json()) as {
+      jobs: Array<{ jobId: string; harnessId?: string; model?: string }>;
+    };
+    const activeJob = jobsBody.jobs.find((j) => j.jobId === started1.jobId);
+    expect(activeJob?.harnessId).toBe('codex');
+    expect(activeJob?.model).toBe('o4-mini');
+
+    await vi.waitFor(() => {
+      expect(recordedModelsByHarness.codex).toBe('o4-mini');
+    });
+
+    // Passing model: "" explicitly overrides config default to CLI default
+    await vi.waitFor(async () => {
+      const jr = await fetch(`${baseUrl}/api/jobs`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const jb = (await jr.json()) as { jobs: Array<{ jobId: string }> };
+      expect(jb.jobs).toHaveLength(0);
+    });
+    const r2 = await fetch(`${baseUrl}/api/prs/acme/app/7/review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: 'codex', model: '' }),
+    });
+    expect(r2.status).toBe(202);
+    await vi.waitFor(() => {
+      expect(recordedModelsByHarness.codex).toBeUndefined();
+    });
+
+    // Clearing defaultModels entry with null removes the key
+    const clearRes = await fetch(`${baseUrl}/api/config/defaults`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ defaultModels: { agy: null } }),
+    });
+    expect(clearRes.status).toBe(200);
+    const cleared = (await clearRes.json()) as {
+      config: { defaultModels?: Record<string, string> };
+    };
+    expect(cleared.config.defaultModels).toEqual({ codex: 'o4-mini' });
+  });
 });

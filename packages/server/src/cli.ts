@@ -327,7 +327,7 @@ async function runPrReview(args: string[]): Promise<number> {
       onEvent: (ev) => {
         if (ev.type === 'session_started') {
           process.stderr.write(
-            `[review-hub] Started ${ev.harnessId} review session ${ev.sessionId} for ${ev.prId}\n`,
+            `[review-hub] Started ${ev.harnessId}${ev.model ? ` (${ev.model})` : ''} review session ${ev.sessionId} for ${ev.prId}\n`,
           );
         } else if (ev.type === 'tool_call') {
           process.stderr.write(
@@ -357,7 +357,9 @@ async function runPrReview(args: string[]): Promise<number> {
           .join(', ') || 'none'
       }`,
     );
-    console.log(`Session ID: ${res.session.id} (harness=${res.session.harnessId})`);
+    console.log(
+      `Session ID: ${res.session.id} (harness=${res.session.harnessId}${res.session.model ? `, model=${res.session.model}` : ''})`,
+    );
 
     if (res.actionPlan) {
       console.log(`Verdict: ${res.actionPlan.verdict} | Risk: ${res.actionPlan.risk}`);
@@ -406,6 +408,7 @@ async function runPrReview(args: string[]): Promise<number> {
         linkedIssues: res.pr.linkedIssues,
         contextSources: res.session.contextSources as ReviewContextSource[] | undefined,
         harnessId: res.session.harnessId,
+        model: res.session.model,
       });
       const filename = buildHtmlReportFilename({
         targetKind: 'pr',
@@ -485,7 +488,7 @@ async function runVerifyFixes(args: string[]): Promise<number> {
       onEvent: (ev) => {
         if (ev.type === 'session_started') {
           process.stderr.write(
-            `[review-hub] Started delta verify session ${ev.sessionId} (${ev.harnessId}) for ${ev.prId}\n`,
+            `[review-hub] Started delta verify session ${ev.sessionId} (${ev.harnessId}${ev.model ? ` · ${ev.model}` : ''}) for ${ev.prId}\n`,
           );
         } else if (ev.type === 'tool_call') {
           process.stderr.write(
@@ -568,6 +571,7 @@ async function runVerifyFixes(args: string[]): Promise<number> {
         linkedIssues: res.pr.linkedIssues,
         contextSources: res.session.contextSources as ReviewContextSource[] | undefined,
         harnessId: res.session.harnessId,
+        model: res.session.model,
       });
       const filename = buildHtmlReportFilename({
         targetKind: 'pr',
@@ -698,7 +702,7 @@ async function runLocal(args: string[]): Promise<number> {
       onEvent: (ev) => {
         if (ev.type === 'session_started') {
           process.stderr.write(
-            `[review-hub] Started ${ev.harnessId} local self-review session ${ev.sessionId} for ${inspected.target.repoName} (${inspected.target.branch})\n`,
+            `[review-hub] Started ${ev.harnessId}${ev.model ? ` (${ev.model})` : ''} local self-review session ${ev.sessionId} for ${inspected.target.repoName} (${inspected.target.branch})\n`,
           );
         } else if (ev.type === 'tool_call') {
           process.stderr.write(
@@ -723,7 +727,9 @@ async function runLocal(args: string[]): Promise<number> {
           .join(', ') || 'none'
       }`,
     );
-    console.log(`Session ID: ${res.session.id} (harness=${res.session.harnessId})`);
+    console.log(
+      `Session ID: ${res.session.id} (harness=${res.session.harnessId}${res.session.model ? `, model=${res.session.model}` : ''})`,
+    );
 
     if (res.actionPlan) {
       console.log(`Verdict: ${res.actionPlan.verdict} | Risk: ${res.actionPlan.risk}`);
@@ -761,6 +767,7 @@ async function runLocal(args: string[]): Promise<number> {
         diffFiles: inspected.diff.files,
         contextSources: res.session.contextSources as ReviewContextSource[] | undefined,
         harnessId: res.session.harnessId,
+        model: res.session.model,
       });
       const filename = buildHtmlReportFilename({
         targetKind: 'local',

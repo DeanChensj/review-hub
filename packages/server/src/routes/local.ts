@@ -11,6 +11,7 @@ import {
 import { z } from 'zod';
 import { saveConfig } from '../config.js';
 import { computeDeltaStatus, shasMatch } from '../core/delta.js';
+import { resolveEffectiveModel } from '../core/review-runner.js';
 import { assertValidGitRef, computeWorkspaceId } from '../local/git.js';
 import {
   assertNoActiveReviewJob,
@@ -70,7 +71,7 @@ const LocalCrossCheckBodySchema = z.object({
   base: z.string().trim().min(1).optional(),
   harnessIds: z.array(z.string().min(1)).min(2).max(4),
   model: z.string().optional(),
-  models: z.record(z.string(), z.string().trim().min(1)).optional(),
+  models: z.record(z.string(), z.string()).optional(),
   focus: z.string().trim().max(2000).optional(),
 });
 
@@ -79,7 +80,7 @@ const LocalChatBodySchema = z.object({
   base: z.string().trim().min(1).optional(),
   question: z.string().trim().min(1).max(20_000),
   harnessId: z.string().trim().min(1).optional(),
-  model: z.string().trim().min(1).optional(),
+  model: z.string().optional(),
 });
 
 function parseModeParam(raw: string | null | undefined): LocalDiffMode | undefined {
@@ -338,6 +339,7 @@ export async function handleLocalRoutes(
       diffFiles: diff.files,
       contextSources: reportSession?.contextSources,
       harnessId: reportSession?.harnessId,
+      model: reportSession?.model,
       theme,
     });
     const filename = buildHtmlReportFilename({
@@ -447,11 +449,17 @@ export async function handleLocalRoutes(
 
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
+    const seedHarnessId = body.harnessId || ctx.config.defaultHarness;
+    const seedModel = seedHarnessId
+      ? resolveEffectiveModel(body.model, seedHarnessId, ctx.config)
+      : body.model?.trim() || undefined;
     ctx.activeJobs.set(jobId, {
       controller,
       sessionIds: new Set<string>(),
       prId: target.id,
       kind: 'review',
+      ...(seedHarnessId ? { harnessId: seedHarnessId } : {}),
+      ...(seedModel ? { model: seedModel } : {}),
       startedAt: new Date().toISOString(),
     });
 
@@ -496,11 +504,17 @@ export async function handleLocalRoutes(
 
     const jobId = crypto.randomUUID();
     const controller = new AbortController();
+    const seedHarnessId = body.harnessId || ctx.config.defaultHarness;
+    const seedModel = seedHarnessId
+      ? resolveEffectiveModel(body.model, seedHarnessId, ctx.config)
+      : body.model?.trim() || undefined;
     ctx.activeJobs.set(jobId, {
       controller,
       sessionIds: new Set<string>(),
       prId: target.id,
       kind: 'verify',
+      ...(seedHarnessId ? { harnessId: seedHarnessId } : {}),
+      ...(seedModel ? { model: seedModel } : {}),
       startedAt: new Date().toISOString(),
     });
 
@@ -579,10 +593,16 @@ export async function handleLocalRoutes(
 
   const jobId = crypto.randomUUID();
   const controller = new AbortController();
+  const seedHarnessId = body.harnessId || ctx.config.defaultHarness;
+  const seedModel = seedHarnessId
+    ? resolveEffectiveModel(body.model, seedHarnessId, ctx.config)
+    : body.model?.trim() || undefined;
   ctx.activeJobs.set(jobId, {
     controller,
     prId: target.id,
     kind: 'chat',
+    ...(seedHarnessId ? { harnessId: seedHarnessId } : {}),
+    ...(seedModel ? { model: seedModel } : {}),
     startedAt: new Date().toISOString(),
   });
 

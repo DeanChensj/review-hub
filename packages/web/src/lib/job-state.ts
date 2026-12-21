@@ -11,6 +11,8 @@ export interface PrJobState {
   kind?: ActiveJobKind;
   jobId: string | null;
   sessionId: string | null;
+  harnessId: string | null;
+  model: string | null;
   isReviewRunning: boolean;
   isChatRunning: boolean;
   crossCheckRunning: boolean;
@@ -43,6 +45,8 @@ export function createEmptyPrJobState(prId: string): PrJobState {
     status: 'idle',
     jobId: null,
     sessionId: null,
+    harnessId: null,
+    model: null,
     isReviewRunning: false,
     isChatRunning: false,
     crossCheckRunning: false,
@@ -96,6 +100,13 @@ export function hydrateJobsFromActiveList(
       kind: job.kind,
       jobId: job.jobId,
       sessionId: job.sessionId ?? (sameJob ? prev.sessionId : null),
+      harnessId: job.harnessId ?? (sameJob ? prev.harnessId : null),
+      model:
+        job.model !== undefined
+          ? job.model || null
+          : sameJob
+            ? prev.model
+            : null,
       isReviewRunning: isReview,
       isChatRunning: isChat,
       crossCheckRunning: isCrossCheck,

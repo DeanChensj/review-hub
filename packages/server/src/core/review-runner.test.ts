@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ForgeProvider } from '../forge/provider.js';
 import { HarnessDriver, HarnessEvent, HarnessRegistry } from '../harness/driver.js';
 import { ReviewHubStore } from '../store/db.js';
-import { ReviewRunner } from './review-runner.js';
+import { resolveEffectiveModel, ReviewRunner } from './review-runner.js';
 import { WorktreeManager } from './worktree.js';
 
 const execFile = promisify(nodeExecFile);
@@ -1751,5 +1751,153 @@ describe('ReviewRunner', () => {
       runner.sendFollowUp({ sessionId: sess.id, question: 'Duplicate?' }),
     ).rejects.toThrow(/already has a running turn/);
     expect(store.listSessionMessages(sess.id)).toHaveLength(0);
+  });
+
+  it('resolves effective model precedence and records model on session_started and ReviewSession', async () => {
+    const baseConfig = {
+      defaultModels: { agy: 'gemini-pro', codex: 'o4-mini' },
+      linkedRepos: { 'acme/demo': localRepo },
+      watchedRepos: [],
+      localRepos: [],
+      customAcpHarnesses: [],
+      rubricGlobs: ['AGENTS.md'],
+      discoverLocalContext: false,
+    };
+
+    expect(resolveEffectiveModel(undefined, 'agy', baseConfig)).toBe('gemini-pro');
+    expect(resolveEffectiveModel('', 'agy', baseConfig)).toBeUndefined();
+    expect(resolveEffectiveModel('   ', 'agy', baseConfig)).toBeUndefined();
+    expect(resolveEffectiveModel('custom-m', 'agy', baseConfig)).toBe('custom-m');
+
+    const observedModels: Array<string | undefined> = [];
+    const driver: HarnessDriver = {
+      id: 'agy',
+      label: 'Agy Mock',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.0.0' };
+      },
+      async *startSession(opts): AsyncIterable<HarnessEvent> {
+        observedModels.push(opts.model);
+        yield { type: 'session_id', sessionId: 'ext-model-1' };
+        yield {
+          type: 'text_delta',
+          delta:
+            'OK\n```json:review_action_plan\n{"verdict":"LGTM","risk":"Low","summary":"Looks good","draft_comments":[]}\n```',
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        yield { type: 'done', fullText: '' };
+      },
+    };
+    const harnesses = new HarnessRegistry();
+    harnesses.register(driver);
+
+    const mockForge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'dev', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Model PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/model',
+          baseSha: headSha,
+          headSha,
+          additions: 1,
+          deletions: 0,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'NONE',
+          createdAt: '2026-12-17T00:00:00Z',
+          updatedAt: '2026-12-17T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_M',
+          commitsCount: 1,
+        };
+      },
+      async getPullRequestDiff(owner, repo, number) {
+        return {
+          prId: `github:${owner}/${repo}#${number}`,
+          baseSha: headSha,
+          headSha,
+          rawDiff: '',
+          files: [],
+        };
+      },
+      async getCommitRangeDiff() {
+        throw new Error('not needed');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('not needed');
+      },
+      async publishReview() {
+        throw new Error('not needed');
+      },
+      async resolveReviewThread() {
+        throw new Error('not needed');
+      },
+      parsePrUrl() {
+        return { owner: 'acme', repo: 'demo', number: 77, host: 'github.com' };
+      },
+    };
+
+    const runner = new ReviewRunner({
+      forge: mockForge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-model') }),
+      harnesses,
+      config: baseConfig,
+    });
+
+    const startedEvents: Array<{ harnessId: string; model?: string }> = [];
+    const res1 = await runner.reviewPullRequest({
+      owner: 'acme',
+      repo: 'demo',
+      number: 77,
+      harnessId: 'agy',
+      onEvent: (ev) => {
+        if (ev.type === 'session_started') {
+          startedEvents.push({ harnessId: ev.harnessId, model: ev.model });
+        }
+      },
+    });
+    expect(observedModels[0]).toBe('gemini-pro');
+    expect(res1.session.model).toBe('gemini-pro');
+    expect(startedEvents[0]).toEqual({ harnessId: 'agy', model: 'gemini-pro' });
+
+    const res2 = await runner.reviewPullRequest({
+      owner: 'acme',
+      repo: 'demo',
+      number: 77,
+      harnessId: 'agy',
+      model: '',
+      onEvent: (ev) => {
+        if (ev.type === 'session_started') {
+          startedEvents.push({ harnessId: ev.harnessId, model: ev.model });
+        }
+      },
+    });
+    expect(observedModels[1]).toBeUndefined();
+    expect(res2.session.model).toBeNull();
+    expect(startedEvents[1]).toEqual({ harnessId: 'agy', model: undefined });
   });
 });

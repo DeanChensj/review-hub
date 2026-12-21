@@ -318,6 +318,8 @@ describe('job-state helpers', () => {
     expect(hydrated['o/r#1']).toMatchObject({
       jobId: 'server-job',
       sessionId: null,
+      harnessId: null,
+      model: null,
       pendingChatQuestion: null,
       pendingChatAnswer: null,
       crossCheckProgress: {},
@@ -325,5 +327,59 @@ describe('job-state helpers', () => {
       isChatRunning: false,
       crossCheckRunning: false,
     });
+  });
+
+  it('hydrates and resets harnessId and model from active jobs', () => {
+    const existing = updatePrJob({}, 'o/r#1', (prev) => ({
+      ...prev,
+      jobId: 'job-a',
+      harnessId: 'claude',
+      model: 'opus',
+    }));
+
+    const sameHydrated = hydrateJobsFromActiveList(
+      [
+        {
+          jobId: 'job-a',
+          prId: 'o/r#1',
+          kind: 'review',
+          startedAt: '2026-12-20T00:00:00.000Z',
+        },
+      ],
+      existing,
+    );
+    expect(sameHydrated['o/r#1']?.harnessId).toBe('claude');
+    expect(sameHydrated['o/r#1']?.model).toBe('opus');
+
+    const replacedHydrated = hydrateJobsFromActiveList(
+      [
+        {
+          jobId: 'job-b',
+          prId: 'o/r#1',
+          kind: 'review',
+          harnessId: 'codex',
+          model: 'o4-mini',
+          startedAt: '2026-12-20T00:00:05.000Z',
+        },
+      ],
+      sameHydrated,
+    );
+    expect(replacedHydrated['o/r#1']?.harnessId).toBe('codex');
+    expect(replacedHydrated['o/r#1']?.model).toBe('o4-mini');
+
+    const cliDefaultHydrated = hydrateJobsFromActiveList(
+      [
+        {
+          jobId: 'job-b',
+          prId: 'o/r#1',
+          kind: 'review',
+          harnessId: 'codex',
+          model: '',
+          startedAt: '2026-12-20T00:00:06.000Z',
+        },
+      ],
+      replacedHydrated,
+    );
+    expect(cliDefaultHydrated['o/r#1']?.model).toBeNull();
   });
 });

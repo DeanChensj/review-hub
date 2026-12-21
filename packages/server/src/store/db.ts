@@ -35,6 +35,7 @@ export interface CreateSessionInput {
   prId: string;
   headSha: string;
   harnessId: string;
+  model?: string | null;
   externalSessionId?: string | null;
   mode: ReviewSessionMode;
   status?: ReviewSessionStatus;
@@ -42,6 +43,7 @@ export interface CreateSessionInput {
 }
 
 export interface UpdateSessionPatch {
+  model?: string | null;
   externalSessionId?: string | null;
   status?: ReviewSessionStatus;
   verdict?: ReviewVerdict | null;
@@ -116,6 +118,7 @@ interface ReviewSessionRow {
   pr_id: string;
   head_sha: string;
   harness_id: string;
+  model?: string | null;
   external_session_id: string | null;
   mode: string;
   status: string;
@@ -237,6 +240,7 @@ function mapSessionRow(row: ReviewSessionRow): ReviewSession {
     prId: row.pr_id,
     headSha: row.head_sha,
     harnessId: row.harness_id,
+    model: row.model ?? null,
     externalSessionId: row.external_session_id,
     mode: row.mode as ReviewSessionMode,
     status: row.status as ReviewSessionStatus,
@@ -360,6 +364,7 @@ export class ReviewHubStore {
         pr_id TEXT NOT NULL,
         head_sha TEXT NOT NULL,
         harness_id TEXT NOT NULL,
+        model TEXT,
         external_session_id TEXT,
         mode TEXT NOT NULL,
         status TEXT NOT NULL,
@@ -459,6 +464,9 @@ export class ReviewHubStore {
       this.db.exec(
         'ALTER TABLE review_sessions ADD COLUMN error_kind TEXT;',
       );
+    }
+    if (!sessionCols.some((c) => c.name === 'model')) {
+      this.db.exec('ALTER TABLE review_sessions ADD COLUMN model TEXT;');
     }
 
     const draftCols = this.db
@@ -567,16 +575,17 @@ export class ReviewHubStore {
 
     const stmt = this.db.prepare(`
       INSERT INTO review_sessions (
-        id, pr_id, head_sha, harness_id, external_session_id,
+        id, pr_id, head_sha, harness_id, model, external_session_id,
         mode, status, verdict, risk, summary,
         walkthrough_markdown, action_plan_json, tool_trace_json, context_sources_json, workspace_path, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', NULL, '[]', '[]', ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, '', NULL, '[]', '[]', ?, ?, ?)
     `);
     stmt.run(
       id,
       input.prId,
       input.headSha,
       input.harnessId,
+      input.model?.trim() || null,
       externalSessionId,
       input.mode,
       status,
@@ -639,6 +648,7 @@ export class ReviewHubStore {
 
     const stmt = this.db.prepare(`
       UPDATE review_sessions SET
+        model = ?,
         external_session_id = ?,
         status = ?,
         verdict = ?,
@@ -654,6 +664,9 @@ export class ReviewHubStore {
       WHERE id = ?
     `);
     stmt.run(
+      patch.model !== undefined
+        ? patch.model?.trim() || null
+        : (existing.model ?? null),
       patch.externalSessionId !== undefined
         ? patch.externalSessionId
         : existing.externalSessionId,
