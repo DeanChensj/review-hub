@@ -94,6 +94,7 @@ packages/
     │   ├── export-html.ts      # Web HTML report exporter (pre-renders Mermaid SVGs, opens tab / downloads `.html`)
     │   ├── report.ts           # Re-exports shared walkthrough header normalization
     │   ├── review-skill.ts     # Pure helpers for review skill selection, encoding, and labels
+    │   ├── seo.ts              # Build-time SEO/GEO metadata, JSON-LD, sitemap, robots, llms.txt & manifest generators
     │   ├── syntax.ts           # Zero-dependency line tokenizer & word-diff/syntax merger
     │   └── tool-trace.ts       # Collapsible 1-line tool/permission trace formatter
     └── components/
