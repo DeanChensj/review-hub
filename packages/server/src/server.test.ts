@@ -1787,6 +1787,13 @@ describe('ReviewHubServer', () => {
     expect(wsSkillsJson.skills.some((s) => s.source === 'repo' && s.path === '.claude/skills/custom-security/SKILL.md')).toBe(true);
     expect(wsSkillsJson.skills.some((s) => s.source === 'local' && s.label === 'my-local-skill')).toBe(true);
 
+    // Invalid workspaceId returns 400
+    const badWsSkillsRes = await fetch(
+      `${baseUrl}/api/skills?workspaceId=invalid!`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    expect(badWsSkillsRes.status).toBe(400);
+
     // Trigger PR review with explicit repo skill & reject invalid traversal path
     const badTrigger = await fetch(`${baseUrl}/api/prs/acme/app/7/review`, {
       method: 'POST',
@@ -1835,5 +1842,31 @@ describe('ReviewHubServer', () => {
         reason: 'selected review skill',
       }),
     );
+
+    // Ad-hoc chat still succeeds when defaultReviewSkill points to a missing repo file
+    const missingDefaultRes = await fetch(`${baseUrl}/api/skills`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        defaultReviewSkill: { mode: 'skill', source: 'repo', path: 'missing-review.md' },
+      }),
+    });
+    expect(missingDefaultRes.status).toBe(200);
+    const chatRes = await fetch(`${baseUrl}/api/prs/acme/app/7/chat`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ question: 'Quick check?', harnessId: 'agy' }),
+    });
+    expect(chatRes.status).toBe(202);
+    let chatDone = false;
+    for (let i = 0; i < 40; i++) {
+      const sessions = store.listSessionsByPr('github:acme/app#7');
+      if (sessions.some((s) => s.mode === 'chat' && s.status === 'completed')) {
+        chatDone = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(chatDone).toBe(true);
   });
 });

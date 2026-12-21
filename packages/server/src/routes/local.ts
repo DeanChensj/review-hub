@@ -168,7 +168,7 @@ function enrichLocalTargets(
   });
 }
 
-async function resolveWorkspacePath(
+export async function resolveWorkspacePath(
   ctx: RouteContext,
   rawWorkspaceId: string,
 ): Promise<string> {

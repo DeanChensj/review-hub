@@ -1244,6 +1244,7 @@ export class ReviewRunner {
       owner: opts.owner,
       repo: opts.repo,
       number: opts.number,
+      reviewSkill: { mode: 'auto' },
     });
     const ctx: PreparedReviewContext = {
       target: prToPromptTarget(prCtx.pr),
@@ -1272,6 +1273,7 @@ export class ReviewRunner {
     await this.resolveDriver(opts.harnessId);
     const ctx = await this.prepareLocalContext(opts.target, opts.diff, {
       allowEmptyDiff: true,
+      reviewSkill: { mode: 'auto' },
     });
     return this.chatContext(ctx, opts);
   }

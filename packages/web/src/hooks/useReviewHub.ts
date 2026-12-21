@@ -1585,21 +1585,6 @@ export function useReviewHub() {
     }
   }, []);
 
-  const handleUpdateSkillsConfig = useCallback(
-    async (patch: {
-      defaultReviewSkill?: ReviewSkillSelection;
-      extraSkillDirs?: string[];
-    }) => {
-      const updated = await updateSkillsConfig(patch);
-      setSkillsConfig(updated);
-      skillsByPrIdRef.current = {};
-      setSkillsByPrId({});
-      showToast('Updated review skills configuration');
-      return updated;
-    },
-    [showToast],
-  );
-
   const ensureTargetSkillsLoaded = useCallback(async (opts: { refresh?: boolean } = {}) => {
     const target = selectedRefCurrent.current;
     if (!target) return;
@@ -1617,9 +1602,27 @@ export function useReviewHub() {
       // Keep cached/global local skills on transient scan errors
     } finally {
       skillsLoadingSetRef.current.delete(prId);
-      setSkillsLoading(false);
+      setSkillsLoading(skillsLoadingSetRef.current.size > 0);
     }
   }, []);
+
+  const handleUpdateSkillsConfig = useCallback(
+    async (patch: {
+      defaultReviewSkill?: ReviewSkillSelection;
+      extraSkillDirs?: string[];
+    }) => {
+      const updated = await updateSkillsConfig(patch);
+      setSkillsConfig(updated);
+      skillsByPrIdRef.current = {};
+      setSkillsByPrId({});
+      if (selectedRefCurrent.current) {
+        void ensureTargetSkillsLoaded({ refresh: true });
+      }
+      showToast('Updated review skills configuration');
+      return updated;
+    },
+    [ensureTargetSkillsLoaded, showToast],
+  );
 
   const handleRefreshTargetSkills = useCallback(() => {
     void ensureTargetSkillsLoaded({ refresh: true });

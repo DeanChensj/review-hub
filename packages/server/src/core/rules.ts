@@ -1447,32 +1447,35 @@ export async function listAvailableReviewSkills(
   const isMd = (name: string) => path.extname(name).toLowerCase() === '.md';
 
   const localSkills: ReviewSkillCatalogItem[] = [];
-  if (opts.includeUserLocal !== false) {
+  if (opts.includeUserLocal !== false || extraSkillDirs.length > 0) {
     const realUserHome = await resolveSafeRealDir(userHomeDir);
-    const realRhHome = await resolveSafeRealDir(reviewHubHomeDir);
-    const allowedRoots = [realUserHome, realRhHome].filter((v): v is string => Boolean(v));
     const displayUserPath = (f: string) => formatUserDisplayPath(f, realUserHome);
     const seenPaths = new Set<string>();
     const seenHashes = new Set<string>();
 
-    if (realRhHome) {
-      await addCatalogCandidates(localSkills, [path.join(realRhHome, 'REVIEW.md')], { source: 'local', allowedRoots, displayPath: displayUserPath, seenPaths, seenHashes, forceRelevant: true });
-      await addCatalogCandidates(localSkills, await walkFilesUpToDepth(path.join(realRhHome, 'skills'), 3, isSkillOrTopMd, allowedRoots), { source: 'local', allowedRoots, displayPath: displayUserPath, seenPaths, seenHashes, forceRelevant: true });
+    if (opts.includeUserLocal !== false) {
+      const realRhHome = await resolveSafeRealDir(reviewHubHomeDir);
+      const allowedRoots = [realUserHome, realRhHome].filter((v): v is string => Boolean(v));
+      if (realRhHome) {
+        await addCatalogCandidates(localSkills, [path.join(realRhHome, 'REVIEW.md')], { source: 'local', allowedRoots, displayPath: displayUserPath, seenPaths, seenHashes, forceRelevant: true });
+        await addCatalogCandidates(localSkills, await walkFilesUpToDepth(path.join(realRhHome, 'skills'), 3, isSkillOrTopMd, allowedRoots), { source: 'local', allowedRoots, displayPath: displayUserPath, seenPaths, seenHashes, forceRelevant: true });
+      }
+      if (realUserHome) {
+        for (const relDir of USER_SKILL_DIRS) {
+          await addCatalogCandidates(localSkills, await walkFilesUpToDepth(path.join(realUserHome, relDir), 3, isSkillMd, allowedRoots), { source: 'local', allowedRoots, displayPath: displayUserPath, seenPaths, seenHashes });
+        }
+        for (const relDir of USER_COMMAND_DIRS) {
+          await addCatalogCandidates(localSkills, await walkFilesUpToDepth(path.join(realUserHome, relDir), 2, isMd, allowedRoots), { source: 'local', allowedRoots, displayPath: displayUserPath, seenPaths, seenHashes, requireRelevant: true });
+        }
+      }
     }
+
     for (const rawEntry of extraSkillDirs) {
       if (!rawEntry.trim()) continue;
       const resolved = await resolveSafeLocalSkillPath(rawEntry, { userHomeDir, allowDir: true }).catch(() => null);
       if (!resolved) continue;
       const files = resolved.isDir ? await walkFilesUpToDepth(resolved.realPath, 3, isSkillOrTopMd, [resolved.realPath]) : [resolved.realPath];
       await addCatalogCandidates(localSkills, files, { source: 'local', allowedRoots: [resolved.realPath], displayPath: displayUserPath, seenPaths, seenHashes, forceRelevant: resolved.isDir ? undefined : true });
-    }
-    if (realUserHome) {
-      for (const relDir of USER_SKILL_DIRS) {
-        await addCatalogCandidates(localSkills, await walkFilesUpToDepth(path.join(realUserHome, relDir), 3, isSkillMd, allowedRoots), { source: 'local', allowedRoots, displayPath: displayUserPath, seenPaths, seenHashes });
-      }
-      for (const relDir of USER_COMMAND_DIRS) {
-        await addCatalogCandidates(localSkills, await walkFilesUpToDepth(path.join(realUserHome, relDir), 2, isMd, allowedRoots), { source: 'local', allowedRoots, displayPath: displayUserPath, seenPaths, seenHashes, requireRelevant: true });
-      }
     }
   }
 

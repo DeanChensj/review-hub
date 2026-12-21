@@ -593,7 +593,7 @@ export function App() {
               onChangeReviewSkill={hub.handleChangeReviewSkill}
               skills={hub.activeSkills}
               skillsLoading={hub.skillsLoading}
-              onEnsureTargetSkills={() => void hub.ensureTargetSkillsLoaded()}
+              onEnsureTargetSkills={hub.ensureTargetSkillsLoaded}
               onRefreshTargetSkills={hub.handleRefreshTargetSkills}
               onOpenManageSkills={() => {
                 void hub.loadSkillsConfig();
@@ -636,7 +636,7 @@ export function App() {
                   onChangeReviewSkill={hub.handleChangeReviewSkill}
                   skills={hub.activeSkills}
                   skillsLoading={hub.skillsLoading}
-                  onEnsureTargetSkills={() => void hub.ensureTargetSkillsLoaded()}
+                  onEnsureTargetSkills={hub.ensureTargetSkillsLoaded}
                   onRefreshTargetSkills={hub.handleRefreshTargetSkills}
                   onOpenManageSkills={() => {
                     void hub.loadSkillsConfig();

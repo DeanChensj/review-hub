@@ -81,7 +81,7 @@ interface ReviewReportViewProps {
   onChangeReviewSkill?: (next: ReviewSkillSelection) => void;
   skills?: ReviewSkillCatalogItem[];
   skillsLoading?: boolean;
-  onEnsureTargetSkills?: () => void;
+  onEnsureTargetSkills?: () => Promise<void> | void;
   onRefreshTargetSkills?: () => void;
   onOpenManageSkills?: () => void;
   onVerifyFixes?: () => Promise<void>;
@@ -477,9 +477,9 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   );
   useEffect(() => {
     if (showLaunchCard && onEnsureTargetSkills) {
-      onEnsureTargetSkills();
+      void onEnsureTargetSkills();
     }
-  }, [showLaunchCard, onEnsureTargetSkills]);
+  }, [showLaunchCard, pr?.id, localTarget?.id, onEnsureTargetSkills]);
   const checklistTitle = localTarget
     ? 'Findings Checklist'
     : 'Action Plan Checklist';

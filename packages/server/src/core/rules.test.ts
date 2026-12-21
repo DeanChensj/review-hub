@@ -492,6 +492,16 @@ describe('discoverRepoRules', () => {
     expect(catalog.localSkills.some((s) => s.path === '~/.review-hub/REVIEW.md')).toBe(true);
     expect(catalog.localSkills.some((s) => s.label === 'general-helper' && !s.reviewRelevant)).toBe(true);
 
+    // Explicit extraSkillDirs are still listed when includeUserLocal is false
+    const explicitOnly = await listAvailableReviewSkills({
+      includeUserLocal: false,
+      userHomeDir: userHome,
+      reviewHubHomeDir: rhHome,
+      extraSkillDirs: [extraDir],
+    });
+    expect(explicitOnly.localSkills.some((s) => s.label === 'audit')).toBe(true);
+    expect(explicitOnly.localSkills.some((s) => s.label === 'general-helper')).toBe(false);
+
     // Built-in mode keeps repo AGENTS.md but skips auto skills & REVIEW.md
     const builtinRules = await discoverRepoRules({
       worktreePath,

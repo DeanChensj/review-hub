@@ -23,6 +23,7 @@ import {
   sendJson,
   withConfigMutationLock,
 } from './context.js';
+import { resolveWorkspacePath } from './local.js';
 
 const UpdateSkillConfigSchema = z.object({
   defaultReviewSkill: ReviewSkillSelectionSchema.optional(),
@@ -49,10 +50,7 @@ async function resolveSkillsResponse(ctx: RouteContext, urlObj?: URL) {
   let forgePr: { owner: string; repo: string; number: number } | undefined;
 
   if (workspaceId) {
-    worktreePath = ctx.localWorkspacePaths.get(workspaceId);
-    if (!worktreePath) {
-      throw new HttpError(404, `Local workspace '${workspaceId}' not found`);
-    }
+    worktreePath = await resolveWorkspacePath(ctx, workspaceId);
   } else if (ownerParam && repoParam && numberParam) {
     forgePr = parsePrRouteParams(ownerParam, repoParam, numberParam);
     const wt = ctx.worktrees.getWorktreePath(forgePr.owner, forgePr.repo, forgePr.number);

@@ -69,7 +69,7 @@ interface HarnessToolbarProps {
   onChangeReviewSkill?: (next: ReviewSkillSelection) => void;
   skills?: ReviewSkillCatalogItem[];
   skillsLoading?: boolean;
-  onEnsureTargetSkills?: () => void;
+  onEnsureTargetSkills?: () => Promise<void> | void;
   onRefreshTargetSkills?: () => void;
   onOpenManageSkills?: () => void;
   onCancelReview: () => Promise<void>;
@@ -187,7 +187,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
 
   useEffect(() => {
     if (!menuOpen) return;
-    onEnsureTargetSkills?.();
+    void onEnsureTargetSkills?.();
   }, [menuOpen, onEnsureTargetSkills]);
 
   useEffect(() => {
