@@ -428,4 +428,94 @@ describe('html-report', () => {
       '.rh-mermaid-canvas svg foreignObject,\n.rh-modal-body svg foreignObject { overflow: visible; }',
     );
   });
+
+  it('sanitizes SVG tags/attributes/URIs strictly without false positives on text nodes', () => {
+    const safeTextSvg = 'flowchart LR\n  A["onClick = handler"] --> B["ok"]';
+    const entityJsSvg = 'flowchart LR\n  E["1"] --> F["2"]';
+    const extUseSvg = 'flowchart LR\n  U["1"] --> V["2"]';
+    const styleImportSvg = 'flowchart LR\n  S["1"] --> T["2"]';
+    const multiRootSvg = 'flowchart LR\n  M["1"] --> N["2"]';
+    const safeUseSvg = 'flowchart LR\n  L["1"] --> R["2"]';
+
+    const html = renderHtmlReviewReport({
+      targetKind: 'pr',
+      title: 'SVG sanitizer test',
+      baseRef: 'main',
+      headRef: 'feat/svg',
+      headSha: 'abc1234',
+      additions: 1,
+      deletions: 0,
+      changedFiles: 1,
+      verdict: 'LGTM',
+      risk: 'Low',
+      summary: 'Checks SVG sanitization.',
+      walkthroughMarkdown: [
+        safeTextSvg,
+        entityJsSvg,
+        extUseSvg,
+        styleImportSvg,
+        multiRootSvg,
+        safeUseSvg,
+      ]
+        .map((c) => `\`\`\`mermaid\n${c}\n\`\`\``)
+        .join('\n\n'),
+      drafts: [],
+      mermaidSvgs: {
+        [normalizeMermaidSource(safeTextSvg)]:
+          '<svg viewBox="0 0 100 30"><text x="5" y="15">onClick = submitForm</text></svg>',
+        [normalizeMermaidSource(entityJsSvg)]:
+          '<svg><a href="&#106;avascript:alert(1)">click</a></svg>',
+        [normalizeMermaidSource(extUseSvg)]:
+          '<svg><use href="https://evil.example/sprite.svg#icon"/></svg>',
+        [normalizeMermaidSource(styleImportSvg)]:
+          '<svg><style>@import url("https://evil.example/x.css");</style></svg>',
+        [normalizeMermaidSource(multiRootSvg)]:
+          '<svg viewBox="0 0 1 1"></svg><svg viewBox="0 0 1 1"></svg>',
+        [normalizeMermaidSource(safeUseSvg)]:
+          '<svg viewBox="0 0 10 10"><defs><rect id="r" width="5" height="5"/></defs><use href="#r"/></svg>',
+      },
+    });
+
+    expect(html).toContain('<text x="5" y="15">onClick = submitForm</text>');
+    expect(html).toContain('<use href="#r"/>');
+    expect(html).not.toContain('&#106;avascript:');
+    expect(html).not.toContain('evil.example/sprite.svg');
+    expect(html).not.toContain('evil.example/x.css');
+    const fallbacks = html.match(/rh-mermaid-fallback/g) ?? [];
+    expect(fallbacks).toHaveLength(4);
+  });
+
+  it('preserves hunk boundaries, ignores trailing newline empty lines, and matches oldPath in extractDiffSnippet', () => {
+    const files: DiffFile[] = [
+      {
+        path: 'src/new-name.ts',
+        oldPath: 'src/old-name.ts',
+        status: 'renamed',
+        additions: 2,
+        deletions: 1,
+        isBinary: false,
+        patch: [
+          '@@ -10,2 +10,2 @@',
+          ' line10',
+          '-line11-old',
+          '+line11-new',
+          '@@ -100,2 +100,2 @@',
+          ' line100',
+          '+line101',
+          '',
+        ].join('\n'),
+      },
+    ];
+
+    const snippet = extractDiffSnippet(files, 'src/old-name.ts', 11, 'RIGHT', 3);
+    expect(snippet.map((l) => l.text)).toEqual([
+      'line10',
+      'line11-old',
+      'line11-new',
+    ]);
+    expect(snippet.some((l) => l.text === 'line100')).toBe(false);
+
+    const endSnippet = extractDiffSnippet(files, 'src/new-name.ts', 101, 'RIGHT', 3);
+    expect(endSnippet.map((l) => l.text)).toEqual(['line100', 'line101']);
+  });
 });

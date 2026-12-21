@@ -10,13 +10,13 @@ export function escapeMarkdownFences(text: string): string {
 }
 
 /**
- * Neutralizes closing `<untrusted_input>` boundary tags and triple-backtick
- * fences inside untrusted external PR text.
+ * Neutralizes opening and closing `<untrusted_input>` boundary tags and
+ * triple-backtick fences inside untrusted external PR text.
  */
 export function sanitizeUntrustedText(text: string): string {
   return escapeMarkdownFences(text).replace(
-    /<\/untrusted_input\s*>/gi,
-    '&lt;/untrusted_input&gt;',
+    /<\s*\/?\s*untrusted_input\b[^>]*>/gi,
+    (match) => match.replace(/</g, '&lt;').replace(/>/g, '&gt;'),
   );
 }
 

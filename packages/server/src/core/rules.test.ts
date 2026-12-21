@@ -382,4 +382,37 @@ describe('discoverRepoRules', () => {
     expect(localOnly.some((f) => f.relativePath === '~/.review-hub/skills/my-checklist/SKILL.md')).toBe(true);
     expect(localOnly.some((f) => f.relativePath === '~/.agents/skills/code-review/SKILL.md')).toBe(true);
   });
+
+  it('matches pathological glob patterns in linear time without ReDoS', () => {
+    const start = Date.now();
+    expect(matchPathGlob(`${'a/'.repeat(30)}file.txt`, `${'**/'.repeat(20)}*.ts`)).toBe(false);
+    expect(matchPathGlob('a'.repeat(50), `${'*a'.repeat(20)}b`)).toBe(false);
+    expect(matchPathGlob('src/deep/nested/file.ts', '**/**/**/file.ts')).toBe(true);
+    expect(matchPathGlob('src/file.ts', 'src/***file.ts')).toBe(true);
+    expect(Date.now() - start).toBeLessThan(200);
+  });
+
+  it('splits comma-separated frontmatter globs outside braces without breaking {a,b}', () => {
+    const fm = parseMarkdownFrontmatter([
+      '---',
+      'globs: "src/**/*.{ts,tsx}, packages/core/*.{js,mjs}"',
+      '---',
+      '# Braced Globs',
+    ].join('\n'));
+    expect(fm.globs).toEqual(['src/**/*.{ts,tsx}', 'packages/core/*.{js,mjs}']);
+  });
+
+  it('caps reads on huge rule files and uses a dynamic markdown fence longer than embedded backticks', async () => {
+    const hugePath = path.join(worktreePath, 'AGENTS.md');
+    await fs.writeFile(hugePath, `${'`'.repeat(6)}\nfake close\n${'`'.repeat(6)}\n${'Z'.repeat(400_000)}`);
+    const result = await discoverRepoRules({
+      worktreePath,
+      maxTotalBytes: 2048,
+    });
+
+    expect(result.files).toHaveLength(1);
+    expect(result.files[0]?.truncated).toBe(true);
+    expect(result.combinedPromptSection).toContain(`${'`'.repeat(7)}markdown\n`);
+    expect(result.combinedPromptSection).toContain(`\n${'`'.repeat(7)}`);
+  });
 });

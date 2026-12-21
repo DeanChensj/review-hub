@@ -11,6 +11,8 @@ describe('demo runtime', () => {
       worktrees: demo.worktrees,
       harnesses: demo.harnesses,
       config: demo.config,
+      configHomeDir: demo.homeDir,
+      userHomeDir: demo.homeDir,
       port: 0,
       demoMode: true,
     });
@@ -131,6 +133,36 @@ describe('demo runtime', () => {
       expect(pr54?.hasNewCommits).toBe(false);
     } finally {
       await server.close();
+      await demo.cleanup();
+    }
+  });
+
+  it('returns isolated temp homeDir and aborts simulated harness stream cleanly', async () => {
+    const demo = await createDemoRuntime();
+    try {
+      expect(demo.homeDir).toContain('review-hub-demo-');
+      const driver = demo.harnesses.get('agy');
+      expect(driver).toBeDefined();
+
+      const ac = new AbortController();
+      const events: Array<{ type: string }> = [];
+      const stream = driver!.startSession({
+        cwd: demo.homeDir,
+        prompt: 'Review PR',
+        readOnly: true,
+        signal: ac.signal,
+      });
+
+      for await (const ev of stream) {
+        events.push(ev);
+        if (ev.type === 'permission_request') {
+          ac.abort();
+        }
+      }
+
+      expect(events[events.length - 1]?.type).toBe('error');
+      expect(events.some((e) => e.type === 'done')).toBe(false);
+    } finally {
       await demo.cleanup();
     }
   });

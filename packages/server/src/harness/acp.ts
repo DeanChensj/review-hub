@@ -305,9 +305,24 @@ interface AcpPermissionOption {
   name?: string;
 }
 
+class AcpRpcError extends Error {
+  readonly code: number;
+  constructor(code: number, message: string) {
+    super(`ACP RPC error (${code}): ${message}`);
+    this.name = 'AcpRpcError';
+    this.code = code;
+  }
+}
+
 const READ_ONLY_KINDS = new Set(['read', 'search', 'think']);
 const MUTATING_TITLE_REGEX =
-  /(?:^|[\s._/-])(write|edit|delete|remove|rm|mv|patch|replace|create|modify|run_command|bash|shell|exec|terminal|append|overwrite)(?:$|[\s._/-])/i;
+  /(?:^|[\s._/-])(write|edit|delete|remove|rm|mv|patch|replace|create|modify|run[\s_-]?command|bash|shell|exec|terminal|append|overwrite)(?:$|[\s._/-])/i;
+
+function splitIdentifierWords(input: string): string {
+  return input
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+}
 
 function isCopilotReadOnlyMeta(meta: unknown): boolean {
   if (!isPlainObject(meta)) {
@@ -320,11 +335,13 @@ function isCopilotReadOnlyMeta(meta: unknown): boolean {
 /**
  * Strict read-only classifier for ACP `session/request_permission`.
  * Only explicit read/search/think calls without mutating keywords are auto-allowed,
- * plus `execute` calls explicitly attested as `readOnly: true` via Copilot metadata.
+ * plus `execute` calls explicitly attested as `readOnly: true` via Copilot metadata
+ * when trusted for the Copilot preset.
  */
 export function isReadOnlyToolCall(
   toolCall: AcpToolCallInfo | undefined,
   requestMeta?: Record<string, unknown>,
+  opts?: { trustCopilotReadOnlyMeta?: boolean },
 ): {
   allowed: boolean;
   toolName: string;
@@ -337,6 +354,7 @@ export function isReadOnlyToolCall(
   const kind = (toolCall?.kind ?? '').toLowerCase().trim();
 
   if (
+    opts?.trustCopilotReadOnlyMeta === true &&
     kind === 'execute' &&
     (isCopilotReadOnlyMeta(requestMeta) || isCopilotReadOnlyMeta(toolCall?._meta))
   ) {
@@ -358,7 +376,10 @@ export function isReadOnlyToolCall(
   // Prefer checking the structured tool name when available so filenames like
   // "File src/create_user.ts" don't trigger false-positive mutating denials.
   const targetToInspect = explicitName || title || '';
-  if (targetToInspect && MUTATING_TITLE_REGEX.test(targetToInspect)) {
+  if (
+    targetToInspect &&
+    MUTATING_TITLE_REGEX.test(splitIdentifierWords(targetToInspect))
+  ) {
     return {
       allowed: false,
       toolName,
@@ -583,9 +604,7 @@ function selectPermissionResponse(
   options: AcpPermissionOption[],
 ): Record<string, unknown> {
   if (allowed) {
-    const allowOpt =
-      options.find((o) => o.kind === 'allow_once') ??
-      options.find((o) => o.kind === 'allow_always');
+    const allowOpt = options.find((o) => o.kind === 'allow_once');
     if (allowOpt?.optionId) {
       return { outcome: { outcome: 'selected', optionId: allowOpt.optionId } };
     }
@@ -775,8 +794,21 @@ export class AcpHarnessDriver implements HarnessDriver {
       }
     >();
     let exited = false;
+    let timedOut = false;
+    let spawnError: Error | null = null;
     let killGraceTimer: NodeJS.Timeout | null = null;
     let probeTimer: NodeJS.Timeout | null = null;
+
+    const clearTimers = (): void => {
+      if (probeTimer) {
+        clearTimeout(probeTimer);
+        probeTimer = null;
+      }
+      if (killGraceTimer) {
+        clearTimeout(killGraceTimer);
+        killGraceTimer = null;
+      }
+    };
 
     const scheduleKillGrace = (): void => {
       if (killGraceTimer || exited) return;
@@ -805,6 +837,14 @@ export class AcpHarnessDriver implements HarnessDriver {
       method: string,
       rpcParams: Record<string, unknown>,
     ): Promise<Record<string, unknown>> => {
+      if (exited || timedOut || proc.stdin.destroyed || !proc.stdin.writable) {
+        return Promise.reject(
+          spawnError ??
+            new Error(
+              `ACP model discovery unavailable before calling '${method}'`,
+            ),
+        );
+      }
       const id = nextId++;
       const req: JsonRpcRequest = {
         jsonrpc: '2.0',
@@ -821,15 +861,15 @@ export class AcpHarnessDriver implements HarnessDriver {
     proc.stderr.resume();
 
     proc.on('error', (err) => {
+      exited = true;
+      spawnError = err;
+      clearTimers();
       rejectAllPending(err);
     });
 
     proc.on('close', (code, signal) => {
       exited = true;
-      if (killGraceTimer) {
-        clearTimeout(killGraceTimer);
-        killGraceTimer = null;
-      }
+      clearTimers();
       if (pending.size > 0) {
         rejectAllPending(
           new Error(
@@ -856,9 +896,7 @@ export class AcpHarnessDriver implements HarnessDriver {
         pending.delete(String(msg.id));
         const rpc = msg as unknown as JsonRpcResponse;
         if (rpc.error) {
-          entry.reject(
-            new Error(`ACP RPC error (${rpc.error.code}): ${rpc.error.message}`),
-          );
+          entry.reject(new AcpRpcError(rpc.error.code, rpc.error.message));
         } else {
           entry.resolve(rpc.result ?? {});
         }
@@ -867,6 +905,7 @@ export class AcpHarnessDriver implements HarnessDriver {
 
     const timeoutPromise = new Promise<never>((_, reject) => {
       probeTimer = setTimeout(() => {
+        timedOut = true;
         reject(new Error('ACP model discovery timed out'));
       }, 15_000);
       probeTimer.unref();
@@ -992,36 +1031,16 @@ export class AcpHarnessDriver implements HarnessDriver {
       return;
     }
 
-    const proc = this.spawnFn(this.resolvedCommand, this.args, {
-      cwd: params.cwd,
-      env: { ...process.env, ...(this.env ?? {}) },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-
-    proc.stdin.on('error', () => undefined);
-
-    const rl = readline.createInterface({ input: proc.stdout });
-    let nextId = 1;
-    const pending = new Map<
-      string,
-      {
-        resolve: (result: Record<string, unknown>) => void;
-        reject: (err: Error) => void;
-      }
-    >();
-    const stderrChunks: string[] = [];
-    let suppressHistoryReplay = false;
-    let activeSessionId = params.sessionId ?? '';
-    let fullText = '';
-    const seenToolCalls = new Set<string>();
-    const toolCallById = new Map<string, AcpToolCallInfo>();
+    let proc: ChildProcessWithoutNullStreams | null = null;
+    let rl: readline.Interface | null = null;
     let exited = false;
     let terminalEventEmitted = false;
     let timedOut = false;
     let aborted = false;
-    const effectiveIdleTimeoutMs = resolveIdleTimeoutMs(this.idleTimeoutMs);
+    let spawnError: Error | null = null;
     let idleTimer: NodeJS.Timeout | null = null;
     let killGraceTimer: NodeJS.Timeout | null = null;
+    let onAbort: (() => void) | null = null;
 
     const clearIdleTimer = (): void => {
       if (idleTimer) {
@@ -1039,253 +1058,312 @@ export class AcpHarnessDriver implements HarnessDriver {
     };
 
     const scheduleKillGrace = (): void => {
-      if (killGraceTimer || exited) return;
+      const target = proc;
+      if (!target || killGraceTimer || exited) return;
       killGraceTimer = setTimeout(() => {
         if (!exited) {
-          proc.kill('SIGKILL');
+          target.kill('SIGKILL');
         }
       }, HARNESS_KILL_GRACE_MS);
       killGraceTimer.unref();
     };
 
-    const writeMessage = (msg: unknown): void => {
-      if (!proc.stdin.destroyed && proc.stdin.writable) {
-        proc.stdin.write(`${JSON.stringify(msg)}\n`);
-      }
-    };
-
-    const callRpc = (
-      method: string,
-      rpcParams: Record<string, unknown>,
-    ): Promise<Record<string, unknown>> => {
-      const id = nextId++;
-      const req: JsonRpcRequest = {
-        jsonrpc: '2.0',
-        id,
-        method,
-        params: rpcParams,
-      };
-      return new Promise((resolve, reject) => {
-        pending.set(String(id), { resolve, reject });
-        writeMessage(req);
+    try {
+      const spawned = this.spawnFn(this.resolvedCommand, this.args, {
+        cwd: params.cwd,
+        env: { ...process.env, ...(this.env ?? {}) },
+        stdio: ['pipe', 'pipe', 'pipe'],
       });
-    };
+      proc = spawned;
 
-    const rejectAllPending = (err: Error): void => {
-      for (const entry of pending.values()) {
-        entry.reject(err);
-      }
-      pending.clear();
-    };
+      spawned.stdin.on('error', () => undefined);
 
-    const resetIdleTimer = (): void => {
-      if (effectiveIdleTimeoutMs <= 0 || exited || terminalEventEmitted || timedOut || aborted) {
-        return;
-      }
-      if (idleTimer) {
-        clearTimeout(idleTimer);
-      }
-      idleTimer = setTimeout(() => {
-        if (exited || terminalEventEmitted || aborted) return;
-        timedOut = true;
-        const msg = `ACP '${this.id}' idle timeout: no output for ${formatIdleTimeoutDuration(effectiveIdleTimeoutMs)}`;
-        terminalEventEmitted = true;
-        queue.push({ type: 'error', error: msg });
-        rejectAllPending(new Error(msg));
-        proc.kill('SIGTERM');
-        scheduleKillGrace();
-      }, effectiveIdleTimeoutMs);
-      idleTimer.unref();
-    };
+      rl = readline.createInterface({ input: spawned.stdout });
+      let nextId = 1;
+      const pending = new Map<
+        string,
+        {
+          resolve: (result: Record<string, unknown>) => void;
+          reject: (err: Error) => void;
+        }
+      >();
+      const stderrChunks: string[] = [];
+      let suppressHistoryReplay = false;
+      let activeSessionId = params.sessionId ?? '';
+      let fullText = '';
+      const seenToolCalls = new Set<string>();
+      const toolCallById = new Map<string, AcpToolCallInfo>();
+      const effectiveIdleTimeoutMs = resolveIdleTimeoutMs(this.idleTimeoutMs);
 
-    const onAbort = (): void => {
-      aborted = true;
-      clearTimers();
-      if (activeSessionId) {
-        writeMessage({
+      const writeMessage = (msg: unknown): void => {
+        if (!spawned.stdin.destroyed && spawned.stdin.writable) {
+          spawned.stdin.write(`${JSON.stringify(msg)}\n`);
+        }
+      };
+
+      const callRpc = (
+        method: string,
+        rpcParams: Record<string, unknown>,
+      ): Promise<Record<string, unknown>> => {
+        if (
+          exited ||
+          aborted ||
+          timedOut ||
+          spawned.stdin.destroyed ||
+          !spawned.stdin.writable
+        ) {
+          return Promise.reject(
+            spawnError ??
+              new Error(
+                aborted
+                  ? 'Review session aborted by caller'
+                  : timedOut
+                    ? `ACP '${this.id}' idle timeout`
+                    : `ACP process '${this.command}' unavailable before calling '${method}'`,
+              ),
+          );
+        }
+        const id = nextId++;
+        const req: JsonRpcRequest = {
           jsonrpc: '2.0',
-          method: 'session/cancel',
-          params: { sessionId: activeSessionId },
+          id,
+          method,
+          params: rpcParams,
+        };
+        return new Promise((resolve, reject) => {
+          pending.set(String(id), { resolve, reject });
+          writeMessage(req);
         });
-      }
-      rejectAllPending(new Error('Review session aborted by caller'));
-      if (!exited) {
-        proc.kill('SIGTERM');
-        scheduleKillGrace();
-      }
-    };
+      };
 
-    if (params.signal) {
-      params.signal.addEventListener('abort', onAbort, { once: true });
-    }
-    resetIdleTimer();
+      const rejectAllPending = (err: Error): void => {
+        for (const entry of pending.values()) {
+          entry.reject(err);
+        }
+        pending.clear();
+      };
 
-    proc.stderr.on('data', (chunk: Buffer) => {
-      resetIdleTimer();
-      const text = chunk.toString('utf8');
-      stderrChunks.push(text);
-      if (stderrChunks.length > 40) {
-        stderrChunks.shift();
-      }
-    });
-
-    proc.on('error', (err) => {
-      rejectAllPending(err);
-    });
-
-    proc.on('close', (code, signal) => {
-      exited = true;
-      clearTimers();
-      if (pending.size > 0) {
-        const stderrTail = stderrChunks.join('').trim().slice(-400);
-        rejectAllPending(
-          new Error(
-            `ACP process '${this.command}' exited unexpectedly (code=${code}, signal=${signal})${stderrTail ? `: ${stderrTail}` : ''}`,
-          ),
-        );
-      }
-    });
-
-    rl.on('line', (line) => {
-      resetIdleTimer();
-      const trimmed = line.trim();
-      if (!trimmed) {
-        return;
-      }
-      let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(trimmed) as Record<string, unknown>;
-      } catch {
-        return;
-      }
-
-      const hasId = msg.id !== undefined && msg.id !== null;
-      const hasMethod = typeof msg.method === 'string';
-
-      // 1. Response to one of our outgoing JSON-RPC requests
-      if (hasId && !hasMethod) {
-        const key = String(msg.id);
-        const entry = pending.get(key);
-        if (!entry) {
+      const resetIdleTimer = (): void => {
+        if (
+          effectiveIdleTimeoutMs <= 0 ||
+          exited ||
+          terminalEventEmitted ||
+          timedOut ||
+          aborted
+        ) {
           return;
         }
-        pending.delete(key);
-        const rpc = msg as unknown as JsonRpcResponse;
-        if (rpc.error) {
-          entry.reject(
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+        }
+        idleTimer = setTimeout(() => {
+          if (exited || terminalEventEmitted || aborted) return;
+          timedOut = true;
+          const msg = `ACP '${this.id}' idle timeout: no output for ${formatIdleTimeoutDuration(effectiveIdleTimeoutMs)}`;
+          terminalEventEmitted = true;
+          queue.push({ type: 'error', error: msg });
+          rejectAllPending(new Error(msg));
+          spawned.kill('SIGTERM');
+          scheduleKillGrace();
+        }, effectiveIdleTimeoutMs);
+        idleTimer.unref();
+      };
+
+      onAbort = (): void => {
+        aborted = true;
+        clearTimers();
+        if (activeSessionId) {
+          writeMessage({
+            jsonrpc: '2.0',
+            method: 'session/cancel',
+            params: { sessionId: activeSessionId },
+          });
+        }
+        rejectAllPending(new Error('Review session aborted by caller'));
+        if (!exited) {
+          spawned.kill('SIGTERM');
+          scheduleKillGrace();
+        }
+      };
+
+      if (params.signal) {
+        params.signal.addEventListener('abort', onAbort, { once: true });
+      }
+      resetIdleTimer();
+
+      spawned.stderr.setEncoding('utf8');
+      spawned.stderr.on('data', (chunk: string) => {
+        resetIdleTimer();
+        stderrChunks.push(chunk);
+        if (stderrChunks.length > 40) {
+          stderrChunks.shift();
+        }
+      });
+
+      spawned.on('error', (err) => {
+        exited = true;
+        spawnError = err;
+        clearTimers();
+        rejectAllPending(err);
+      });
+
+      spawned.on('close', (code, signal) => {
+        exited = true;
+        clearTimers();
+        if (pending.size > 0) {
+          const stderrTail = stderrChunks.join('').trim().slice(-400);
+          rejectAllPending(
             new Error(
-              `ACP RPC error (${rpc.error.code}): ${rpc.error.message}`,
+              `ACP process '${this.command}' exited unexpectedly (code=${code}, signal=${signal})${stderrTail ? `: ${stderrTail}` : ''}`,
             ),
           );
-        } else {
-          entry.resolve(rpc.result ?? {});
         }
-        return;
-      }
+      });
 
-      // 2. Agent-to-client request (e.g., session/request_permission)
-      if (hasId && hasMethod) {
-        const method = String(msg.method);
-        const rpcParams = (msg.params ?? {}) as Record<string, unknown>;
-        if (method === 'session/request_permission') {
-          const toolCall = rpcParams.toolCall as AcpToolCallInfo | undefined;
-          const cachedToolCall =
-            typeof toolCall?.toolCallId === 'string' && toolCall.toolCallId
-              ? toolCallById.get(toolCall.toolCallId)
-              : undefined;
-          const effectiveToolCall = mergeAcpToolCallInfo(cachedToolCall, toolCall);
-          const requestMeta = isPlainObject(rpcParams._meta)
-            ? rpcParams._meta
-            : undefined;
-          const options = Array.isArray(rpcParams.options)
-            ? (rpcParams.options as AcpPermissionOption[])
-            : [];
-          const decision = isReadOnlyToolCall(effectiveToolCall, requestMeta);
-          queue.push({
-            type: 'permission_request',
-            toolName: decision.toolName,
-            granted: decision.allowed,
-            reason: decision.reason,
-          });
-          writeMessage({
-            jsonrpc: '2.0',
-            id: msg.id,
-            result: selectPermissionResponse(decision.allowed, options),
-          });
-        } else {
-          writeMessage({
-            jsonrpc: '2.0',
-            id: msg.id,
-            error: {
-              code: -32601,
-              message: `Unsupported client method in read-only Review Hub: ${method}`,
-            },
-          });
+      rl.on('line', (line) => {
+        resetIdleTimer();
+        const trimmed = line.trim();
+        if (!trimmed) {
+          return;
         }
-        return;
-      }
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(trimmed) as Record<string, unknown>;
+        } catch {
+          return;
+        }
 
-      // 3. Notification (e.g., session/update)
-      if (hasMethod) {
-        const notif = msg as unknown as JsonRpcNotification;
-        if (notif.method === 'session/update' && !suppressHistoryReplay) {
-          const update = notif.params?.update as
-            | Record<string, unknown>
-            | undefined;
-          if (!update) {
+        const hasId = msg.id !== undefined && msg.id !== null;
+        const hasMethod = typeof msg.method === 'string';
+
+        // 1. Response to one of our outgoing JSON-RPC requests
+        if (hasId && !hasMethod) {
+          const key = String(msg.id);
+          const entry = pending.get(key);
+          if (!entry) {
             return;
           }
-          const kind = update.sessionUpdate;
-          if (kind === 'agent_message_chunk') {
-            const content = update.content as
-              | { type?: string; text?: string }
+          pending.delete(key);
+          const rpc = msg as unknown as JsonRpcResponse;
+          if (rpc.error) {
+            entry.reject(new AcpRpcError(rpc.error.code, rpc.error.message));
+          } else {
+            entry.resolve(rpc.result ?? {});
+          }
+          return;
+        }
+
+        // 2. Agent-to-client request (e.g., session/request_permission)
+        if (hasId && hasMethod) {
+          const method = String(msg.method);
+          const rpcParams = (msg.params ?? {}) as Record<string, unknown>;
+          if (method === 'session/request_permission') {
+            const toolCall = rpcParams.toolCall as AcpToolCallInfo | undefined;
+            const cachedToolCall =
+              typeof toolCall?.toolCallId === 'string' && toolCall.toolCallId
+                ? toolCallById.get(toolCall.toolCallId)
+                : undefined;
+            const effectiveToolCall = mergeAcpToolCallInfo(
+              cachedToolCall,
+              toolCall,
+            );
+            const requestMeta = isPlainObject(rpcParams._meta)
+              ? rpcParams._meta
+              : undefined;
+            const options = Array.isArray(rpcParams.options)
+              ? (rpcParams.options as AcpPermissionOption[])
+              : [];
+            const decision = isReadOnlyToolCall(effectiveToolCall, requestMeta, {
+              trustCopilotReadOnlyMeta: this.id === 'copilot',
+            });
+            queue.push({
+              type: 'permission_request',
+              toolName: decision.toolName,
+              granted: decision.allowed,
+              reason: decision.reason,
+            });
+            writeMessage({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: selectPermissionResponse(decision.allowed, options),
+            });
+          } else {
+            writeMessage({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: {
+                code: -32601,
+                message: `Unsupported client method in read-only Review Hub: ${method}`,
+              },
+            });
+          }
+          return;
+        }
+
+        // 3. Notification (e.g., session/update)
+        if (hasMethod) {
+          const notif = msg as unknown as JsonRpcNotification;
+          if (notif.method === 'session/update' && !suppressHistoryReplay) {
+            const update = notif.params?.update as
+              | Record<string, unknown>
               | undefined;
-            if (content?.type === 'text' && typeof content.text === 'string') {
-              fullText += content.text;
-              queue.push({ type: 'text_delta', delta: content.text });
+            if (!update) {
+              return;
             }
-          } else if (kind === 'tool_call' || kind === 'tool_call_update') {
-            const callId =
-              typeof update.toolCallId === 'string' ? update.toolCallId : '';
-            if (callId) {
-              const incomingInfo: AcpToolCallInfo = {
-                toolCallId: callId,
-                title: typeof update.title === 'string' ? update.title : undefined,
-                name: typeof update.name === 'string' ? update.name : undefined,
-                kind: typeof update.kind === 'string' ? update.kind : undefined,
-                rawInput: update.rawInput,
-                _meta: isPlainObject(update._meta) ? update._meta : undefined,
-              };
-              const mergedInfo = mergeAcpToolCallInfo(
-                toolCallById.get(callId),
-                incomingInfo,
-              );
-              if (mergedInfo) {
-                toolCallById.set(callId, mergedInfo);
+            const kind = update.sessionUpdate;
+            if (kind === 'agent_message_chunk') {
+              const content = update.content as
+                | { type?: string; text?: string }
+                | undefined;
+              if (content?.type === 'text' && typeof content.text === 'string') {
+                fullText += content.text;
+                queue.push({ type: 'text_delta', delta: content.text });
               }
-            }
-            const rawToolName =
-              (typeof update.title === 'string' && update.title.trim()) ||
-              (typeof update.name === 'string' && update.name.trim()) ||
-              (typeof update.kind === 'string' && update.kind.trim()) ||
-              'tool';
-            const toolName = normalizePathForTrace(rawToolName, params.cwd);
-            if (kind === 'tool_call' || (callId && !seenToolCalls.has(callId))) {
+            } else if (kind === 'tool_call' || kind === 'tool_call_update') {
+              const callId =
+                typeof update.toolCallId === 'string' ? update.toolCallId : '';
               if (callId) {
-                seenToolCalls.add(callId);
+                const incomingInfo: AcpToolCallInfo = {
+                  toolCallId: callId,
+                  title:
+                    typeof update.title === 'string' ? update.title : undefined,
+                  name: typeof update.name === 'string' ? update.name : undefined,
+                  kind: typeof update.kind === 'string' ? update.kind : undefined,
+                  rawInput: update.rawInput,
+                  _meta: isPlainObject(update._meta) ? update._meta : undefined,
+                };
+                const mergedInfo = mergeAcpToolCallInfo(
+                  toolCallById.get(callId),
+                  incomingInfo,
+                );
+                if (mergedInfo) {
+                  toolCallById.set(callId, mergedInfo);
+                }
               }
-              queue.push({
-                type: 'tool_call',
-                toolName,
-                inputSummary: summarizeToolInput(update.rawInput, params.cwd),
-              });
+              const rawToolName =
+                (typeof update.title === 'string' && update.title.trim()) ||
+                (typeof update.name === 'string' && update.name.trim()) ||
+                (typeof update.kind === 'string' && update.kind.trim()) ||
+                'tool';
+              const toolName = normalizePathForTrace(rawToolName, params.cwd);
+              if (
+                kind === 'tool_call' ||
+                (callId && !seenToolCalls.has(callId))
+              ) {
+                if (callId) {
+                  seenToolCalls.add(callId);
+                }
+                queue.push({
+                  type: 'tool_call',
+                  toolName,
+                  inputSummary: summarizeToolInput(update.rawInput, params.cwd),
+                });
+              }
             }
           }
         }
-      }
-    });
+      });
 
-    try {
       const initResult = await callRpc('initialize', {
         protocolVersion: 1,
         clientCapabilities: this.buildClientCapabilities(),
@@ -1317,16 +1395,12 @@ export class AcpHarnessDriver implements HarnessDriver {
         }
         activeSessionId = params.sessionId;
         suppressHistoryReplay = true;
-        try {
-          const method = sessionCaps.resume ? 'session/resume' : 'session/load';
-          await callRpc(method, {
-            sessionId: activeSessionId,
-            cwd: params.cwd,
-            mcpServers: [],
-          });
-        } finally {
-          suppressHistoryReplay = false;
-        }
+        const method = sessionCaps.resume ? 'session/resume' : 'session/load';
+        await callRpc(method, {
+          sessionId: activeSessionId,
+          cwd: params.cwd,
+          mcpServers: [],
+        });
         queue.push({ type: 'session_id', sessionId: activeSessionId });
       }
 
@@ -1336,15 +1410,30 @@ export class AcpHarnessDriver implements HarnessDriver {
             sessionId: activeSessionId,
             modelId: params.model,
           });
-        } catch {
+        } catch (err) {
+          if (exited || aborted || timedOut) {
+            throw err;
+          }
+          const isMethodOrParamError =
+            err instanceof AcpRpcError &&
+            (err.code === -32601 || err.code === -32602);
+          if (!isMethodOrParamError) {
+            throw err;
+          }
           await callRpc('session/set_config_option', {
             sessionId: activeSessionId,
             configId: 'model',
             value: params.model,
-          }).catch(() => undefined);
+          }).catch((fallbackErr) => {
+            if (exited || aborted || timedOut) {
+              throw fallbackErr;
+            }
+            return undefined;
+          });
         }
       }
 
+      suppressHistoryReplay = false;
       const promptResult = await callRpc('session/prompt', {
         sessionId: activeSessionId,
         prompt: [{ type: 'text', text: params.prompt }],
@@ -1365,13 +1454,15 @@ export class AcpHarnessDriver implements HarnessDriver {
         });
       }
     } finally {
-      clearIdleTimer();
-      params.signal?.removeEventListener('abort', onAbort);
-      rl.close();
-      if (!proc.stdin.destroyed) {
+      clearTimers();
+      if (onAbort) {
+        params.signal?.removeEventListener('abort', onAbort);
+      }
+      rl?.close();
+      if (proc && !proc.stdin.destroyed) {
         proc.stdin.end();
       }
-      if (!exited) {
+      if (proc && !exited) {
         proc.kill('SIGTERM');
         scheduleKillGrace();
       }

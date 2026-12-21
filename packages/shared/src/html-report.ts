@@ -114,21 +114,400 @@ const BRAND_LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="96" heigh
 
 const BRAND_LOGO_FAVICON_DATA_URI = `data:image/svg+xml,${encodeURIComponent(BRAND_LOGO_SVG)}`;
 
-const UNSAFE_SVG_PATTERN =
-  /<script\b|<iframe\b|<object\b|<embed\b|<meta\b|<link\b|<base\b|<foreignObject\b[^>]*>[\s\S]*?<script\b|\bon[a-z]+\s*=|javascript\s*:|vbscript\s*:|data\s*:\s*(?:text\/html|image\/svg)/i;
+const BLOCKED_SVG_TAGS = new Set([
+  'script',
+  'iframe',
+  'object',
+  'embed',
+  'meta',
+  'link',
+  'base',
+  'applet',
+  'form',
+  'input',
+  'textarea',
+  'button',
+  'select',
+  'audio',
+  'video',
+  'source',
+  'track',
+  'noscript',
+]);
+
+const VOID_HTML_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+]);
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  colon: ':',
+  tab: '\t',
+  newline: '\n',
+  nbsp: '\u00a0',
+};
+
+function decodeHtmlEntities(input: string): string {
+  let current = input;
+  for (let pass = 0; pass < 2; pass++) {
+    const next = current.replace(
+      /&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z]+));?/gi,
+      (match, hex?: string, dec?: string, named?: string) => {
+        if (hex) {
+          const code = Number.parseInt(hex, 16);
+          if (Number.isFinite(code) && code >= 0 && code <= 0x10ffff) {
+            return String.fromCodePoint(code);
+          }
+          return match;
+        }
+        if (dec) {
+          const code = Number.parseInt(dec, 10);
+          if (Number.isFinite(code) && code >= 0 && code <= 0x10ffff) {
+            return String.fromCodePoint(code);
+          }
+          return match;
+        }
+        if (named) {
+          const lower = named.toLowerCase();
+          if (Object.prototype.hasOwnProperty.call(NAMED_HTML_ENTITIES, lower)) {
+            return NAMED_HTML_ENTITIES[lower]!;
+          }
+        }
+        return match;
+      },
+    );
+    if (next === current) {
+      break;
+    }
+    current = next;
+  }
+  return current;
+}
+
+function hasUnsafeUriScheme(compactLower: string): boolean {
+  return (
+    compactLower.startsWith('javascript:') ||
+    compactLower.startsWith('vbscript:') ||
+    compactLower.startsWith('data:text/html') ||
+    compactLower.startsWith('data:image/svg')
+  );
+}
+
+function hasUnsafeCss(rawCss: string): boolean {
+  const decoded = decodeHtmlEntities(rawCss);
+  const cleaned = decoded
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/[\u0000-\u001f]+/g, '');
+  if (/@\s*import\b/i.test(cleaned)) return true;
+  if (/expression\s*\(/i.test(cleaned)) return true;
+  if (/(?:javascript|vbscript)\s*:/i.test(cleaned)) return true;
+  if (/data\s*:\s*(?:text\/html|image\/svg)/i.test(cleaned)) return true;
+  const urlPattern = /url\s*\(([^)]*)\)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = urlPattern.exec(cleaned)) !== null) {
+    const target = (m[1] ?? '').trim().replace(/^['"]|['"]$/g, '').trim();
+    if (!target.startsWith('#')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseTagAttributes(
+  rawAttrs: string,
+): Array<{ name: string; value: string }> | null {
+  const attrs: Array<{ name: string; value: string }> = [];
+  let i = 0;
+  const len = rawAttrs.length;
+
+  while (i < len) {
+    while (i < len && /\s/.test(rawAttrs[i]!)) i += 1;
+    if (i >= len) break;
+
+    const nameStart = i;
+    while (i < len && !/[\s=/>]/.test(rawAttrs[i]!)) i += 1;
+    const name = rawAttrs.slice(nameStart, i);
+    if (!name) {
+      return null;
+    }
+
+    while (i < len && /\s/.test(rawAttrs[i]!)) i += 1;
+    let value = '';
+    if (rawAttrs[i] === '=') {
+      i += 1;
+      while (i < len && /\s/.test(rawAttrs[i]!)) i += 1;
+      if (i >= len) {
+        return null;
+      }
+      const quote = rawAttrs[i]!;
+      if (quote === '"' || quote === "'") {
+        i += 1;
+        const valStart = i;
+        const closeQuote = rawAttrs.indexOf(quote, valStart);
+        if (closeQuote === -1) {
+          return null;
+        }
+        value = rawAttrs.slice(valStart, closeQuote);
+        i = closeQuote + 1;
+      } else {
+        const valStart = i;
+        while (i < len && !/\s/.test(rawAttrs[i]!)) i += 1;
+        value = rawAttrs.slice(valStart, i);
+      }
+    }
+
+    attrs.push({ name, value });
+  }
+
+  return attrs;
+}
+
+function findTagEnd(markup: string, start: number): number {
+  let quote: '"' | "'" | null = null;
+  for (let i = start; i < markup.length; i++) {
+    const ch = markup[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return i;
+    }
+  }
+  return -1;
+}
 
 function sanitizeSvgMarkup(svg: string | undefined): string | null {
   if (!svg) return null;
   const trimmed = svg.trim();
-  if (!trimmed.startsWith('<svg') && !trimmed.startsWith('<?xml')) {
+  if (!trimmed) return null;
+
+  const tagStack: string[] = [];
+  let pos = 0;
+  let rootOpened = false;
+  let rootClosed = false;
+  let svgDepth = 0;
+  let inStyle = false;
+  let styleBuffer = '';
+
+  while (pos < trimmed.length) {
+    const lt = trimmed.indexOf('<', pos);
+    if (lt === -1) {
+      const trailing = trimmed.slice(pos);
+      if (trailing.trim().length > 0) {
+        return null;
+      }
+      break;
+    }
+
+    if (lt > pos) {
+      const text = trimmed.slice(pos, lt);
+      if (tagStack.length === 0) {
+        if (text.trim().length > 0) {
+          return null;
+        }
+      } else if (inStyle) {
+        styleBuffer += text;
+      }
+    }
+
+    if (trimmed.startsWith('<!--', lt)) {
+      const commentEnd = trimmed.indexOf('-->', lt + 4);
+      if (commentEnd === -1) return null;
+      pos = commentEnd + 3;
+      continue;
+    }
+
+    if (trimmed.startsWith('<![CDATA[', lt)) {
+      if (!rootOpened || rootClosed) return null;
+      const cdataEnd = trimmed.indexOf(']]>', lt + 9);
+      if (cdataEnd === -1) return null;
+      if (inStyle) {
+        styleBuffer += trimmed.slice(lt + 9, cdataEnd);
+      }
+      pos = cdataEnd + 3;
+      continue;
+    }
+
+    if (trimmed.startsWith('<?', lt)) {
+      if (rootOpened || !/^<\?xml\b/i.test(trimmed.slice(lt))) {
+        return null;
+      }
+      const piEnd = trimmed.indexOf('?>', lt + 2);
+      if (piEnd === -1) return null;
+      pos = piEnd + 2;
+      continue;
+    }
+
+    if (trimmed.startsWith('<!', lt)) {
+      return null;
+    }
+
+    if (trimmed.startsWith('</', lt)) {
+      const gt = trimmed.indexOf('>', lt + 2);
+      if (gt === -1) return null;
+      const closeName = trimmed.slice(lt + 2, gt).trim().toLowerCase();
+      if (!closeName || tagStack.length === 0) {
+        return null;
+      }
+      const expected = tagStack[tagStack.length - 1];
+      if (expected !== closeName) {
+        return null;
+      }
+      tagStack.pop();
+      if (closeName === 'style') {
+        if (hasUnsafeCss(styleBuffer)) {
+          return null;
+        }
+        inStyle = false;
+        styleBuffer = '';
+      }
+      if (closeName === 'svg') {
+        svgDepth -= 1;
+        if (svgDepth === 0) {
+          rootClosed = true;
+        }
+      }
+      pos = gt + 1;
+      continue;
+    }
+
+    if (rootClosed) {
+      return null;
+    }
+
+    const gt = findTagEnd(trimmed, lt + 1);
+    if (gt === -1) return null;
+
+    let inner = trimmed.slice(lt + 1, gt);
+    const selfClosing = /\/\s*$/.test(inner);
+    if (selfClosing) {
+      inner = inner.replace(/\/\s*$/, '');
+    }
+
+    const nameMatch = /^([a-z][a-z0-9:_-]*)\b([\s\S]*)$/i.exec(inner.trim());
+    if (!nameMatch?.[1]) {
+      return null;
+    }
+    const tag = nameMatch[1].toLowerCase();
+    const rawAttrs = nameMatch[2] ?? '';
+
+    if (!rootOpened) {
+      if (tag !== 'svg') {
+        return null;
+      }
+      rootOpened = true;
+    }
+
+    if (BLOCKED_SVG_TAGS.has(tag)) {
+      return null;
+    }
+
+    const attrs = parseTagAttributes(rawAttrs);
+    if (!attrs) {
+      return null;
+    }
+
+    for (const attr of attrs) {
+      const attrLower = attr.name.toLowerCase();
+      if (/^on[a-z]+$/.test(attrLower) || attrLower === 'srcdoc') {
+        return null;
+      }
+      const decodedVal = decodeHtmlEntities(attr.value);
+      const compactLower = decodedVal
+        .replace(/[\s\u0000-\u001f]+/g, '')
+        .toLowerCase();
+
+      if (attrLower === 'style' && hasUnsafeCss(decodedVal)) {
+        return null;
+      }
+      if (
+        (tag === 'animate' || tag === 'set') &&
+        attrLower === 'attributename'
+      ) {
+        const targetAttr = decodedVal.trim().toLowerCase();
+        if (
+          targetAttr === 'href' ||
+          targetAttr === 'xlink:href' ||
+          targetAttr === 'src' ||
+          targetAttr.startsWith('on')
+        ) {
+          return null;
+        }
+      }
+      if (attrLower === 'href' || attrLower === 'xlink:href') {
+        if (hasUnsafeUriScheme(compactLower)) {
+          return null;
+        }
+        if (tag === 'use' || tag === 'image') {
+          if (!decodedVal.trim().startsWith('#')) {
+            return null;
+          }
+        } else if (tag === 'a' && !sanitizeReportUrl(decodedVal)) {
+          return null;
+        }
+      }
+      if (
+        attrLower === 'src' ||
+        attrLower === 'data' ||
+        attrLower === 'action' ||
+        attrLower === 'formaction' ||
+        attrLower === 'poster'
+      ) {
+        if (hasUnsafeUriScheme(compactLower)) {
+          return null;
+        }
+        if (
+          (attrLower === 'src' || attrLower === 'data') &&
+          !decodedVal.trim().startsWith('#')
+        ) {
+          return null;
+        }
+      }
+    }
+
+    if (tag === 'svg') {
+      if (selfClosing) {
+        if (svgDepth === 0) {
+          rootClosed = true;
+        }
+      } else {
+        svgDepth += 1;
+      }
+    }
+
+    if (!selfClosing && !VOID_HTML_TAGS.has(tag)) {
+      tagStack.push(tag);
+      if (tag === 'style') {
+        inStyle = true;
+        styleBuffer = '';
+      }
+    }
+
+    pos = gt + 1;
+  }
+
+  if (!rootOpened || !rootClosed || svgDepth !== 0 || tagStack.length !== 0) {
     return null;
   }
-  if (!trimmed.includes('<svg') || !trimmed.endsWith('</svg>')) {
-    return null;
-  }
-  if (UNSAFE_SVG_PATTERN.test(trimmed)) {
-    return null;
-  }
+
   return trimmed;
 }
 
@@ -599,18 +978,29 @@ function renderMarkdownDocument(
   return { html: htmlParts.join('\n'), headings };
 }
 
-function parsePatchLines(patch: string): DiffContextSnippetLine[] {
-  const out: DiffContextSnippetLine[] = [];
+interface ParsedPatchLine extends DiffContextSnippetLine {
+  hunkIndex: number;
+}
+
+function parsePatchLines(patch: string): ParsedPatchLine[] {
+  const out: ParsedPatchLine[] = [];
   let oldLine = 0;
   let newLine = 0;
   let inHunk = false;
+  let hunkIndex = -1;
 
-  for (const line of patch.replace(/\r\n/g, '\n').split('\n')) {
+  const lines = patch.replace(/\r\n/g, '\n').split('\n');
+  if (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+
+  for (const line of lines) {
     const hunkMatch = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(line);
     if (hunkMatch?.[1] && hunkMatch[2]) {
       oldLine = Number(hunkMatch[1]);
       newLine = Number(hunkMatch[2]);
       inHunk = true;
+      hunkIndex += 1;
       continue;
     }
     if (!inHunk) continue;
@@ -622,6 +1012,7 @@ function parsePatchLines(patch: string): DiffContextSnippetLine[] {
         newLine,
         text: line.slice(1),
         isTarget: false,
+        hunkIndex,
       });
       newLine += 1;
     } else if (line.startsWith('-')) {
@@ -631,6 +1022,7 @@ function parsePatchLines(patch: string): DiffContextSnippetLine[] {
         newLine: null,
         text: line.slice(1),
         isTarget: false,
+        hunkIndex,
       });
       oldLine += 1;
     } else {
@@ -640,6 +1032,7 @@ function parsePatchLines(patch: string): DiffContextSnippetLine[] {
         newLine,
         text: line.startsWith(' ') ? line.slice(1) : line,
         isTarget: false,
+        hunkIndex,
       });
       oldLine += 1;
       newLine += 1;
@@ -656,7 +1049,9 @@ export function extractDiffSnippet(
   radius = 4,
 ): DiffContextSnippetLine[] {
   if (!diffFiles || diffFiles.length === 0) return [];
-  const file = diffFiles.find((f) => f.path === filePath);
+  const file =
+    diffFiles.find((f) => f.path === filePath) ??
+    diffFiles.find((f) => f.oldPath === filePath);
   if (!file || !file.patch) return [];
 
   const parsed = parsePatchLines(file.patch);
@@ -665,10 +1060,23 @@ export function extractDiffSnippet(
   );
   if (idx === -1) return [];
 
-  const start = Math.max(0, idx - radius);
-  const end = Math.min(parsed.length, idx + radius + 1);
+  const targetHunk = parsed[idx]!.hunkIndex;
+  let hunkStart = idx;
+  while (hunkStart > 0 && parsed[hunkStart - 1]!.hunkIndex === targetHunk) {
+    hunkStart -= 1;
+  }
+  let hunkEnd = idx + 1;
+  while (hunkEnd < parsed.length && parsed[hunkEnd]!.hunkIndex === targetHunk) {
+    hunkEnd += 1;
+  }
+
+  const start = Math.max(hunkStart, idx - radius);
+  const end = Math.min(hunkEnd, idx + radius + 1);
   return parsed.slice(start, end).map((entry, offset) => ({
-    ...entry,
+    type: entry.type,
+    oldLine: entry.oldLine,
+    newLine: entry.newLine,
+    text: entry.text,
     isTarget: start + offset === idx,
   }));
 }

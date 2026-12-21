@@ -101,6 +101,7 @@ export class ReviewHubServer {
   private readonly token: string;
   private readonly staticDir: string;
   private readonly devOrigin?: string;
+  private readonly devOriginHost: string | null;
   private readonly demoMode: boolean;
   private readonly worktreeGcMaxAgeMs: number;
   private readonly worktreeGcMaxCount: number;
@@ -124,6 +125,15 @@ export class ReviewHubServer {
     this.token = opts.token ?? crypto.randomBytes(32).toString('hex');
     this.staticDir = path.resolve(opts.staticDir ?? defaultStaticDir());
     this.devOrigin = opts.devOrigin;
+    if (opts.devOrigin) {
+      try {
+        this.devOriginHost = new URL(opts.devOrigin).host.toLowerCase();
+      } catch {
+        this.devOriginHost = null;
+      }
+    } else {
+      this.devOriginHost = null;
+    }
     this.demoMode = opts.demoMode ?? false;
     this.worktreeGcMaxAgeMs =
       opts.worktreeGcMaxAgeMs ?? DEFAULT_WORKTREE_GC_MAX_AGE_MS;
@@ -176,26 +186,41 @@ export class ReviewHubServer {
     const server = http.createServer((req, res) => {
       void this.handleRequest(req, res);
     });
-    this.server = server;
 
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(this.requestedPort, '127.0.0.1', () => {
-        server.removeListener('error', reject);
-        resolve();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(this.requestedPort, '127.0.0.1', () => {
+          server.removeListener('error', reject);
+          resolve();
+        });
       });
-    });
+    } catch (err) {
+      this.server = null;
+      throw err;
+    }
 
     const address = server.address();
     if (!address || typeof address === 'string') {
+      this.server = null;
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
       throw new Error('Failed to resolve bound server address');
     }
+    this.server = server;
     this.boundPort = address.port;
 
     this.heartbeatTimer = setInterval(() => {
       for (const client of this.sseClients) {
-        if (!client.writableEnded) {
+        if (client.writableEnded || client.destroyed) {
+          this.sseClients.delete(client);
+          continue;
+        }
+        try {
           client.write(': ping\n\n');
+        } catch {
+          this.sseClients.delete(client);
         }
       }
     }, 25_000);
@@ -277,11 +302,15 @@ export class ReviewHubServer {
   broadcast(event: StreamEvent | Record<string, unknown>): void {
     const payload = `data: ${JSON.stringify(event)}\n\n`;
     for (const client of this.sseClients) {
-      if (client.writableEnded) {
+      if (client.writableEnded || client.destroyed) {
         this.sseClients.delete(client);
         continue;
       }
-      client.write(payload);
+      try {
+        client.write(payload);
+      } catch {
+        this.sseClients.delete(client);
+      }
     }
   }
 
@@ -303,6 +332,25 @@ export class ReviewHubServer {
       localWorkspacePaths: this.localWorkspacePaths,
       broadcast: (event) => this.broadcast(event),
     };
+  }
+
+  private assertHostHeader(req: IncomingMessage): void {
+    const rawHost = req.headers.host;
+    if (typeof rawHost !== 'string' || !rawHost.trim()) {
+      throw new HttpError(403, 'Missing Host header');
+    }
+    const normalizedHost = rawHost.trim().toLowerCase();
+    const allowedHosts = new Set([
+      `127.0.0.1:${this.boundPort}`,
+      `localhost:${this.boundPort}`,
+      `[::1]:${this.boundPort}`,
+    ]);
+    if (this.devOriginHost) {
+      allowedHosts.add(this.devOriginHost);
+    }
+    if (!allowedHosts.has(normalizedHost)) {
+      throw new HttpError(403, `Forbidden Host: ${rawHost}`);
+    }
   }
 
   private assertApiSecurity(req: IncomingMessage): void {
@@ -349,6 +397,7 @@ export class ReviewHubServer {
     res: ServerResponse,
   ): Promise<void> {
     try {
+      this.assertHostHeader(req);
       const urlObj = new URL(
         req.url ?? '/',
         `http://127.0.0.1:${this.boundPort || 4317}`,
@@ -369,6 +418,12 @@ export class ReviewHubServer {
 
       await this.serveStatic(pathname, method === 'HEAD', res);
     } catch (err) {
+      if (res.headersSent || res.writableEnded) {
+        if (!res.writableEnded) {
+          res.end();
+        }
+        return;
+      }
       if (err instanceof HttpError) {
         sendJson(res, err.status, {
           error: err.message,
@@ -402,9 +457,12 @@ export class ReviewHubServer {
       });
       res.write('retry: 3000\n\n');
       this.sseClients.add(res);
-      req.on('close', () => {
+      const removeClient = (): void => {
         this.sseClients.delete(res);
-      });
+      };
+      req.on('close', removeClient);
+      res.on('close', removeClient);
+      res.on('error', removeClient);
       return;
     }
 
@@ -476,6 +534,8 @@ export class ReviewHubServer {
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
+        'X-Frame-Options': 'DENY',
+        'Content-Security-Policy': "frame-ancestors 'none'",
       });
       res.end(headOnly ? undefined : injected);
       return;

@@ -77,6 +77,9 @@ process.stdin.on('end', () => {
     }
 
     expect(recordedArgs[0]).toContain('--include-partial-messages');
+    expect(recordedArgs[0]).toContain('--setting-sources');
+    expect(recordedArgs[0]).toContain('user');
+    expect(recordedArgs[0]).toContain('--strict-mcp-config');
     expect(recordedArgs[0]).toContain('--permission-mode');
     expect(recordedArgs[0]).toContain('dontAsk');
     expect(recordedArgs[0]).toContain('--tools');
@@ -108,6 +111,8 @@ process.stdin.on('end', () => {
     }
     expect(recordedArgs[1]).toContain('--resume');
     expect(recordedArgs[1]).toContain('claude-sess-77');
+    expect(recordedArgs[1]).toContain('--setting-sources');
+    expect(recordedArgs[1]).toContain('--strict-mcp-config');
   });
 
   it('preserves multi-turn assistant text emitted after tool_use blocks', async () => {
@@ -457,5 +462,104 @@ process.stdin.on('end', () => {
       errEvents.push(ev);
     }
     expect(errEvents.some((e) => e.type === 'error')).toBe(true);
+  });
+
+  it('handles synchronous spawnFn throws, ev.errors fallback, and resets sawStreamEventText between turns', async () => {
+    const syncThrowDriver = new ClaudeHarnessDriver({
+      spawnFn: () => {
+        throw new Error('sync spawn boom');
+      },
+    });
+    const throwEvents: HarnessEvent[] = [];
+    for await (const ev of syncThrowDriver.startSession({
+      cwd: tmpDir,
+      prompt: 'Fail immediately',
+      readOnly: true,
+    })) {
+      throwEvents.push(ev);
+    }
+    expect(throwEvents).toEqual([{ type: 'error', error: 'sync spawn boom' }]);
+
+    const errorsArrayScript = path.join(tmpDir, 'mock-claude-errors-arr.mjs');
+    await fs.writeFile(
+      errorsArrayScript,
+      `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'result', is_error: true, result: '', errors: ['rate limited', 'retry later'] }));
+});
+`,
+      'utf8',
+    );
+    const errArrDriver = new ClaudeHarnessDriver({
+      spawnFn: (_cmd, args, opts) =>
+        spawn(process.execPath, [errorsArrayScript, ...args], opts),
+    });
+    const errArrEvents: HarnessEvent[] = [];
+    for await (const ev of errArrDriver.startSession({
+      cwd: tmpDir,
+      prompt: 'Trigger errors array',
+      readOnly: true,
+    })) {
+      errArrEvents.push(ev);
+    }
+    expect(errArrEvents.find((e) => e.type === 'error')).toEqual({
+      type: 'error',
+      error: 'rate limited; retry later',
+    });
+
+    const mixedStreamScript = path.join(tmpDir, 'mock-claude-mixed-stream.mjs');
+    await fs.writeFile(
+      mixedStreamScript,
+      `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  console.log(JSON.stringify({ type: 'stream_event', event: { type: 'message_start' } }));
+  console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Turn 1 streamed.' } } }));
+  console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Turn 1 streamed.' }] } }));
+  console.log(JSON.stringify({ type: 'stream_event', event: { type: 'message_start' } }));
+  console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Turn 2 assistant only.' }] } }));
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));
+});
+`,
+      'utf8',
+    );
+    const mixedDriver = new ClaudeHarnessDriver({
+      spawnFn: (_cmd, args, opts) =>
+        spawn(process.execPath, [mixedStreamScript, ...args], opts),
+    });
+    const mixedEvents: HarnessEvent[] = [];
+    for await (const ev of mixedDriver.startSession({
+      cwd: tmpDir,
+      prompt: 'Mixed turns',
+      readOnly: true,
+    })) {
+      mixedEvents.push(ev);
+    }
+    expect(mixedEvents.find((e) => e.type === 'done')).toEqual({
+      type: 'done',
+      fullText: 'Turn 1 streamed.\n\nTurn 2 assistant only.',
+      stopReason: 'success',
+    });
+  });
+
+  it('catches negated logged-in output and avoids authenticated: true regex fallback on non-zero auth status exit', async () => {
+    expect(parseClaudeAuthStatus('', 'You are not currently logged in')).toBe(false);
+    expect(parseClaudeAuthStatus('logged in', '', { allowRegexPositive: false })).toBeUndefined();
+
+    const nonZeroLoggedInDriver = new ClaudeHarnessDriver({
+      execFileFn: async (_file, args) => {
+        if (args[0] === '--version') {
+          return { stdout: '2.1.353 (Claude Code)\n', stderr: '' };
+        }
+        const err = new Error('exit 1') as Error & { stderr?: string };
+        err.stderr = 'previously logged in session expired';
+        throw err;
+      },
+    });
+    expect(await nonZeroLoggedInDriver.detect()).toEqual({
+      available: true,
+      version: '2.1.353 (Claude Code)',
+    });
   });
 });

@@ -233,37 +233,103 @@ function expandBraces(pattern: string): string[] {
   return results;
 }
 
-function singleGlobToRegex(pattern: string): RegExp {
-  let out = '^';
+type GlobToken =
+  | { type: 'doubleStarSlash' }
+  | { type: 'doubleStar' }
+  | { type: 'star' }
+  | { type: 'qmark' }
+  | { type: 'char'; ch: string };
+
+function tokenizeGlob(pattern: string): GlobToken[] {
+  const tokens: GlobToken[] = [];
   let i = 0;
   while (i < pattern.length) {
     const ch = pattern[i]!;
     if (ch === '*') {
       if (pattern[i + 1] === '*') {
         if (pattern[i + 2] === '/') {
-          out += '(?:.*/)?';
+          // Collapse consecutive '**/' segments to avoid redundant transitions.
+          if (tokens[tokens.length - 1]?.type !== 'doubleStarSlash') {
+            tokens.push({ type: 'doubleStarSlash' });
+          }
           i += 3;
         } else {
-          out += '.*';
+          // Collapse consecutive '**' runs.
+          if (tokens[tokens.length - 1]?.type !== 'doubleStar') {
+            tokens.push({ type: 'doubleStar' });
+          }
           i += 2;
         }
       } else {
-        out += '[^/]*';
+        // Collapse consecutive '*' runs (and redundant '*' adjacent to '**').
+        const prev = tokens[tokens.length - 1]?.type;
+        if (prev !== 'star' && prev !== 'doubleStar') {
+          tokens.push({ type: 'star' });
+        }
         i += 1;
       }
     } else if (ch === '?') {
-      out += '[^/]';
-      i += 1;
-    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
-      out += `\\${ch}`;
+      tokens.push({ type: 'qmark' });
       i += 1;
     } else {
-      out += ch;
+      tokens.push({ type: 'char', ch });
       i += 1;
     }
   }
-  out += '$';
-  return new RegExp(out);
+  return tokens;
+}
+
+function matchSingleGlob(filePath: string, pattern: string): boolean {
+  const tokens = tokenizeGlob(pattern);
+  const n = filePath.length;
+  let prev = new Array<boolean>(n + 1).fill(false);
+  let curr = new Array<boolean>(n + 1).fill(false);
+  prev[0] = true;
+
+  for (const token of tokens) {
+    curr.fill(false);
+    if (token.type === 'doubleStarSlash') {
+      let seenTrue = false;
+      for (let i = 0; i <= n; i++) {
+        if (prev[i]) seenTrue = true;
+        if (prev[i] || (seenTrue && i > 0 && filePath[i - 1] === '/')) {
+          curr[i] = true;
+        }
+      }
+    } else if (token.type === 'doubleStar') {
+      let seenTrue = false;
+      for (let i = 0; i <= n; i++) {
+        if (prev[i]) seenTrue = true;
+        curr[i] = seenTrue;
+      }
+    } else if (token.type === 'star') {
+      let active = false;
+      for (let i = 0; i <= n; i++) {
+        if (prev[i]) active = true;
+        curr[i] = active;
+        if (i < n && filePath[i] === '/') {
+          active = false;
+        }
+      }
+    } else if (token.type === 'qmark') {
+      for (let i = 1; i <= n; i++) {
+        if (prev[i - 1] && filePath[i - 1] !== '/') {
+          curr[i] = true;
+        }
+      }
+    } else {
+      for (let i = 1; i <= n; i++) {
+        if (prev[i - 1] && filePath[i - 1] === token.ch) {
+          curr[i] = true;
+        }
+      }
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+
+  return prev[n] === true;
 }
 
 export function matchPathGlob(filePath: string, pattern: string): boolean {
@@ -274,8 +340,7 @@ export function matchPathGlob(filePath: string, pattern: string): boolean {
   }
 
   for (const expanded of expandBraces(normPattern)) {
-    const regex = singleGlobToRegex(expanded);
-    if (regex.test(normFile)) {
+    if (matchSingleGlob(normFile, expanded)) {
       return true;
     }
   }
@@ -305,13 +370,12 @@ function parseListValue(raw: string): string[] {
       .filter(Boolean);
   }
   const unquoted = unquoteScalar(trimmed);
-  if (unquoted.includes(',') && !unquoted.includes('{')) {
-    return unquoted
-      .split(',')
-      .map((item) => unquoteScalar(item))
-      .filter(Boolean);
+  if (!unquoted) {
+    return [];
   }
-  return unquoted ? [unquoted] : [];
+  return splitOutsideBraces(unquoted)
+    .map((item) => unquoteScalar(item))
+    .filter(Boolean);
 }
 
 function splitOutsideBraces(input: string): string[] {
@@ -674,6 +738,74 @@ function shouldIncludeScopedRule(
   return { include: true, reason: source === 'user' ? 'user rule' : 'repo rule' };
 }
 
+const HARD_MAX_RULE_READ_BYTES = 256 * 1024;
+
+function chooseMarkdownFence(content: string): string {
+  let maxRun = 0;
+  const matches = content.match(/`+/g);
+  if (matches) {
+    for (const m of matches) {
+      if (m.length > maxRun) {
+        maxRun = m.length;
+      }
+    }
+  }
+  return '`'.repeat(Math.max(4, maxRun + 1));
+}
+
+async function readFileBoundedUtf8(
+  filePath: string,
+  maxBytes: number,
+): Promise<{ text: string; truncatedAtRead: boolean }> {
+  const handle = await fs.open(filePath, 'r');
+  try {
+    const st = await handle.stat();
+    const targetBytes = Math.max(0, Math.min(st.size, maxBytes));
+    if (targetBytes === 0) {
+      return { text: '', truncatedAtRead: st.size > 0 };
+    }
+    const buf = Buffer.allocUnsafe(targetBytes);
+    let offset = 0;
+    while (offset < targetBytes) {
+      const { bytesRead } = await handle.read(
+        buf,
+        offset,
+        targetBytes - offset,
+        offset,
+      );
+      if (bytesRead === 0) {
+        break;
+      }
+      offset += bytesRead;
+    }
+    let sliceEnd = offset;
+    const truncatedAtRead = offset < st.size;
+    if (truncatedAtRead && sliceEnd > 0) {
+      // Avoid splitting a multi-byte UTF-8 sequence at the read boundary.
+      let back = sliceEnd - 1;
+      let continuations = 0;
+      while (back >= 0 && ((buf[back] ?? 0) & 0xc0) === 0x80) {
+        continuations += 1;
+        back -= 1;
+      }
+      if (back >= 0) {
+        const lead = buf[back] ?? 0;
+        const expectedLen =
+          lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
+        if (continuations + 1 < expectedLen) {
+          sliceEnd = back;
+        }
+      }
+    }
+    return {
+      text: buf.subarray(0, sliceEnd).toString('utf8'),
+      truncatedAtRead,
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
 function buildCombinedPromptSection(files: DiscoveredRuleFile[]): string {
   if (files.length === 0) {
     return '';
@@ -686,7 +818,9 @@ function buildCombinedPromptSection(files: DiscoveredRuleFile[]): string {
   const formatEntry = (f: DiscoveredRuleFile): string => {
     const meta = f.reason ? ` (${f.reason})` : '';
     const heading = f.label && f.kind === 'skill' ? `### ${f.label} — \`${f.relativePath}\`${meta}` : `### ${f.relativePath}${meta}`;
-    return `${heading}\n\`\`\`markdown\n${f.content.trim()}\n\`\`\``;
+    const trimmedContent = f.content.trim();
+    const fence = chooseMarkdownFence(trimmedContent);
+    return `${heading}\n${fence}markdown\n${trimmedContent}\n${fence}`;
   };
 
   const sections: string[] = [];
@@ -781,8 +915,18 @@ function createDiscoveryCollector(maxTotalBytes: number): DiscoveryCollector {
       }
 
       let rawContent: string;
+      let truncatedAtRead = false;
       try {
-        rawContent = await fs.readFile(realFile, 'utf8');
+        const readCap = Math.min(
+          HARD_MAX_RULE_READ_BYTES,
+          Math.max(
+            64 * 1024,
+            (input.maxFileBytes ?? collector.maxTotalBytes) * 2,
+          ),
+        );
+        const bounded = await readFileBoundedUtf8(realFile, readCap);
+        rawContent = bounded.text;
+        truncatedAtRead = bounded.truncatedAtRead;
       } catch {
         return false;
       }
@@ -826,6 +970,11 @@ function createDiscoveryCollector(maxTotalBytes: number): DiscoveryCollector {
       }
 
       const truncatedRes = truncateUtf8(rawContent, budget);
+      const isTruncated = truncatedRes.truncated || truncatedAtRead;
+      const content =
+        truncatedAtRead && !truncatedRes.truncated
+          ? `${truncatedRes.text}\n\n[Truncated due to ${budget}-byte review rules budget]`
+          : truncatedRes.text;
       const consumed = Math.min(Buffer.byteLength(rawContent, 'utf8'), budget);
       collector.usedBytes += consumed;
       if (input.isUserAgentMd) {
@@ -837,8 +986,8 @@ function createDiscoveryCollector(maxTotalBytes: number): DiscoveryCollector {
 
       collector.files.push({
         relativePath: input.displayPath(realFile),
-        content: truncatedRes.text,
-        truncated: truncatedRes.truncated,
+        content,
+        truncated: isTruncated,
         source: input.source,
         kind: input.kind,
         ...(label ? { label } : {}),

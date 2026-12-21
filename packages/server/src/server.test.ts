@@ -1604,4 +1604,47 @@ describe('ReviewHubServer', () => {
     expect(html).toContain('acme/app#7');
     expect(html).not.toMatch(/<script[^>]+src=/i);
   });
+
+  it('rejects DNS-rebinding Host headers on static and API routes and sets anti-framing headers on index.html', async () => {
+    const http = await import('node:http');
+    const port = new URL(baseUrl).port;
+
+    const sendRawHost = (pathName: string, hostHeader: string | undefined) =>
+      new Promise<number>((resolve, reject) => {
+        const headers: Record<string, string> = {
+          Authorization: `Bearer ${token}`,
+        };
+        if (hostHeader !== undefined) {
+          headers.Host = hostHeader;
+        }
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: Number(port),
+            path: pathName,
+            method: 'GET',
+            headers,
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+
+    expect(await sendRawHost('/api/health', 'evil.example:4317')).toBe(403);
+    expect(await sendRawHost('/', 'evil.example:4317')).toBe(403);
+    expect(await sendRawHost('/api/health', `localhost:${port}`)).toBe(200);
+    expect(await sendRawHost('/api/health', `127.0.0.1:${port}`)).toBe(200);
+    expect(await sendRawHost('/api/health', `[::1]:${port}`)).toBe(200);
+
+    const indexRes = await fetch(`${baseUrl}/`);
+    expect(indexRes.status).toBe(200);
+    expect(indexRes.headers.get('x-frame-options')).toBe('DENY');
+    expect(indexRes.headers.get('content-security-policy')).toBe(
+      "frame-ancestors 'none'",
+    );
+  });
 });
