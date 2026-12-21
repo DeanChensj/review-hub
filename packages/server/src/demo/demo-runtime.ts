@@ -93,37 +93,56 @@ export class DemoForgeProvider implements ForgeProvider {
     };
   }
 
-  async listReviewRequests(
+  async listReviewRequestsPage(
     opts?: ListReviewRequestsOptions,
-  ): Promise<PullRequestSummary[]> {
-    const limit = opts?.limit ?? 30;
+  ): Promise<{ prs: PullRequestSummary[]; hasMore: boolean }> {
+    const rawLimit = opts?.limit ?? 30;
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 30;
     const scope = opts?.scope ?? 'all';
     const watched = new Set(
       (opts?.watchedRepos ?? []).map((r) => r.toLowerCase()),
     );
-    const items = this.dataset.prs
-      .filter((item) => {
-        if (scope === 'my_repos' && watched.size > 0) {
-          return watched.has(`${item.pr.owner}/${item.pr.repo}`.toLowerCase());
-        }
-        if (scope === 'authored') {
-          return item.pr.author.login === this.dataset.username;
+    const filtered = this.dataset.prs.filter((item) => {
+      if (scope === 'my_repos') {
+        if (watched.size > 0) {
+          return (
+            watched.has(`${item.pr.owner}/${item.pr.repo}`.toLowerCase()) ||
+            item.pr.owner.toLowerCase() === this.dataset.username.toLowerCase()
+          );
         }
         return true;
-      })
-      .slice(0, limit)
-      .map((item) => {
-        const {
-          body: _b,
-          nodeId: _n,
-          mergeable: _m,
-          commitsCount: _c,
-          linkedIssues: _l,
-          ...summary
-        } = item.pr;
-        return summary;
-      });
-    return items;
+      }
+      if (scope === 'authored') {
+        return item.pr.author.login === this.dataset.username;
+      }
+      if (scope === 'requested') {
+        return item.pr.author.login !== this.dataset.username;
+      }
+      return true;
+    });
+    const prs = filtered.slice(0, limit).map((item) => {
+      const {
+        body: _b,
+        nodeId: _n,
+        mergeable: _m,
+        commitsCount: _c,
+        linkedIssues: _l,
+        ...summary
+      } = item.pr;
+      return summary;
+    });
+    return {
+      prs,
+      hasMore: filtered.length > limit,
+    };
+  }
+
+  async listReviewRequests(
+    opts?: ListReviewRequestsOptions,
+  ): Promise<PullRequestSummary[]> {
+    const page = await this.listReviewRequestsPage(opts);
+    return page.prs;
   }
 
   async getPullRequest(

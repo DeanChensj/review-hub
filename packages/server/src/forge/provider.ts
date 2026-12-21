@@ -37,6 +37,17 @@ export interface ListReviewRequestsOptions {
   watchedRepos?: string[];
 }
 
+export interface ReviewRequestPage {
+  prs: PullRequestSummary[];
+  hasMore: boolean;
+}
+
+export interface VerifyRepositoryResult {
+  exists: boolean;
+  canonicalSlug?: string;
+  reason?: string;
+}
+
 export interface DraftThreadInput {
   path: string;
   line: number;
@@ -85,6 +96,15 @@ export interface ForgeProvider {
   listReviewRequests(
     opts?: ListReviewRequestsOptions,
   ): Promise<PullRequestSummary[]>;
+
+  listReviewRequestsPage?(
+    opts?: ListReviewRequestsOptions,
+  ): Promise<ReviewRequestPage>;
+
+  verifyRepository?(
+    owner: string,
+    repo: string,
+  ): Promise<VerifyRepositoryResult>;
 
   getPullRequest(
     owner: string,

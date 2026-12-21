@@ -9,6 +9,8 @@ import React, { useEffect, useState } from 'react';
 import type { InboxLocalTarget, InboxPullRequest } from '../lib/api.js';
 import type { PrSizeTier } from '../lib/format-meta.js';
 import {
+  INBOX_DEFAULT_LIMIT,
+  INBOX_MAX_LIMIT,
   type InboxAiVerdictFilter,
   type InboxGroup,
   type InboxStatusFilter,
@@ -113,7 +115,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
   viewerLogin = null,
   sizeFilter = null,
   aiVerdictFilter = null,
-  inboxLimit = 30,
+  inboxLimit = INBOX_DEFAULT_LIMIT,
   inboxTruncated = false,
   onLoadMoreInbox,
   onSwitchToAllScope,
@@ -418,7 +420,7 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
         )}
         {inboxTruncated && !loading && (
           <div className="flex flex-col items-center gap-1.5 bg-[var(--rh-surface-2)]/35 px-3 py-2.5 text-center text-[11px] text-[var(--rh-muted)]">
-            {inboxLimit < 100 && onLoadMoreInbox ? (
+            {inboxLimit < INBOX_MAX_LIMIT && onLoadMoreInbox ? (
               <>
                 <span>Showing latest {totalPrCount} PRs</span>
                 <button
@@ -431,8 +433,8 @@ export const ReviewInbox: React.FC<ReviewInboxProps> = ({
               </>
             ) : (
               <span>
-                Showing latest {totalPrCount} PRs (GitHub 100-item cap). Narrow
-                by repo or scope.
+                Showing latest {totalPrCount} PRs ({INBOX_MAX_LIMIT}-item cap).
+                Narrow by repo or scope.
               </span>
             )}
           </div>

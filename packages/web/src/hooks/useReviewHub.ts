@@ -93,7 +93,10 @@ import {
 import {
   type AdHocPrEntry,
   findNextNeedsReviewPr,
+  INBOX_DEFAULT_LIMIT,
   mergeAdHocInboxPrs,
+  nextInboxLimit,
+  resolveScopeAfterWatchRepo,
 } from '../lib/inbox-view.js';
 import {
   applyBatchProgressEvent,
@@ -248,7 +251,7 @@ export function useReviewHub() {
   });
   const [watchedRepos, setWatchedRepos] = useState<string[]>([]);
   const [inboxLoading, setInboxLoading] = useState(false);
-  const [inboxLimit, setInboxLimit] = useState(30);
+  const [inboxLimit, setInboxLimit] = useState(INBOX_DEFAULT_LIMIT);
   const [inboxTruncated, setInboxTruncated] = useState(false);
   const inboxLimitRef = useRef(inboxLimit);
   inboxLimitRef.current = inboxLimit;
@@ -585,8 +588,8 @@ export function useReviewHub() {
 
   const handleLoadMoreInbox = useCallback(() => {
     const cur = inboxLimitRef.current;
-    const nextLimit = cur < 60 ? 60 : 100;
-    if (nextLimit === cur) return;
+    const nextLimit = nextInboxLimit(cur);
+    if (nextLimit <= cur) return;
     setInboxLimit(nextLimit);
     void loadInbox(undefined, { limit: nextLimit });
   }, [loadInbox]);
@@ -819,8 +822,8 @@ export function useReviewHub() {
     const scopeChanged = prevInboxScopeRef.current !== inboxScope;
     prevInboxScopeRef.current = inboxScope;
     if (scopeChanged) {
-      setInboxLimit(30);
-      void loadInbox(inboxScope, { limit: 30 });
+      setInboxLimit(INBOX_DEFAULT_LIMIT);
+      void loadInbox(inboxScope, { limit: INBOX_DEFAULT_LIMIT });
     } else {
       void loadInbox();
     }
@@ -2302,10 +2305,11 @@ export function useReviewHub() {
       const res = await addWatchedRepo(ref);
       setWatchedRepos(res.watchedRepos);
       showToast(`Watching ${res.added}`);
-      if (inboxScope !== 'all') {
-        setInboxScope('all');
+      const nextScope = resolveScopeAfterWatchRepo(inboxScope);
+      if (nextScope !== inboxScope) {
+        setInboxScope(nextScope);
       } else {
-        await loadInbox('all');
+        await loadInbox(nextScope);
       }
     },
     [inboxScope, loadInbox, showToast],

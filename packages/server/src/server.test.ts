@@ -2199,4 +2199,162 @@ describe('ReviewHubServer', () => {
     await expect(duplicate.start()).rejects.toMatchObject({ code: 'EADDRINUSE' });
     expect(store.getSession(active.id)?.status).toBe('running');
   });
+
+  it('uses listReviewRequestsPage for accurate truncated, accepts limit up to 250, and validates watchedRepos via verifyRepository', async () => {
+    let nextHasMore = false;
+    const seenLimits: number[] = [];
+    const verifyCalls: string[] = [];
+
+    const pagedServer = new ReviewHubServer({
+      forge: {
+        name: 'github',
+        async checkAuth() {
+          return { authenticated: true, username: 'tester', host: 'github.com' };
+        },
+        async listReviewRequests() {
+          throw new Error('should prefer listReviewRequestsPage');
+        },
+        async listReviewRequestsPage(opts) {
+          seenLimits.push(opts?.limit ?? -1);
+          return {
+            prs: [
+              {
+                id: 'github:acme/app#7',
+                forge: 'github',
+                owner: 'acme',
+                repo: 'app',
+                number: 7,
+                title: 'Test PR #7',
+                url: 'https://github.com/acme/app/pull/7',
+                state: 'OPEN',
+                isDraft: false,
+                author: { login: 'alice' },
+                baseRef: 'main',
+                headRef: 'feat/test',
+                baseSha: headSha,
+                headSha,
+                additions: 1,
+                deletions: 0,
+                changedFiles: 1,
+                ciStatus: 'SUCCESS',
+                reviewState: 'NONE',
+                createdAt: '2026-12-17T00:00:00Z',
+                updatedAt: '2026-12-17T00:00:00Z',
+                labels: [],
+              },
+            ],
+            hasMore: nextHasMore,
+          };
+        },
+        async verifyRepository(owner, repo) {
+          verifyCalls.push(`${owner}/${repo}`);
+          if (repo === 'nonexistent') {
+            return { exists: false, reason: 'Repository acme/nonexistent not found.' };
+          }
+          return { exists: true, canonicalSlug: 'Acme/Real-Repo' };
+        },
+        async getPullRequest() {
+          throw new Error('unused');
+        },
+        async getPullRequestDiff() {
+          throw new Error('unused');
+        },
+        async getCommitRangeDiff() {
+          throw new Error('unused');
+        },
+        async listReviewThreads() {
+          return [];
+        },
+        async savePendingReview() {
+          throw new Error('unused');
+        },
+        async publishReview() {
+          throw new Error('unused');
+        },
+        async resolveReviewThread() {},
+        parsePrUrl() {
+          return null;
+        },
+      },
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'paged-home') }),
+      harnesses: new HarnessRegistry(),
+      config: {
+        linkedRepos: {},
+        watchedRepos: [],
+        localRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: [],
+      },
+      configHomeDir: path.join(tmpRoot, 'paged-home'),
+      port: 0,
+      worktreeGcIntervalMs: 0,
+    });
+
+    try {
+      const info = await pagedServer.start();
+      const authHeaders = {
+        Authorization: `Bearer ${info.token}`,
+        'Content-Type': 'application/json',
+      };
+
+      const exactRes = await fetch(`${info.url}/api/inbox?limit=1`, {
+        headers: authHeaders,
+      });
+      expect(exactRes.status).toBe(200);
+      expect(await exactRes.json()).toMatchObject({
+        limit: 1,
+        truncated: false,
+      });
+
+      nextHasMore = true;
+      const capRes = await fetch(`${info.url}/api/inbox?limit=300`, {
+        headers: authHeaders,
+      });
+      expect(capRes.status).toBe(200);
+      expect(await capRes.json()).toMatchObject({
+        limit: 250,
+        truncated: true,
+      });
+      expect(seenLimits).toEqual([1, 250]);
+
+      // Non-existent repo -> 404 without mutating config
+      const missingRes = await fetch(`${info.url}/api/inbox/watched-repos`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ ref: 'acme/nonexistent' }),
+      });
+      expect(missingRes.status).toBe(404);
+      expect(await missingRes.json()).toEqual({
+        error: 'Repository acme/nonexistent not found.',
+      });
+
+      // Existing repo -> persists canonicalSlug
+      const okRes = await fetch(`${info.url}/api/inbox/watched-repos`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ ref: 'acme/real-repo' }),
+      });
+      expect(okRes.status).toBe(200);
+      expect(await okRes.json()).toEqual({
+        added: 'Acme/Real-Repo',
+        watchedRepos: ['Acme/Real-Repo'],
+      });
+
+      // Already-watched repo -> returns existing without calling verifyRepository again
+      const dupRes = await fetch(`${info.url}/api/inbox/watched-repos`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ ref: 'ACME/REAL-REPO' }),
+      });
+      expect(dupRes.status).toBe(200);
+      expect(await dupRes.json()).toEqual({
+        added: 'Acme/Real-Repo',
+        watchedRepos: ['Acme/Real-Repo'],
+      });
+      expect(verifyCalls).toEqual(['acme/nonexistent', 'acme/real-repo']);
+    } finally {
+      await pagedServer.close();
+    }
+  });
 });

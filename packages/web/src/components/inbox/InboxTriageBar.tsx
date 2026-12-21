@@ -9,15 +9,17 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { InboxPullRequest } from '../../lib/api.js';
 import { PR_SIZE_TIERS, type PrSizeTier } from '../../lib/format-meta.js';
-import type {
-  InboxAiVerdictFilter,
-  InboxGroupBy,
-  InboxRepoOption,
-  InboxSortBy,
-  InboxStatusFilter,
+import {
+  buildLoadedRepoCountMap,
+  type InboxAiVerdictFilter,
+  type InboxGroupBy,
+  type InboxRepoOption,
+  type InboxSortBy,
+  type InboxStatusFilter,
+  shouldShowWatchedRepoZeroCount,
 } from '../../lib/inbox-view.js';
 
 const ALL_SCOPE_OPTIONS: Array<{ value: InboxScope; label: string }> = [
@@ -194,6 +196,11 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
     null,
   );
   const actionsRef = useRef<HTMLDivElement | null>(null);
+  const loadedRepoCountBySlug = useMemo(
+    () => buildLoadedRepoCountMap(repoOptions),
+    [repoOptions],
+  );
+  const showWatchedZeroCount = shouldShowWatchedRepoZeroCount(scope, loading);
 
   useEffect(() => {
     if (!openDropdown && !openBoxVisible) return;
@@ -749,28 +756,42 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
               {watchedRepos.length > 0 && (
                 <div>
                   <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
-                    Watched repos
+                    Watched repos ({watchedRepos.length})
                   </div>
-                  <div className="flex flex-wrap gap-1">
-                    {watchedRepos.map((slug) => (
-                      <span
-                        key={slug}
-                        className="inline-flex max-w-full items-center gap-1 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-text-secondary)]"
-                      >
-                        <span className="truncate" title={`Watching ${slug}`}>
-                          {slug}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => void onRemoveWatchedRepo(slug)}
-                          aria-label={`Unwatch ${slug}`}
-                          title={`Stop watching ${slug}`}
-                          className="shrink-0 rounded text-[var(--rh-muted)] hover:text-rose-500"
-                        >
-                          <X className="h-2.5 w-2.5" />
-                        </button>
-                      </span>
-                    ))}
+                  <div className="max-h-36 overflow-y-auto pr-0.5">
+                    <div className="flex flex-wrap gap-1">
+                      {watchedRepos.map((slug) => {
+                        const loadedCount =
+                          loadedRepoCountBySlug.get(slug.toLowerCase()) ?? 0;
+                        return (
+                          <span
+                            key={slug}
+                            className="inline-flex max-w-full items-center gap-1 rounded border border-[var(--rh-border)] bg-[var(--rh-bg)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--rh-text-secondary)]"
+                          >
+                            <span className="truncate" title={`Watching ${slug}`}>
+                              {slug}
+                            </span>
+                            {showWatchedZeroCount && loadedCount === 0 && (
+                              <span
+                                title="0 open PRs in current inbox"
+                                className="shrink-0 tabular-nums text-[var(--rh-muted)]/75"
+                              >
+                                0
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void onRemoveWatchedRepo(slug)}
+                              aria-label={`Unwatch ${slug}`}
+                              title={`Stop watching ${slug}`}
+                              className="shrink-0 rounded text-[var(--rh-muted)] hover:text-rose-500"
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               )}
@@ -805,7 +826,10 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
                 type="text"
                 value={prRefInput}
                 autoFocus
-                onChange={(e) => onChangePrRefInput(e.target.value)}
+                onChange={(e) => {
+                  onChangePrRefInput(e.target.value);
+                  if (refError) onClearRefError();
+                }}
                 placeholder="PR URL, owner/repo, or /path/to/repo"
                 className="min-w-0 flex-1 rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-surface)] px-2.5 py-1 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)]"
               />
@@ -822,7 +846,12 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
               </button>
             </div>
             {refError && (
-              <p className="mt-1.5 truncate text-[11px] text-rose-500">{refError}</p>
+              <p
+                role="alert"
+                className="mt-1.5 break-words text-[11px] leading-snug text-rose-500"
+              >
+                {refError}
+              </p>
             )}
           </form>
         )}
@@ -908,7 +937,7 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
           role="alert"
           className="flex items-center justify-between gap-2 border-t border-rose-500/20 bg-rose-500/8 px-3 py-1 text-[11px] text-rose-600 dark:text-rose-400"
         >
-          <span className="truncate">{refError}</span>
+          <span className="min-w-0 break-words">{refError}</span>
           <button
             type="button"
             onClick={onClearRefError}

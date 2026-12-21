@@ -2,10 +2,13 @@ import {
   DEFAULT_MIN_CONFIDENCE,
   DraftComment,
   LocalWorkspaceTarget,
+  makeLocalRepoSkillKey,
+  makePrRepoSkillKey,
   PrLocalState,
   PullRequestDetail,
   PullRequestDiff,
   PullRequestSummary,
+  resolveConfiguredReviewSkill,
   ReviewActionPlan,
   ReviewHubConfig,
   ReviewSession,
@@ -409,6 +412,10 @@ export class DeltaVerifier {
       ),
     });
 
+    const configuredReviewSkill = resolveConfiguredReviewSkill(
+      this.config,
+      makePrRepoSkillKey(opts.owner, opts.repo),
+    );
     const { rules, warning: skillWarning } =
       await discoverRepoRulesWithDefaultFallback(
         {
@@ -421,7 +428,7 @@ export class DeltaVerifier {
           extraSkillDirs: this.config.extraSkillDirs,
         },
         opts.reviewSkill,
-        this.config.defaultReviewSkill,
+        configuredReviewSkill,
       );
     const contextSources = toReviewContextSources(rules.files);
 
@@ -692,6 +699,10 @@ export class DeltaVerifier {
     const activeDrafts = this.store
       .listDraftsByPr(target.id)
       .filter((d) => d.enabled);
+    const configuredReviewSkill = resolveConfiguredReviewSkill(
+      this.config,
+      makeLocalRepoSkillKey(target.workspaceId),
+    );
     const { rules, warning: skillWarning } =
       await discoverRepoRulesWithDefaultFallback(
         {
@@ -704,7 +715,7 @@ export class DeltaVerifier {
           extraSkillDirs: this.config.extraSkillDirs,
         },
         opts.reviewSkill,
-        this.config.defaultReviewSkill,
+        configuredReviewSkill,
       );
     const contextSources = toReviewContextSources(rules.files);
 

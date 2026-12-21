@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { hasExternalReviewDelta } from '../core/delta.js';
 import {
   extractReferencedIssuesFromText,
   GitHubForgeProvider,
@@ -823,6 +824,20 @@ describe('GitHubForgeProvider', () => {
             }),
           );
         }
+        if (q.includes('author:@me')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'deanchen' },
+                search: {
+                  nodes: [
+                    makeNode('unwatched-org', 'sdk', 77, '2026-12-18T11:00:00Z'),
+                  ],
+                },
+              },
+            }),
+          );
+        }
         if (q.includes('user:@me')) {
           return new Response(
             JSON.stringify({
@@ -869,23 +884,29 @@ describe('GitHubForgeProvider', () => {
     });
     expect(queries).toEqual([
       'is:pr is:open review-requested:@me archived:false sort:updated-desc',
+      'is:pr is:open author:@me archived:false sort:updated-desc',
       'is:pr is:open user:@me archived:false sort:updated-desc',
       'is:pr is:open repo:oss/upstream archived:false sort:updated-desc',
     ]);
-    // Deduplicated (3 unique PRs) and sorted newest updatedAt first
+    // Deduplicated (4 unique PRs including unwatched org authored PR) and sorted newest updatedAt first
     expect(allPrs.map((p) => p.id)).toEqual([
       'github:deanchen/side-project#3',
+      'github:unwatched-org/sdk#77',
       'github:oss/upstream#88',
       'github:org/shared#10',
     ]);
 
     queries.length = 0;
     await provider.listReviewRequests({ scope: 'requested' });
-    await provider.listReviewRequests({ scope: 'my_repos' });
+    await provider.listReviewRequests({
+      scope: 'my_repos',
+      watchedRepos: ['oss/upstream'],
+    });
     await provider.listReviewRequests({ scope: 'authored' });
     expect(queries).toEqual([
       'is:pr is:open review-requested:@me archived:false sort:updated-desc',
       'is:pr is:open user:@me archived:false sort:updated-desc',
+      'is:pr is:open repo:oss/upstream archived:false sort:updated-desc',
       'is:pr is:open author:@me archived:false sort:updated-desc',
     ]);
   });
@@ -1450,5 +1471,1284 @@ describe('GitHubForgeProvider', () => {
     const failedAuth = await provider.checkAuth();
     expect(failedAuth.authenticated).toBe(false);
     expect(provider.getCachedViewerLogin()).toBeNull();
+  });
+
+  it('paginates searchPullRequests across multiple cursor pages and reports accurate hasMore', async () => {
+    const makeSearchNode = (index: number) => ({
+      id: `PR_PAGE_${index}`,
+      number: index + 1,
+      title: `PR #${index + 1}`,
+      url: `https://github.com/acme/core/pull/${index + 1}`,
+      state: 'OPEN',
+      isDraft: false,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: new Date(Date.UTC(2026, 11, 20, 0, 0, 0) - index * 60_000).toISOString(),
+      baseRefName: 'main',
+      headRefName: `feat/${index + 1}`,
+      baseRefOid: 'aaaa111',
+      headRefOid: 'bbbb222',
+      additions: 1,
+      deletions: 0,
+      changedFiles: 1,
+      author: { login: 'alice' },
+      repository: { name: 'core', owner: { login: 'acme' } },
+      labels: { nodes: [] },
+      latestReviews: { nodes: [] },
+      pendingReviews: { nodes: [] },
+      commits: { nodes: [] },
+    });
+
+    const createPaginatedProvider = (totalItems: number) => {
+      const calls: Array<{ limit: number; after: string | null }> = [];
+      const items = Array.from({ length: totalItems }, (_, i) => makeSearchNode(i));
+      const provider = new GitHubForgeProvider({
+        token: 'tok',
+        fetchFn: makeMockFetch(async (_url, init) => {
+          const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+          const limit = Number(body.variables.limit);
+          const after = (body.variables.after as string | null) ?? null;
+          calls.push({ limit, after });
+          const start = after ? Number(after.replace('cursor_', '')) : 0;
+          const slice = items.slice(start, start + limit);
+          const nextOffset = start + slice.length;
+          const hasNextPage = nextOffset < items.length;
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'reviewer1' },
+                search: {
+                  pageInfo: {
+                    hasNextPage,
+                    endCursor: slice.length > 0 ? `cursor_${nextOffset}` : null,
+                  },
+                  nodes: slice,
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }),
+      });
+      return { provider, calls };
+    };
+
+    // Exact 30 items with limit=30 -> hasMore must be FALSE (no false truncation!)
+    const exact30 = createPaginatedProvider(30);
+    const pageExact = await exact30.provider.listReviewRequestsPage({
+      scope: 'requested',
+      limit: 30,
+    });
+    expect(pageExact.prs).toHaveLength(30);
+    expect(pageExact.hasMore).toBe(false);
+    expect(exact30.calls).toEqual([{ limit: 30, after: null }]);
+
+    // 31 items with limit=30 -> stops at 1 page, hasMore === true
+    const over30 = createPaginatedProvider(31);
+    const pageOver = await over30.provider.listReviewRequestsPage({
+      scope: 'requested',
+      limit: 30,
+    });
+    expect(pageOver.prs).toHaveLength(30);
+    expect(pageOver.hasMore).toBe(true);
+    expect(over30.calls).toEqual([{ limit: 30, after: null }]);
+
+    // 120 items with limit=120 -> fetches 2 pages (100 + 20), hasMore === false
+    const twoPages = createPaginatedProvider(120);
+    const page120 = await twoPages.provider.listReviewRequestsPage({
+      scope: 'requested',
+      limit: 120,
+    });
+    expect(page120.prs).toHaveLength(120);
+    expect(page120.hasMore).toBe(false);
+    expect(twoPages.calls).toEqual([
+      { limit: 100, after: null },
+      { limit: 20, after: 'cursor_100' },
+    ]);
+
+    // 350 items with limit=250 -> fetches 3 pages (100 + 100 + 50), hasMore === true
+    const threePages = createPaginatedProvider(350);
+    const page250 = await threePages.provider.listReviewRequestsPage({
+      scope: 'requested',
+      limit: 250,
+    });
+    expect(page250.prs).toHaveLength(250);
+    expect(page250.hasMore).toBe(true);
+    expect(threePages.calls).toEqual([
+      { limit: 100, after: null },
+      { limit: 100, after: 'cursor_100' },
+      { limit: 50, after: 'cursor_200' },
+    ]);
+  });
+
+  it('protects Tier 1 (requested + authored) and applies round-robin fairness across repos in scope=all and my_repos', async () => {
+    const makePrNode = (
+      owner: string,
+      repo: string,
+      number: number,
+      updatedAt: string,
+      author = 'teammate',
+    ) => ({
+      id: `PR_${owner}_${repo}_${number}`,
+      number,
+      title: `${owner}/${repo}#${number}`,
+      url: `https://github.com/${owner}/${repo}/pull/${number}`,
+      state: 'OPEN',
+      isDraft: false,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt,
+      baseRefName: 'main',
+      headRefName: `feat/${number}`,
+      baseRefOid: 'aaaa111',
+      headRefOid: 'bbbb222',
+      additions: 3,
+      deletions: 1,
+      changedFiles: 1,
+      author: { login: author },
+      repository: { name: repo, owner: { login: owner } },
+      labels: { nodes: [] },
+      latestReviews: { nodes: [] },
+      pendingReviews: { nodes: [] },
+      commits: { nodes: [] },
+    });
+
+    // 1 noisy repo with 40 very recent PRs (Dec 20, 12:00 down to 11:21)
+    const noisyPrs = Array.from({ length: 40 }, (_, i) =>
+      makePrNode(
+        i % 2 === 0 ? 'noisy' : 'NOISY', // mixed case tests case-insensitive repo slug bucketing
+        i % 2 === 0 ? 'monorepo' : 'MONOREPO',
+        i + 1,
+        new Date(Date.UTC(2026, 11, 20, 12, 0, 0) - i * 60_000).toISOString(),
+      ),
+    );
+    // 14 quiet repos with 1 older PR each (Dec 15)
+    const quietPrs = Array.from({ length: 14 }, (_, i) =>
+      makePrNode(
+        'quiet',
+        `repo-${i + 1}`,
+        1,
+        new Date(Date.UTC(2026, 11, 15, 12, 0, 0) - i * 60_000).toISOString(),
+      ),
+    );
+    // 2 very old Tier 1 PRs (Dec 10): 1 review-requested, 1 authored in unwatched org
+    const requestedTier1 = makePrNode(
+      'external',
+      'needs-review',
+      99,
+      '2026-12-10T09:00:00Z',
+    );
+    const authoredTier1 = makePrNode(
+      'unwatched-org',
+      'my-feature',
+      7,
+      '2026-12-10T08:00:00Z',
+      'deanchen',
+    );
+
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+        const q = String(body.variables.query ?? '');
+        const limit = Number(body.variables.limit);
+
+        let dataset: ReturnType<typeof makePrNode>[] = [];
+        if (q.includes('review-requested:@me')) {
+          dataset = [requestedTier1];
+        } else if (q.includes('author:@me')) {
+          dataset = [authoredTier1];
+        } else if (q.includes('user:@me')) {
+          // Both noisy and quiet repos returned together in user:@me sorted newest-first
+          dataset = [...noisyPrs, ...quietPrs.slice(0, 7)];
+        } else if (q.includes('repo:quiet/')) {
+          dataset = quietPrs.slice(7);
+        }
+
+        const slice = dataset.slice(0, limit);
+        return new Response(
+          JSON.stringify({
+            data: {
+              viewer: { login: 'deanchen' },
+              search: {
+                pageInfo: {
+                  hasNextPage: slice.length < dataset.length,
+                  endCursor: slice.length > 0 ? `c_${slice.length}` : null,
+                },
+                nodes: slice,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }),
+    });
+
+    const pageAll = await provider.listReviewRequestsPage({
+      scope: 'all',
+      watchedRepos: Array.from({ length: 7 }, (_, i) => `quiet/repo-${i + 8}`),
+      limit: 20,
+    });
+
+    expect(pageAll.prs).toHaveLength(20);
+    expect(pageAll.hasMore).toBe(true);
+
+    const ids = new Set(pageAll.prs.map((p) => p.id));
+    // Both old Tier 1 PRs MUST survive!
+    expect(ids.has('github:external/needs-review#99')).toBe(true);
+    expect(ids.has('github:unwatched-org/my-feature#7')).toBe(true);
+    // ALL 14 quiet repos MUST survive without being starved by noisy/monorepo!
+    for (let i = 1; i <= 14; i += 1) {
+      expect(ids.has(`github:quiet/repo-${i}#1`)).toBe(true);
+    }
+    // Remaining 4 slots go to the 4 newest PRs from noisy/monorepo
+    const noisySelected = pageAll.prs.filter(
+      (p) => `${p.owner}/${p.repo}`.toLowerCase() === 'noisy/monorepo',
+    );
+    expect(noisySelected.map((p) => p.number)).toEqual([1, 2, 3, 4]);
+    // Final output sorted strictly by updatedAt DESC
+    for (let i = 1; i < pageAll.prs.length; i += 1) {
+      expect(Date.parse(pageAll.prs[i - 1]!.updatedAt)).toBeGreaterThanOrEqual(
+        Date.parse(pageAll.prs[i]!.updatedAt),
+      );
+    }
+
+    // my_repos also includes watchedRepos and applies round-robin fairness across repos
+    const pageMyRepos = await provider.listReviewRequestsPage({
+      scope: 'my_repos',
+      watchedRepos: Array.from({ length: 7 }, (_, i) => `quiet/repo-${i + 8}`),
+      limit: 16,
+    });
+    expect(pageMyRepos.prs).toHaveLength(16);
+    expect(pageMyRepos.hasMore).toBe(true);
+    const myReposIds = new Set(pageMyRepos.prs.map((p) => p.id));
+    for (let i = 1; i <= 14; i += 1) {
+      expect(myReposIds.has(`github:quiet/repo-${i}#1`)).toBe(true);
+    }
+    const noisyInMyRepos = pageMyRepos.prs.filter(
+      (p) => `${p.owner}/${p.repo}`.toLowerCase() === 'noisy/monorepo',
+    );
+    expect(noisyInMyRepos.map((p) => p.number)).toEqual([1, 2]);
+  });
+
+  it('paginates PR detail checks, latestReviews, pendingReviews, and reviewThreads + comments', async () => {
+    const gqlCalls: RecordedGqlCall[] = [];
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+        gqlCalls.push(body);
+
+        if (body.query.includes('query GetPullRequest(')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'reviewer1' },
+                repository: {
+                  pullRequest: {
+                    id: 'PR_PAGINATED',
+                    number: 300,
+                    title: 'Huge PR with paginated connections',
+                    body: '',
+                    url: 'https://github.com/acme/core/pull/300',
+                    state: 'OPEN',
+                    isDraft: false,
+                    createdAt: '2026-12-10T00:00:00Z',
+                    updatedAt: '2026-12-17T00:00:00Z',
+                    baseRefName: 'main',
+                    headRefName: 'feat/huge',
+                    baseRefOid: 'aaaa111',
+                    headRefOid: 'cccc333',
+                    additions: 100,
+                    deletions: 20,
+                    changedFiles: 10,
+                    author: { login: 'alice' },
+                    repository: { name: 'core', owner: { login: 'acme' } },
+                    labels: { nodes: [] },
+                    latestReviews: {
+                      pageInfo: { hasNextPage: true, endCursor: 'rev_p1' },
+                      nodes: [
+                        {
+                          state: 'COMMENTED',
+                          submittedAt: '2026-12-12T00:00:00Z',
+                          commit: { oid: 'aaaa111' },
+                          author: { login: 'someoneelse' },
+                        },
+                      ],
+                    },
+                    pendingReviews: {
+                      pageInfo: { hasNextPage: true, endCursor: 'pend_p1' },
+                      nodes: [
+                        {
+                          id: 'REV_PEND_OTHER',
+                          state: 'PENDING',
+                          author: { login: 'other' },
+                          comments: { totalCount: 1 },
+                        },
+                      ],
+                    },
+                    commits: {
+                      totalCount: 5,
+                      nodes: [
+                        {
+                          commit: {
+                            committedDate: '2026-12-16T00:00:00Z',
+                            pushedDate: '2026-12-16T00:05:00Z',
+                            statusCheckRollup: {
+                              state: 'FAILURE',
+                              contexts: {
+                                pageInfo: { hasNextPage: true, endCursor: 'ctx_p1' },
+                                nodes: [
+                                  {
+                                    __typename: 'CheckRun',
+                                    name: 'build-ok',
+                                    status: 'COMPLETED',
+                                    conclusion: 'SUCCESS',
+                                  },
+                                ],
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
+                    closingIssuesReferences: { nodes: [] },
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        if (body.query.includes('PrStatusContextsPage')) {
+          expect(body.variables.after).toBe('ctx_p1');
+          return new Response(
+            JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    commits: {
+                      nodes: [
+                        {
+                          commit: {
+                            statusCheckRollup: {
+                              contexts: {
+                                pageInfo: { hasNextPage: false, endCursor: 'ctx_p2' },
+                                nodes: [
+                                  {
+                                    __typename: 'CheckRun',
+                                    name: 'e2e-shard-9',
+                                    status: 'COMPLETED',
+                                    conclusion: 'FAILURE',
+                                    detailsUrl: 'https://github.com/acme/core/actions/runs/9',
+                                  },
+                                ],
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        if (body.query.includes('PrLatestReviewsPage')) {
+          expect(body.variables.after).toBe('rev_p1');
+          return new Response(
+            JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    latestReviews: {
+                      pageInfo: { hasNextPage: false, endCursor: 'rev_p2' },
+                      nodes: [
+                        {
+                          state: 'CHANGES_REQUESTED',
+                          submittedAt: '2026-12-14T10:00:00Z',
+                          commit: { oid: 'bbbb222' },
+                          author: { login: 'reviewer1' },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        if (body.query.includes('PrPendingReviewsPage')) {
+          expect(body.variables.after).toBe('pend_p1');
+          return new Response(
+            JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    pendingReviews: {
+                      pageInfo: { hasNextPage: false, endCursor: 'pend_p2' },
+                      nodes: [
+                        {
+                          id: 'REV_PEND_MINE',
+                          state: 'PENDING',
+                          url: 'https://github.com/acme/core/pull/300#pullrequestreview-99',
+                          body: 'Paginated draft review',
+                          comments: { totalCount: 4 },
+                          author: { login: 'reviewer1' },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        if (body.query.includes('ListReviewThreads')) {
+          if (!body.variables.after) {
+            return new Response(
+              JSON.stringify({
+                data: {
+                  repository: {
+                    pullRequest: {
+                      reviewThreads: {
+                        pageInfo: { hasNextPage: true, endCursor: 'th_p1' },
+                        nodes: [
+                          {
+                            id: 'TH_1',
+                            path: 'src/a.ts',
+                            line: 10,
+                            originalLine: 10,
+                            diffSide: 'RIGHT',
+                            isResolved: false,
+                            isOutdated: false,
+                            comments: {
+                              pageInfo: { hasNextPage: true, endCursor: 'cm_p1' },
+                              nodes: [
+                                {
+                                  id: 'C_1',
+                                  body: 'First comment',
+                                  createdAt: '2026-12-14T00:00:00Z',
+                                  author: { login: 'reviewer1' },
+                                },
+                              ],
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              }),
+            );
+          }
+          expect(body.variables.after).toBe('th_p1');
+          return new Response(
+            JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    reviewThreads: {
+                      pageInfo: { hasNextPage: false, endCursor: 'th_p2' },
+                      nodes: [
+                        {
+                          id: 'TH_2',
+                          path: 'src/b.ts',
+                          line: 20,
+                          originalLine: 20,
+                          diffSide: 'RIGHT',
+                          isResolved: true,
+                          isOutdated: false,
+                          comments: {
+                            pageInfo: { hasNextPage: false, endCursor: null },
+                            nodes: [
+                              {
+                                id: 'C_3',
+                                body: 'Second thread comment',
+                                createdAt: '2026-12-15T00:00:00Z',
+                                author: { login: 'alice' },
+                              },
+                            ],
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        if (body.query.includes('ReviewThreadCommentsPage')) {
+          expect(body.variables).toEqual({ threadId: 'TH_1', after: 'cm_p1' });
+          return new Response(
+            JSON.stringify({
+              data: {
+                node: {
+                  comments: {
+                    pageInfo: { hasNextPage: false, endCursor: 'cm_p2' },
+                    nodes: [
+                      {
+                        id: 'C_2',
+                        body: 'Follow-up comment on page 2',
+                        createdAt: '2026-12-14T01:00:00Z',
+                        author: { login: 'alice' },
+                      },
+                    ],
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        throw new Error(`Unexpected query: ${body.query}`);
+      }),
+    });
+
+    const pr = await provider.getPullRequest('acme', 'core', 300);
+    expect(pr.failedChecks).toEqual([
+      {
+        name: 'e2e-shard-9',
+        status: 'COMPLETED',
+        conclusion: 'FAILURE',
+        detailsUrl: 'https://github.com/acme/core/actions/runs/9',
+      },
+    ]);
+    // Viewer review metadata discovered from page 2 of latestReviews
+    expect(pr.viewerReviewedSha).toBe('bbbb222');
+    expect(pr.viewerReviewedAt).toBe('2026-12-14T10:00:00Z');
+    // Viewer pending review discovered from page 2 of pendingReviews
+    expect(pr.reviewState).toBe('PENDING');
+    expect(pr.viewerPendingReview).toEqual({
+      id: 'REV_PEND_MINE',
+      url: 'https://github.com/acme/core/pull/300#pullrequestreview-99',
+      commentCount: 4,
+      bodyPreview: 'Paginated draft review',
+    });
+    // Also verify hasExternalReviewDelta works with the paginated viewerReviewedSha
+    expect(
+      hasExternalReviewDelta({
+        ...pr,
+        reviewState: 'CHANGES_REQUESTED',
+      }),
+    ).toBe(true);
+
+    const threads = await provider.listReviewThreads('acme', 'core', 300);
+    expect(threads.map((t) => t.id)).toEqual(['TH_1', 'TH_2']);
+    expect(threads[0]?.comments.map((c) => c.id)).toEqual(['C_1', 'C_2']);
+    expect(threads[1]?.comments.map((c) => c.id)).toEqual(['C_3']);
+  });
+
+  it('caps detail follow-up pagination safely when hasNextPage stays true', async () => {
+    let contextFollowUps = 0;
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+        if (body.query.includes('query GetPullRequest(')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'reviewer1' },
+                repository: {
+                  pullRequest: {
+                    id: 'PR_CAP',
+                    number: 301,
+                    title: 'Infinite page cap test',
+                    body: '',
+                    url: 'https://github.com/acme/core/pull/301',
+                    state: 'OPEN',
+                    isDraft: false,
+                    createdAt: '2026-12-10T00:00:00Z',
+                    updatedAt: '2026-12-17T00:00:00Z',
+                    baseRefName: 'main',
+                    headRefName: 'feat/cap',
+                    baseRefOid: 'aaaa111',
+                    headRefOid: 'bbbb222',
+                    additions: 1,
+                    deletions: 0,
+                    changedFiles: 1,
+                    author: { login: 'alice' },
+                    repository: { name: 'core', owner: { login: 'acme' } },
+                    labels: { nodes: [] },
+                    latestReviews: { nodes: [] },
+                    pendingReviews: { nodes: [] },
+                    commits: {
+                      totalCount: 1,
+                      nodes: [
+                        {
+                          commit: {
+                            statusCheckRollup: {
+                              state: 'FAILURE',
+                              contexts: {
+                                pageInfo: { hasNextPage: true, endCursor: 'c0' },
+                                nodes: [],
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
+                    closingIssuesReferences: { nodes: [] },
+                  },
+                },
+              },
+            }),
+          );
+        }
+        if (body.query.includes('PrStatusContextsPage')) {
+          contextFollowUps += 1;
+          return new Response(
+            JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    commits: {
+                      nodes: [
+                        {
+                          commit: {
+                            statusCheckRollup: {
+                              contexts: {
+                                pageInfo: {
+                                  hasNextPage: true,
+                                  endCursor: `c${contextFollowUps}`,
+                                },
+                                nodes: [],
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+          );
+        }
+        throw new Error(`Unexpected query: ${body.query}`);
+      }),
+    });
+
+    await provider.getPullRequest('acme', 'core', 301);
+    expect(contextFollowUps).toBe(5);
+  });
+
+  it('verifies repository existence, distinguishes NOT_FOUND from auth/5xx/network errors', async () => {
+    let mode:
+      | 'found'
+      | 'gql_not_found'
+      | 'null_repo'
+      | 'http_500'
+      | 'http_403'
+      | 'gql_forbidden'
+      | 'network_error' = 'found';
+
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+        expect(body.query).toContain('VerifyRepository');
+
+        if (mode === 'network_error') {
+          throw new Error('connect ECONNREFUSED');
+        }
+        if (mode === 'http_500') {
+          return new Response('Internal Server Error', { status: 500 });
+        }
+        if (mode === 'http_403') {
+          return new Response('Forbidden', { status: 403 });
+        }
+        if (mode === 'gql_forbidden') {
+          return new Response(
+            JSON.stringify({
+              data: { repository: null },
+              errors: [{ type: 'FORBIDDEN', message: 'SAML SSO required' }],
+            }),
+            { status: 200 },
+          );
+        }
+        if (mode === 'gql_not_found') {
+          return new Response(
+            JSON.stringify({
+              data: { repository: null },
+              errors: [
+                {
+                  type: 'NOT_FOUND',
+                  message:
+                    "Could not resolve to a Repository with the name 'acme/missing'.",
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (mode === 'null_repo') {
+          return new Response(
+            JSON.stringify({ data: { repository: null } }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: { repository: { nameWithOwner: 'Acme/Core' } },
+          }),
+          { status: 200 },
+        );
+      }),
+    });
+
+    await expect(provider.verifyRepository('acme', 'core')).resolves.toEqual({
+      exists: true,
+      canonicalSlug: 'Acme/Core',
+    });
+
+    mode = 'gql_not_found';
+    await expect(provider.verifyRepository('acme', 'missing')).resolves.toEqual({
+      exists: false,
+      reason: 'Repository "acme/missing" was not found or is not accessible.',
+    });
+
+    mode = 'null_repo';
+    await expect(provider.verifyRepository('acme', 'gone')).resolves.toEqual({
+      exists: false,
+      reason: 'Repository "acme/gone" was not found or is not accessible.',
+    });
+
+    mode = 'http_500';
+    await expect(provider.verifyRepository('acme', 'core')).rejects.toThrow(
+      /HTTP 500/,
+    );
+
+    mode = 'http_403';
+    await expect(provider.verifyRepository('acme', 'core')).rejects.toThrow(
+      /HTTP 403/,
+    );
+
+    mode = 'gql_forbidden';
+    await expect(provider.verifyRepository('acme', 'core')).rejects.toThrow(
+      /SAML SSO required/,
+    );
+
+    mode = 'network_error';
+    await expect(provider.verifyRepository('acme', 'core')).rejects.toThrow(
+      /ECONNREFUSED/,
+    );
+
+    await expect(provider.verifyRepository('../bad', 'core')).rejects.toThrow(
+      /Invalid owner/,
+    );
+  });
+
+  it('deduplicates drifted cross-page checks, thread comments, and pending reviews, and clears hasMore on stuck search cursor', async () => {
+    const deletedReviewIds: string[] = [];
+    let searchPageCalls = 0;
+
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+
+        if (body.query.includes('ReviewInbox')) {
+          searchPageCalls += 1;
+          // Page 1 returns cursor 'stuck_cursor', page 2 repeats 'stuck_cursor' with hasNextPage: true
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'reviewer1' },
+                search: {
+                  pageInfo: {
+                    hasNextPage: true,
+                    endCursor: 'stuck_cursor',
+                  },
+                  nodes: [
+                    {
+                      id: `PR_STUCK_${searchPageCalls}`,
+                      number: searchPageCalls,
+                      title: `PR #${searchPageCalls}`,
+                      url: `https://github.com/acme/core/pull/${searchPageCalls}`,
+                      state: 'OPEN',
+                      isDraft: false,
+                      createdAt: '2026-12-01T00:00:00Z',
+                      updatedAt: '2026-12-20T00:00:00Z',
+                      baseRefName: 'main',
+                      headRefName: `feat/${searchPageCalls}`,
+                      baseRefOid: 'aaaa111',
+                      headRefOid: 'bbbb222',
+                      additions: 1,
+                      deletions: 0,
+                      changedFiles: 1,
+                      author: { login: 'alice' },
+                      repository: { name: 'core', owner: { login: 'acme' } },
+                      labels: { nodes: [] },
+                      latestReviews: { nodes: [] },
+                      pendingReviews: { nodes: [] },
+                      commits: { nodes: [] },
+                    },
+                  ],
+                },
+              },
+            }),
+          );
+        }
+
+        if (body.query.includes('query GetPullRequest(')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'reviewer1' },
+                repository: {
+                  pullRequest: {
+                    id: 'PR_DRIFT',
+                    number: 400,
+                    title: 'Page drift dedup test',
+                    body: '',
+                    url: 'https://github.com/acme/core/pull/400',
+                    state: 'OPEN',
+                    isDraft: false,
+                    createdAt: '2026-12-10T00:00:00Z',
+                    updatedAt: '2026-12-17T00:00:00Z',
+                    baseRefName: 'main',
+                    headRefName: 'feat/drift',
+                    baseRefOid: 'aaaa111',
+                    headRefOid: 'bbbb222',
+                    additions: 1,
+                    deletions: 0,
+                    changedFiles: 1,
+                    author: { login: 'alice' },
+                    repository: { name: 'core', owner: { login: 'acme' } },
+                    labels: { nodes: [] },
+                    latestReviews: {
+                      pageInfo: { hasNextPage: true, endCursor: 'lr1' },
+                      nodes: [
+                        {
+                          state: 'COMMENTED',
+                          submittedAt: '2026-12-12T00:00:00Z',
+                          commit: { oid: 'aaaa111' },
+                          author: { login: 'reviewer1' },
+                        },
+                      ],
+                    },
+                    pendingReviews: {
+                      pageInfo: { hasNextPage: true, endCursor: 'pr1' },
+                      nodes: [
+                        {
+                          id: 'REV_DUP',
+                          state: 'PENDING',
+                          author: { login: 'other' },
+                          comments: { totalCount: 1 },
+                        },
+                      ],
+                    },
+                    commits: {
+                      totalCount: 1,
+                      nodes: [
+                        {
+                          commit: {
+                            statusCheckRollup: {
+                              state: 'FAILURE',
+                              contexts: {
+                                pageInfo: { hasNextPage: true, endCursor: 'cx1' },
+                                nodes: [
+                                  {
+                                    __typename: 'CheckRun',
+                                    name: 'unit-tests',
+                                    status: 'COMPLETED',
+                                    conclusion: 'FAILURE',
+                                    detailsUrl: 'https://github.com/acme/core/actions/runs/1',
+                                  },
+                                ],
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
+                    closingIssuesReferences: { nodes: [] },
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        if (body.query.includes('PrStatusContextsPage')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    commits: {
+                      nodes: [
+                        {
+                          commit: {
+                            statusCheckRollup: {
+                              contexts: {
+                                pageInfo: { hasNextPage: false, endCursor: 'cx2' },
+                                nodes: [
+                                  // Duplicate from page 1 due to page drift + 1 unique failure
+                                  {
+                                    __typename: 'CheckRun',
+                                    name: 'unit-tests',
+                                    status: 'COMPLETED',
+                                    conclusion: 'FAILURE',
+                                    detailsUrl: 'https://github.com/acme/core/actions/runs/1',
+                                  },
+                                  {
+                                    __typename: 'StatusContext',
+                                    context: 'ci/lint',
+                                    state: 'FAILURE',
+                                  },
+                                ],
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        if (body.query.includes('PrLatestReviewsPage')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    latestReviews: {
+                      pageInfo: { hasNextPage: false, endCursor: 'lr2' },
+                      nodes: [
+                        // Duplicate of page 1 review node
+                        {
+                          state: 'COMMENTED',
+                          submittedAt: '2026-12-12T00:00:00Z',
+                          commit: { oid: 'aaaa111' },
+                          author: { login: 'reviewer1' },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        if (body.query.includes('PrPendingReviewsPage')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    pendingReviews: {
+                      pageInfo: { hasNextPage: false, endCursor: 'pr2' },
+                      nodes: [
+                        {
+                          id: 'REV_DUP',
+                          state: 'PENDING',
+                          author: { login: 'other' },
+                          comments: { totalCount: 1 },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        if (body.query.includes('ListReviewThreads')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    reviewThreads: {
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                      nodes: [
+                        {
+                          id: 'TH_DRIFT',
+                          path: 'src/a.ts',
+                          line: 5,
+                          originalLine: 5,
+                          diffSide: 'RIGHT',
+                          isResolved: false,
+                          isOutdated: false,
+                          comments: {
+                            pageInfo: { hasNextPage: true, endCursor: 'c_p1' },
+                            nodes: [
+                              {
+                                id: 'C_DUP',
+                                body: 'Initial',
+                                createdAt: '2026-12-14T00:00:00Z',
+                                author: { login: 'reviewer1' },
+                              },
+                            ],
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        if (body.query.includes('ReviewThreadCommentsPage')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                node: {
+                  comments: {
+                    pageInfo: { hasNextPage: false, endCursor: 'c_p2' },
+                    nodes: [
+                      // Drifted duplicate C_DUP + unique C_NEW
+                      {
+                        id: 'C_DUP',
+                        body: 'Initial',
+                        createdAt: '2026-12-14T00:00:00Z',
+                        author: { login: 'reviewer1' },
+                      },
+                      {
+                        id: 'C_NEW',
+                        body: 'Reply',
+                        createdAt: '2026-12-14T01:00:00Z',
+                        author: { login: 'alice' },
+                      },
+                    ],
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        if (body.query.includes('ViewerPendingReviews')) {
+          if (!body.variables.after) {
+            return new Response(
+              JSON.stringify({
+                data: {
+                  viewer: { login: 'reviewer1' },
+                  repository: {
+                    pullRequest: {
+                      id: 'PR_DRIFT',
+                      reviews: {
+                        pageInfo: { hasNextPage: true, endCursor: 'vp_1' },
+                        nodes: [
+                          { id: 'REV_MINE_DUP', author: { login: 'reviewer1' } },
+                        ],
+                      },
+                    },
+                  },
+                },
+              }),
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'reviewer1' },
+                repository: {
+                  pullRequest: {
+                    id: 'PR_DRIFT',
+                    reviews: {
+                      pageInfo: { hasNextPage: false, endCursor: 'vp_2' },
+                      nodes: [
+                        // Same pending review repeated due to page drift
+                        { id: 'REV_MINE_DUP', author: { login: 'reviewer1' } },
+                      ],
+                    },
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        if (body.query.includes('DeletePendingReview')) {
+          deletedReviewIds.push(String(body.variables.reviewId));
+          return new Response(
+            JSON.stringify({
+              data: {
+                deletePullRequestReview: {
+                  pullRequestReview: { id: body.variables.reviewId },
+                },
+              },
+            }),
+          );
+        }
+
+        if (body.query.includes('AddPullRequestReview')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                addPullRequestReview: {
+                  pullRequestReview: {
+                    id: 'REV_CREATED',
+                    state: 'PENDING',
+                    comments: { totalCount: 0 },
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        throw new Error(`Unexpected query: ${body.query}`);
+      }),
+    });
+
+    // 1. Stuck cursor in searchPullRequests must stop and report hasMore: false
+    const stuckPage = await provider.listReviewRequestsPage({
+      scope: 'requested',
+      limit: 30,
+    });
+    expect(searchPageCalls).toBe(2);
+    expect(stuckPage.prs).toHaveLength(2);
+    expect(stuckPage.hasMore).toBe(false);
+
+    // 2. Drifted failedChecks across pages are deduplicated
+    const pr = await provider.getPullRequest('acme', 'core', 400);
+    expect(pr.failedChecks).toEqual([
+      {
+        name: 'unit-tests',
+        status: 'COMPLETED',
+        conclusion: 'FAILURE',
+        detailsUrl: 'https://github.com/acme/core/actions/runs/1',
+      },
+      {
+        name: 'ci/lint',
+        status: 'COMPLETED',
+        conclusion: 'FAILURE',
+      },
+    ]);
+
+    // 3. Drifted thread comments across pages are deduplicated by comment ID
+    const threads = await provider.listReviewThreads('acme', 'core', 400);
+    expect(threads[0]?.comments.map((c) => c.id)).toEqual(['C_DUP', 'C_NEW']);
+
+    // 4. Drifted pending reviews across pages are deduplicated so DeletePendingReview runs only once
+    await provider.savePendingReview({
+      owner: 'acme',
+      repo: 'core',
+      number: 400,
+      body: 'Fresh draft',
+      threads: [],
+      replaceExistingPending: true,
+    });
+    expect(deletedReviewIds).toEqual(['REV_MINE_DUP']);
+  });
+
+  it('bounds ReviewThreadCommentsPage concurrency to 5 across many paginated threads while preserving order', async () => {
+    let inFlight = 0;
+    let peakInFlight = 0;
+    let commentPageCalls = 0;
+
+    // 14 total threads: 2 non-paginated (indices 0, 7) + 12 paginated threads
+    const threadSpecs = Array.from({ length: 14 }, (_, i) => ({
+      id: `TH_${i}`,
+      paginated: i !== 0 && i !== 7,
+    }));
+
+    const provider = new GitHubForgeProvider({
+      token: 'tok',
+      fetchFn: makeMockFetch(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+
+        if (body.query.includes('ListReviewThreads')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    reviewThreads: {
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                      nodes: threadSpecs.map((spec, idx) => ({
+                        id: spec.id,
+                        path: `src/file-${idx}.ts`,
+                        line: idx + 1,
+                        originalLine: idx + 1,
+                        diffSide: 'RIGHT',
+                        isResolved: false,
+                        isOutdated: false,
+                        comments: {
+                          pageInfo: spec.paginated
+                            ? { hasNextPage: true, endCursor: `cur_${spec.id}` }
+                            : { hasNextPage: false, endCursor: null },
+                          nodes: [
+                            {
+                              id: `C_${spec.id}_1`,
+                              body: `First comment on ${spec.id}`,
+                              createdAt: '2026-12-14T00:00:00Z',
+                              author: { login: 'reviewer1' },
+                            },
+                          ],
+                        },
+                      })),
+                    },
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        if (body.query.includes('ReviewThreadCommentsPage')) {
+          const threadId = String(body.variables.threadId);
+          commentPageCalls += 1;
+          inFlight += 1;
+          if (inFlight > peakInFlight) {
+            peakInFlight = inFlight;
+          }
+          // Yield to the event loop so concurrent workers overlap predictably
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          inFlight -= 1;
+
+          return new Response(
+            JSON.stringify({
+              data: {
+                node: {
+                  comments: {
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                    nodes: [
+                      {
+                        id: `C_${threadId}_2`,
+                        body: `Second comment on ${threadId}`,
+                        createdAt: '2026-12-14T01:00:00Z',
+                        author: { login: 'alice' },
+                      },
+                    ],
+                  },
+                },
+              },
+            }),
+          );
+        }
+
+        throw new Error(`Unexpected query: ${body.query}`);
+      }),
+    });
+
+    const threads = await provider.listReviewThreads('acme', 'core', 500);
+    expect(commentPageCalls).toBe(12);
+    expect(peakInFlight).toBeLessThanOrEqual(5);
+    expect(peakInFlight).toBe(5);
+    expect(threads.map((t) => t.id)).toEqual(threadSpecs.map((s) => s.id));
+    for (const [idx, spec] of threadSpecs.entries()) {
+      const expectedComments = spec.paginated
+        ? [`C_${spec.id}_1`, `C_${spec.id}_2`]
+        : [`C_${spec.id}_1`];
+      expect(threads[idx]?.comments.map((c) => c.id)).toEqual(expectedComments);
+    }
   });
 });

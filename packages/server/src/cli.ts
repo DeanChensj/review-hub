@@ -234,7 +234,11 @@ async function runDoctor(): Promise<number> {
 
 async function runInbox(args: string[]): Promise<number> {
   const limitRaw = getFlagValue(args, '--limit');
-  const limit = limitRaw ? Number(limitRaw) : 20;
+  const limitParsed = limitRaw !== undefined ? Math.floor(Number(limitRaw)) : 20;
+  const limit =
+    Number.isFinite(limitParsed) && limitParsed > 0
+      ? Math.min(limitParsed, 250)
+      : 20;
   const scopeRaw = getFlagValue(args, '--scope') ?? 'all';
   const scopeParsed = InboxScopeSchema.safeParse(scopeRaw);
   if (!scopeParsed.success) {
@@ -249,7 +253,7 @@ async function runInbox(args: string[]): Promise<number> {
 
   try {
     const prs = await forge.listReviewRequests({
-      limit: Number.isFinite(limit) && limit > 0 ? limit : 20,
+      limit,
       scope: scopeParsed.data,
       watchedRepos: config.watchedRepos,
     });
