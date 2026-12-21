@@ -1,4 +1,4 @@
-import { GitBranch, Star, X } from 'lucide-react';
+import { BookOpen, GitBranch, Star, X } from 'lucide-react';
 import React from 'react';
 import type { InboxLocalTarget } from '../../lib/api.js';
 import { computePrSize, formatRelativeTime } from '../../lib/format-meta.js';
@@ -33,6 +33,9 @@ interface InboxLocalCardProps {
   target: InboxLocalTarget;
   selected: boolean;
   jobStatus?: PrCardJobStatus;
+  savedSkillLabel?: string | null;
+  skillPickerOpen?: boolean;
+  onOpenSkillPicker?: (target: InboxLocalTarget, rect: DOMRect) => void;
   onSelect: (target: InboxLocalTarget) => void;
   onToggleStar: (target: InboxLocalTarget, starred: boolean) => void;
   onRemovePinned?: (target: InboxLocalTarget) => void;
@@ -42,6 +45,9 @@ export const InboxLocalCard: React.FC<InboxLocalCardProps> = ({
   target,
   selected,
   jobStatus,
+  savedSkillLabel = null,
+  skillPickerOpen = false,
+  onOpenSkillPicker,
   onSelect,
   onToggleStar,
   onRemovePinned,
@@ -97,6 +103,41 @@ export const InboxLocalCard: React.FC<InboxLocalCardProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
+          {onOpenSkillPicker &&
+            (savedSkillLabel ? (
+              <button
+                type="button"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenSkillPicker(target, e.currentTarget.getBoundingClientRect());
+                }}
+                title={`Repo review skill: ${savedSkillLabel} (click to change)`}
+                aria-label={`Change review skill for ${target.repoName}`}
+                className="inline-flex max-w-[72px] items-center gap-1 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+              >
+                <BookOpen className="h-2.5 w-2.5 shrink-0" />
+                <span className="truncate">{savedSkillLabel}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenSkillPicker(target, e.currentTarget.getBoundingClientRect());
+                }}
+                title={`Set review skill for ${target.repoName}`}
+                aria-label={`Set review skill for ${target.repoName}`}
+                className={`rounded p-0.5 transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] ${
+                  skillPickerOpen
+                    ? 'text-[var(--rh-accent)] opacity-100'
+                    : 'text-[var(--rh-muted)] opacity-0 focus-visible:opacity-100 group-hover:opacity-100'
+                }`}
+              >
+                <BookOpen className="h-3 w-3" />
+              </button>
+            ))}
           {target.pinned && onRemovePinned && (
             <button
               type="button"

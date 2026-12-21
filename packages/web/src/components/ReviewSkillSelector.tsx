@@ -30,7 +30,8 @@ interface ReviewSkillSelectorProps {
   value: ReviewSkillSelection;
   onChange: (next: ReviewSkillSelection) => void;
   globalDefault?: ReviewSkillSelection;
-  onSetGlobalDefault?: (next: ReviewSkillSelection) => Promise<void> | void;
+  savedRepoSkill?: ReviewSkillSelection;
+  repoLabel?: string | null;
   skills: ReviewSkillCatalogItem[];
   allowRepoSkills?: boolean;
   loading?: boolean;
@@ -54,7 +55,8 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
   value,
   onChange,
   globalDefault,
-  onSetGlobalDefault,
+  savedRepoSkill,
+  repoLabel = null,
   skills,
   allowRepoSkills = true,
   loading = false,
@@ -65,7 +67,6 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
   const normalized = useMemo(() => normalizeReviewSkill(value), [value]);
   const [open, setOpen] = useState(false);
   const [otherExpanded, setOtherExpanded] = useState(false);
-  const [savingDefault, setSavingDefault] = useState(false);
   const [customSource, setCustomSource] = useState<'repo' | 'local' | null>(null);
   const [draftPath, setDraftPath] = useState('');
   const dropdownRef = useRef<HTMLDivElement | null>(null);
@@ -95,12 +96,14 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
     visibleSkills.some(
       (s) => s.source === normalized.source && s.path === normalized.path,
     );
-  const isOverridden =
-    globalDefault !== undefined && !reviewSkillEquals(normalized, globalDefault);
-  const canSetGlobalDefault =
-    isOverridden &&
-    Boolean(onSetGlobalDefault) &&
-    (normalized.mode !== 'skill' || normalized.source === 'local');
+  const effectiveDefault =
+    savedRepoSkill !== undefined
+      ? normalizeReviewSkill(savedRepoSkill)
+      : globalDefault !== undefined
+        ? normalizeReviewSkill(globalDefault)
+        : undefined;
+  const hasPrOverride =
+    effectiveDefault !== undefined && !reviewSkillEquals(normalized, effectiveDefault);
   const selectId = `${idPrefix}-select`;
   const keepBuiltin =
     normalized.mode === 'skill' && Boolean(normalized.includeBuiltinRubric);
@@ -162,16 +165,6 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open]);
-
-  const handleSaveGlobalDefault = async () => {
-    if (!onSetGlobalDefault || savingDefault) return;
-    setSavingDefault(true);
-    try {
-      await onSetGlobalDefault(normalized);
-    } finally {
-      setSavingDefault(false);
-    }
-  };
 
   const selectOption = (next: ReviewSkillSelection) => {
     if (!reviewSkillEquals(next, normalized)) {
@@ -289,22 +282,16 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
           Review Skill
         </label>
         <div className="flex items-center gap-1">
-          {canSetGlobalDefault && onSetGlobalDefault && (
-            <button
-              type="button"
-              disabled={disabled || savingDefault}
-              onClick={() => void handleSaveGlobalDefault()}
-              title="Save as global default review skill"
-              className="rounded px-1 text-[10px] font-medium text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-40"
-            >
-              Set default
-            </button>
-          )}
-          {isOverridden && globalDefault && (
+          {hasPrOverride && effectiveDefault && (
             <button
               type="button"
               disabled={disabled}
-              onClick={() => onChange(normalizeReviewSkill(globalDefault))}
+              onClick={() => onChange(effectiveDefault)}
+              title={
+                savedRepoSkill
+                  ? `Reset to saved skill for ${repoLabel ?? 'this repo'}`
+                  : 'Reset to global default'
+              }
               className="rounded px-1 text-[10px] font-medium text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-40"
             >
               Reset

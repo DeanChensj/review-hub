@@ -68,8 +68,9 @@ interface HarnessToolbarProps {
   onChangeReviewFocus?: (value: string) => void;
   reviewSkill?: ReviewSkillSelection;
   globalDefaultReviewSkill?: ReviewSkillSelection;
+  savedRepoReviewSkill?: ReviewSkillSelection;
+  repoLabel?: string | null;
   onChangeReviewSkill?: (next: ReviewSkillSelection) => void;
-  onSetGlobalDefaultSkill?: (next: ReviewSkillSelection) => Promise<void> | void;
   skills?: ReviewSkillCatalogItem[];
   skillsLoading?: boolean;
   onEnsureTargetSkills?: () => Promise<void> | void;
@@ -133,8 +134,9 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   onChangeReviewFocus,
   reviewSkill = { mode: 'auto' },
   globalDefaultReviewSkill,
+  savedRepoReviewSkill,
+  repoLabel = null,
   onChangeReviewSkill,
-  onSetGlobalDefaultSkill,
   skills = [],
   skillsLoading = false,
   onEnsureTargetSkills,
@@ -775,7 +777,8 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                       value={reviewSkill}
                       onChange={onChangeReviewSkill}
                       globalDefault={globalDefaultReviewSkill}
-                      onSetGlobalDefault={onSetGlobalDefaultSkill}
+                      savedRepoSkill={savedRepoReviewSkill}
+                      repoLabel={repoLabel}
                       skills={skills}
                       loading={skillsLoading}
                       onRefresh={onRefreshTargetSkills}

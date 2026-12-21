@@ -6,8 +6,11 @@ import {
   DEFAULT_MIN_CONFIDENCE,
   DraftComment,
   LocalWorkspaceTarget,
+  makeLocalRepoSkillKey,
+  makePrRepoSkillKey,
   PullRequestDetail,
   PullRequestDiff,
+  resolveConfiguredReviewSkill,
   ReviewActionPlan,
   ReviewHubConfig,
   ReviewPerspective,
@@ -408,7 +411,12 @@ export class ReviewRunner {
       userHomeDir: this.userHomeDir,
       reviewHubHomeDir: this.reviewHubHomeDir,
       extraSkillDirs: this.config.extraSkillDirs,
-      reviewSkill: opts.reviewSkill ?? this.config.defaultReviewSkill,
+      reviewSkill:
+        opts.reviewSkill ??
+        resolveConfiguredReviewSkill(
+          this.config,
+          makePrRepoSkillKey(opts.owner, opts.repo),
+        ),
     });
 
     return {
@@ -437,7 +445,12 @@ export class ReviewRunner {
       userHomeDir: this.userHomeDir,
       reviewHubHomeDir: this.reviewHubHomeDir,
       extraSkillDirs: this.config.extraSkillDirs,
-      reviewSkill: opts.reviewSkill ?? this.config.defaultReviewSkill,
+      reviewSkill:
+        opts.reviewSkill ??
+        resolveConfiguredReviewSkill(
+          this.config,
+          makeLocalRepoSkillKey(target.workspaceId),
+        ),
     });
 
     return {

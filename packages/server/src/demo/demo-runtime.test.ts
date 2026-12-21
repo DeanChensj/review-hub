@@ -195,6 +195,7 @@ describe('demo runtime', () => {
       expect(skillsRes.status).toBe(200);
       const skillsData = (await skillsRes.json()) as {
         defaultReviewSkill: { mode: string };
+        repoReviewSkills: Record<string, unknown>;
         skills: Array<{
           source: string;
           path: string;
@@ -203,6 +204,7 @@ describe('demo runtime', () => {
         }>;
       };
       expect(skillsData.defaultReviewSkill.mode).toBe('auto');
+      expect(skillsData.repoReviewSkills).toEqual({});
       expect(skillsData.skills).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -266,6 +268,48 @@ describe('demo runtime', () => {
         source: 'local',
         path: '~/.claude/skills/security-code-review/SKILL.md',
       });
+
+      const setRepoPutRes = await fetch(`${info.url}/api/skills`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          repoReviewSkill: {
+            repoKey: 'Acme/Payments-API',
+            skill: {
+              mode: 'skill',
+              source: 'repo',
+              path: '.claude/skills/payments-review/SKILL.md',
+            },
+          },
+        }),
+      });
+      expect(setRepoPutRes.status).toBe(200);
+      const setRepoPutData = (await setRepoPutRes.json()) as {
+        repoReviewSkills: Record<string, unknown>;
+      };
+      expect(setRepoPutData.repoReviewSkills).toEqual({
+        'acme/payments-api': {
+          mode: 'skill',
+          source: 'repo',
+          path: '.claude/skills/payments-review/SKILL.md',
+        },
+      });
+
+      const clearRepoPutRes = await fetch(`${info.url}/api/skills`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          repoReviewSkill: {
+            repoKey: 'acme/payments-api',
+            skill: null,
+          },
+        }),
+      });
+      expect(clearRepoPutRes.status).toBe(200);
+      const clearRepoPutData = (await clearRepoPutRes.json()) as {
+        repoReviewSkills: Record<string, unknown>;
+      };
+      expect(clearRepoPutData.repoReviewSkills).toEqual({});
 
       const pollNewSession = async (existingIds: Set<string>) => {
         for (let i = 0; i < 80; i++) {

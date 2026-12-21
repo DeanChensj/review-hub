@@ -7,6 +7,10 @@ import {
   type HarnessModelOption,
   type InboxScope,
   type LocalDiffMode,
+  makeLocalRepoSkillKey,
+  makePrRepoSkillKey,
+  parsePrId,
+  resolveConfiguredReviewSkill,
   type ReviewCapabilities,
   type ReviewSkillCatalogItem,
   type ReviewSkillSelection,
@@ -153,6 +157,21 @@ export type SelectedTargetRef =
       diffMode?: LocalDiffMode;
       baseRef?: string;
     };
+
+function getTargetRepoSkillKey(target: SelectedTargetRef): string {
+  return target.kind === 'pr'
+    ? makePrRepoSkillKey(target.owner, target.repo)
+    : makeLocalRepoSkillKey(target.workspaceId);
+}
+
+function getRepoSkillKeyFromPrId(prId: string): string | null {
+  if (prId.startsWith('local:')) {
+    const lower = prId.toLowerCase();
+    return /^local:[0-9a-f]{12}$/.test(lower) ? lower : null;
+  }
+  const parsed = parsePrId(prId);
+  return parsed ? makePrRepoSkillKey(parsed.owner, parsed.repo) : null;
+}
 
 export type SelectedPrRef = SelectedTargetRef;
 
@@ -1651,12 +1670,40 @@ export function useReviewHub() {
     () => normalizeReviewSkill(skillsConfig?.defaultReviewSkill),
     [skillsConfig?.defaultReviewSkill],
   );
+  const repoReviewSkills = skillsConfig?.repoReviewSkills ?? {};
+  const activeRepoKey = selectedRef ? getTargetRepoSkillKey(selectedRef) : null;
+  const activeRepoLabel = useMemo(() => {
+    if (!selectedRef) return null;
+    if (selectedRef.kind === 'pr') {
+      return `${selectedRef.owner}/${selectedRef.repo}`;
+    }
+    return (
+      localTargets.find((t) => t.workspaceId === selectedRef.workspaceId)
+        ?.repoName ?? selectedRef.workspaceId
+    );
+  }, [selectedRef, localTargets]);
+  const localRepoNamesByKey = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const t of localTargets) {
+      map[makeLocalRepoSkillKey(t.workspaceId)] = t.repoName;
+    }
+    return map;
+  }, [localTargets]);
+  const savedRepoReviewSkill = useMemo(() => {
+    if (!activeRepoKey) return undefined;
+    const raw = repoReviewSkills[activeRepoKey];
+    return raw ? normalizeReviewSkill(raw) : undefined;
+  }, [activeRepoKey, repoReviewSkills]);
+  const effectiveDefaultReviewSkill = useMemo(
+    () => normalizeReviewSkill(savedRepoReviewSkill ?? globalDefaultReviewSkill),
+    [savedRepoReviewSkill, globalDefaultReviewSkill],
+  );
   const activeReviewSkill = useMemo(() => {
     const override = selectedRef
       ? reviewSkillOverrideByPrId[selectedRef.prId]
       : undefined;
-    return normalizeReviewSkill(override ?? globalDefaultReviewSkill);
-  }, [selectedRef, reviewSkillOverrideByPrId, globalDefaultReviewSkill]);
+    return normalizeReviewSkill(override ?? effectiveDefaultReviewSkill);
+  }, [selectedRef, reviewSkillOverrideByPrId, effectiveDefaultReviewSkill]);
   const activeSkills = useMemo(
     () => (selectedRef && skillsByPrId[selectedRef.prId]) || skillsConfig?.skills || [],
     [selectedRef, skillsByPrId, skillsConfig?.skills],
@@ -1708,10 +1755,14 @@ export function useReviewHub() {
   }, []);
 
   const handleUpdateSkillsConfig = useCallback(
-    async (patch: {
-      defaultReviewSkill?: ReviewSkillSelection;
-      extraSkillDirs?: string[];
-    }) => {
+    async (
+      patch: {
+        defaultReviewSkill?: ReviewSkillSelection;
+        extraSkillDirs?: string[];
+        repoReviewSkill?: { repoKey: string; skill: ReviewSkillSelection | null };
+      },
+      opts?: { toastMessage?: string },
+    ) => {
       const updated = await updateSkillsConfig(patch);
       setSkillsConfig(updated);
       const cached = skillsByPrIdRef.current;
@@ -1724,13 +1775,16 @@ export function useReviewHub() {
         skillsByPrIdRef.current = nextMap;
         setSkillsByPrId(nextMap);
       }
-      if (patch.defaultReviewSkill !== undefined) {
-        const updatedDefault = normalizeReviewSkill(updated.defaultReviewSkill);
+      if (patch.defaultReviewSkill !== undefined || patch.repoReviewSkill !== undefined) {
         const currentOverrides = reviewSkillOverrideByPrIdRef.current;
         let changed = false;
         const cleanedOverrides: Record<string, ReviewSkillSelection> = {};
         for (const [prId, selection] of Object.entries(currentOverrides)) {
-          if (!selection || reviewSkillEquals(selection, updatedDefault)) {
+          const repoKey = getRepoSkillKeyFromPrId(prId);
+          const effectiveDef = normalizeReviewSkill(
+            resolveConfiguredReviewSkill(updated, repoKey) ?? AUTO_REVIEW_SKILL,
+          );
+          if (!selection || reviewSkillEquals(selection, effectiveDef)) {
             changed = true;
           } else {
             cleanedOverrides[prId] = selection;
@@ -1744,21 +1798,41 @@ export function useReviewHub() {
       if (selectedRefCurrent.current) {
         void ensureTargetSkillsLoaded({ refresh: true });
       }
-      showToast('Updated review skills configuration');
+      showToast(opts?.toastMessage ?? 'Updated review skills configuration');
       return updated;
     },
     [ensureTargetSkillsLoaded, showToast],
   );
 
-  const handleSetGlobalDefaultSkill = useCallback(
-    async (next: ReviewSkillSelection) => {
+  const handleSaveRepoReviewSkill = useCallback(
+    async (
+      repoKey: string,
+      repoLabel: string,
+      skill: ReviewSkillSelection | null,
+    ) => {
+      const globalDef = normalizeReviewSkill(
+        skillsConfigRef.current?.defaultReviewSkill,
+      );
+      const normalized = skill ? normalizeReviewSkill(skill) : null;
       try {
-        await handleUpdateSkillsConfig({ defaultReviewSkill: next });
+        if (!normalized || reviewSkillEquals(normalized, globalDef)) {
+          await handleUpdateSkillsConfig(
+            { repoReviewSkill: { repoKey, skill: null } },
+            { toastMessage: `Reset skill for ${repoLabel} to global default` },
+          );
+        } else {
+          await handleUpdateSkillsConfig(
+            { repoReviewSkill: { repoKey, skill: normalized } },
+            {
+              toastMessage: `Saved "${formatSkillLabel(normalized, skillsConfigRef.current?.skills ?? [])}" for ${repoLabel}`,
+            },
+          );
+        }
       } catch (err) {
         showToast(
           err instanceof Error
             ? err.message
-            : 'Failed to save default review skill',
+            : 'Failed to save repo review skill',
         );
       }
     },
@@ -1773,9 +1847,14 @@ export function useReviewHub() {
     const cur = selectedRefCurrent.current;
     if (!cur) return;
     const normalized = normalizeReviewSkill(next);
-    const globalDef = normalizeReviewSkill(skillsConfigRef.current?.defaultReviewSkill);
+    const effectiveDef = normalizeReviewSkill(
+      resolveConfiguredReviewSkill(
+        skillsConfigRef.current ?? {},
+        getTargetRepoSkillKey(cur),
+      ) ?? AUTO_REVIEW_SKILL,
+    );
     const updatedMap = { ...reviewSkillOverrideByPrIdRef.current };
-    if (reviewSkillEquals(normalized, globalDef)) {
+    if (reviewSkillEquals(normalized, effectiveDef)) {
       delete updatedMap[cur.prId];
     } else {
       updatedMap[cur.prId] = normalized;
@@ -1847,7 +1926,10 @@ export function useReviewHub() {
             reviewFocusByPrIdRef.current[targetPrId]?.trim() || undefined;
           const reviewSkill = normalizeReviewSkill(
             reviewSkillOverrideByPrIdRef.current[targetPrId] ??
-              skillsConfigRef.current?.defaultReviewSkill ??
+              resolveConfiguredReviewSkill(
+                skillsConfigRef.current ?? {},
+                getTargetRepoSkillKey(target),
+              ) ??
               AUTO_REVIEW_SKILL,
           );
           const started =
@@ -1952,7 +2034,10 @@ export function useReviewHub() {
           reviewFocusByPrIdRef.current[targetPrId]?.trim() || undefined;
         const reviewSkill = normalizeReviewSkill(
           reviewSkillOverrideByPrIdRef.current[targetPrId] ??
-            skillsConfigRef.current?.defaultReviewSkill ??
+            resolveConfiguredReviewSkill(
+              skillsConfigRef.current ?? {},
+              getTargetRepoSkillKey(target),
+            ) ??
             AUTO_REVIEW_SKILL,
         );
         const started =
@@ -2761,8 +2846,12 @@ export function useReviewHub() {
     skillsLoading,
     loadSkillsConfig,
     handleUpdateSkillsConfig,
-    handleSetGlobalDefaultSkill,
+    handleSaveRepoReviewSkill,
+    repoReviewSkills,
     globalDefaultReviewSkill,
+    savedRepoReviewSkill,
+    activeRepoLabel,
+    localRepoNamesByKey,
     defaultSkillLabel,
     activeReviewSkill,
     handleChangeReviewSkill,

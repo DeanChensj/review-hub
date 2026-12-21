@@ -7,7 +7,9 @@ import {
   Check,
   ChevronRight,
   FileCode2,
+  FolderOpen,
   FolderPlus,
+  GitBranch,
   RefreshCw,
   Sparkles,
   Trash2,
@@ -23,17 +25,20 @@ import {
 
 interface ReviewSkillsModalProps {
   skillsConfig: SkillsResponse | null;
+  localRepoNamesByKey?: Record<string, string>;
   loading: boolean;
   onRefresh: () => Promise<void>;
   onSaveConfig: (patch: {
     defaultReviewSkill?: ReviewSkillSelection;
     extraSkillDirs?: string[];
+    repoReviewSkill?: { repoKey: string; skill: ReviewSkillSelection | null };
   }) => Promise<SkillsResponse>;
   onClose: () => void;
 }
 
 export const ReviewSkillsModal: React.FC<ReviewSkillsModalProps> = ({
   skillsConfig,
+  localRepoNamesByKey,
   loading,
   onRefresh,
   onSaveConfig,
@@ -48,6 +53,13 @@ export const ReviewSkillsModal: React.FC<ReviewSkillsModalProps> = ({
     [skillsConfig?.defaultReviewSkill],
   );
   const extraSkillDirs = skillsConfig?.extraSkillDirs ?? [];
+  const repoOverrideEntries = useMemo(
+    () =>
+      Object.entries(skillsConfig?.repoReviewSkills ?? {}).sort(([a], [b]) =>
+        a.localeCompare(b),
+      ),
+    [skillsConfig?.repoReviewSkills],
+  );
   const localSkills = useMemo(
     () => (skillsConfig?.skills ?? []).filter((s) => s.source === 'local'),
     [skillsConfig?.skills],
@@ -81,6 +93,7 @@ export const ReviewSkillsModal: React.FC<ReviewSkillsModalProps> = ({
   const runSave = async (patch: {
     defaultReviewSkill?: ReviewSkillSelection;
     extraSkillDirs?: string[];
+    repoReviewSkill?: { repoKey: string; skill: ReviewSkillSelection | null };
   }): Promise<boolean> => {
     setSaving(true);
     setError(null);
@@ -342,7 +355,72 @@ export const ReviewSkillsModal: React.FC<ReviewSkillsModalProps> = ({
             )}
           </section>
 
-          {/* 2. Local Skill Paths */}
+          {/* 2. Per-Repo Overrides */}
+          {repoOverrideEntries.length > 0 && (
+            <section className="space-y-2 border-t border-[var(--rh-border)] pt-4">
+              <div className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
+                Per-Repo Overrides
+              </div>
+              <div className="space-y-1.5">
+                {repoOverrideEntries.map(([repoKey, selection]) => {
+                  const isLocal = repoKey.startsWith('local:');
+                  const displayName = localRepoNamesByKey?.[repoKey] ?? repoKey;
+                  const skillLabel = formatSkillLabel(selection, localSkills);
+                  return (
+                    <div
+                      key={repoKey}
+                      className="flex items-center justify-between gap-2.5 rounded-lg border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-2"
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-2">
+                        {isLocal ? (
+                          <FolderOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                        ) : (
+                          <GitBranch className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              title={repoKey}
+                              className="truncate text-xs font-medium text-[var(--rh-text)]"
+                            >
+                              {displayName}
+                            </span>
+                            <span className="shrink-0 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--rh-text-secondary)]">
+                              {skillLabel}
+                            </span>
+                          </div>
+                          {selection.mode === 'skill' && (
+                            <div
+                              title={selection.path}
+                              className="mt-0.5 truncate font-mono text-[10.5px] leading-tight text-[var(--rh-muted)]"
+                            >
+                              [{selection.source}] {selection.path}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        title="Reset to global default"
+                        aria-label={`Clear saved skill for ${displayName}`}
+                        onClick={() =>
+                          void runSave({
+                            repoReviewSkill: { repoKey, skill: null },
+                          })
+                        }
+                        className="shrink-0 rounded p-1 text-[var(--rh-muted)] transition hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 3. Local Skill Paths */}
           <section className="space-y-2 border-t border-[var(--rh-border)] pt-4">
             <div className="flex items-center justify-between gap-2">
               <div className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">

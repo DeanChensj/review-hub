@@ -1,3 +1,9 @@
+import {
+  makeLocalRepoSkillKey,
+  makePrRepoSkillKey,
+  normalizeRepoSkillKey,
+  resolveConfiguredReviewSkill,
+} from '@review-hub/shared';
 import { describe, expect, it } from 'vitest';
 import {
   formatAutoSkillSummary,
@@ -256,5 +262,41 @@ describe('review-skill helpers', () => {
       existing[0],
       fresh[0],
     ]);
+  });
+
+  it('normalizes repo skill keys and resolves per-repo precedence over global default', () => {
+    expect(makePrRepoSkillKey('Acme', 'Payments-API')).toBe('acme/payments-api');
+    expect(makeLocalRepoSkillKey('A1B2C3D4E5F6')).toBe('local:a1b2c3d4e5f6');
+    expect(normalizeRepoSkillKey('  Acme/App  ')).toBe('acme/app');
+    expect(normalizeRepoSkillKey('LOCAL:0123456789AB')).toBe('local:0123456789ab');
+    expect(normalizeRepoSkillKey('../bad/repo')).toBeNull();
+    expect(normalizeRepoSkillKey('local:not-hex')).toBeNull();
+    expect(normalizeRepoSkillKey('missing-slash')).toBeNull();
+
+    const globalDefault = { mode: 'builtin' as const };
+    const repoSkill = {
+      mode: 'skill' as const,
+      source: 'repo' as const,
+      path: '.claude/skills/api-review/SKILL.md',
+    };
+    const localRepoSkill = {
+      mode: 'skill' as const,
+      source: 'local' as const,
+      path: '~/skills/local-check/SKILL.md',
+    };
+    const config = {
+      defaultReviewSkill: globalDefault,
+      repoReviewSkills: {
+        'Acme/Payments-API': repoSkill,
+        'local:0123456789ab': localRepoSkill,
+      },
+    };
+
+    expect(resolveConfiguredReviewSkill(config, 'acme/payments-api')).toEqual(repoSkill);
+    expect(resolveConfiguredReviewSkill(config, 'ACME/PAYMENTS-API')).toEqual(repoSkill);
+    expect(resolveConfiguredReviewSkill(config, 'local:0123456789ab')).toEqual(localRepoSkill);
+    expect(resolveConfiguredReviewSkill(config, 'acme/other-repo')).toEqual(globalDefault);
+    expect(resolveConfiguredReviewSkill(config, 'invalid!')).toEqual(globalDefault);
+    expect(resolveConfiguredReviewSkill({}, 'acme/other-repo')).toBeUndefined();
   });
 });

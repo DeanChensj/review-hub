@@ -534,6 +534,9 @@ export const ReviewHubConfigSchema = z.object({
   discoverLocalContext: z.boolean().optional(),
   extraSkillDirs: z.array(z.string().trim().min(1)).optional(),
   defaultReviewSkill: ReviewSkillSelectionSchema.optional(),
+  repoReviewSkills: z
+    .record(z.string().trim().min(1), ReviewSkillSelectionSchema)
+    .optional(),
   minConfidence: z.number().int().min(0).max(100).optional(),
 });
 export type ReviewHubConfig = z.infer<typeof ReviewHubConfigSchema>;
@@ -576,6 +579,43 @@ export const LocalWorkspaceTargetSchema = z.object({
   updatedAt: z.string(),
 });
 export type LocalWorkspaceTarget = z.infer<typeof LocalWorkspaceTargetSchema>;
+
+export const REPO_SKILL_KEY_REGEX =
+  /^(?:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+|local:[0-9a-f]{12})$/i;
+
+export function normalizeRepoSkillKey(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!REPO_SKILL_KEY_REGEX.test(trimmed)) {
+    return null;
+  }
+  return trimmed.toLowerCase();
+}
+
+export function makePrRepoSkillKey(owner: string, repo: string): string {
+  return `${owner}/${repo}`.toLowerCase();
+}
+
+export function makeLocalRepoSkillKey(workspaceId: string): string {
+  return `local:${workspaceId.toLowerCase()}`;
+}
+
+export function resolveConfiguredReviewSkill(
+  config: Pick<ReviewHubConfig, 'defaultReviewSkill' | 'repoReviewSkills'>,
+  repoKey?: string | null,
+): ReviewSkillSelection | undefined {
+  if (repoKey && config.repoReviewSkills) {
+    const normalizedKey = normalizeRepoSkillKey(repoKey);
+    if (normalizedKey) {
+      const direct = config.repoReviewSkills[normalizedKey];
+      if (direct) return direct;
+      const lowerMatch = Object.entries(config.repoReviewSkills).find(
+        ([k]) => k.toLowerCase() === normalizedKey,
+      );
+      if (lowerMatch) return lowerMatch[1];
+    }
+  }
+  return config.defaultReviewSkill;
+}
 
 export function isLocalTargetId(id: string): boolean {
   return id.startsWith('local:');
