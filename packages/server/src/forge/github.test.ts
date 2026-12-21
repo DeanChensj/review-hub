@@ -825,20 +825,6 @@ describe('GitHubForgeProvider', () => {
             }),
           );
         }
-        if (q.includes('author:@me')) {
-          return new Response(
-            JSON.stringify({
-              data: {
-                viewer: { login: 'deanchen' },
-                search: {
-                  nodes: [
-                    makeNode('unwatched-org', 'sdk', 77, '2026-12-18T11:00:00Z'),
-                  ],
-                },
-              },
-            }),
-          );
-        }
         if (q.includes('user:@me')) {
           return new Response(
             JSON.stringify({
@@ -849,6 +835,20 @@ describe('GitHubForgeProvider', () => {
                     // Duplicate overlapping PR + unrequested personal repo PR
                     makeNode('org', 'shared', 10, '2026-12-17T10:00:00Z'),
                     makeNode('deanchen', 'side-project', 3, '2026-12-18T12:00:00Z'),
+                  ],
+                },
+              },
+            }),
+          );
+        }
+        if (q.includes('author:@me')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'deanchen' },
+                search: {
+                  nodes: [
+                    makeNode('unwatched-org', 'sdk', 77, '2026-12-18T11:00:00Z'),
                   ],
                 },
               },
@@ -898,7 +898,14 @@ describe('GitHubForgeProvider', () => {
     ]);
 
     queries.length = 0;
-    await provider.listReviewRequests({ scope: 'requested' });
+    const requestedPrs = await provider.listReviewRequests({
+      scope: 'requested',
+      watchedRepos: ['oss/upstream'],
+    });
+    expect(requestedPrs.map((p) => p.id)).toEqual([
+      'github:deanchen/side-project#3',
+      'github:org/shared#10',
+    ]);
     await provider.listReviewRequests({
       scope: 'my_repos',
       watchedRepos: ['oss/upstream'],
@@ -906,6 +913,7 @@ describe('GitHubForgeProvider', () => {
     await provider.listReviewRequests({ scope: 'authored' });
     expect(queries).toEqual([
       'is:pr is:open review-requested:@me archived:false sort:updated-desc',
+      'is:pr is:open user:@me -author:@me archived:false sort:updated-desc',
       'is:pr is:open user:@me archived:false sort:updated-desc',
       'is:pr is:open repo:oss/upstream archived:false sort:updated-desc',
       'is:pr is:open author:@me archived:false sort:updated-desc',
@@ -1538,7 +1546,7 @@ describe('GitHubForgeProvider', () => {
     // Exact 30 items with limit=30 -> hasMore must be FALSE (no false truncation!)
     const exact30 = createPaginatedProvider(30);
     const pageExact = await exact30.provider.listReviewRequestsPage({
-      scope: 'requested',
+      scope: 'authored',
       limit: 30,
     });
     expect(pageExact.prs).toHaveLength(30);
@@ -1548,7 +1556,7 @@ describe('GitHubForgeProvider', () => {
     // 31 items with limit=30 -> stops at 1 page, hasMore === true
     const over30 = createPaginatedProvider(31);
     const pageOver = await over30.provider.listReviewRequestsPage({
-      scope: 'requested',
+      scope: 'authored',
       limit: 30,
     });
     expect(pageOver.prs).toHaveLength(30);
@@ -1558,7 +1566,7 @@ describe('GitHubForgeProvider', () => {
     // 120 items with limit=120 -> fetches 2 pages (100 + 20), hasMore === false
     const twoPages = createPaginatedProvider(120);
     const page120 = await twoPages.provider.listReviewRequestsPage({
-      scope: 'requested',
+      scope: 'authored',
       limit: 120,
     });
     expect(page120.prs).toHaveLength(120);
@@ -1571,7 +1579,7 @@ describe('GitHubForgeProvider', () => {
     // 350 items with limit=250 -> fetches 3 pages (100 + 100 + 50), hasMore === true
     const threePages = createPaginatedProvider(350);
     const page250 = await threePages.provider.listReviewRequestsPage({
-      scope: 'requested',
+      scope: 'authored',
       limit: 250,
     });
     expect(page250.prs).toHaveLength(250);
@@ -1730,6 +1738,174 @@ describe('GitHubForgeProvider', () => {
       (p) => `${p.owner}/${p.repo}`.toLowerCase() === 'noisy/monorepo',
     );
     expect(noisyInMyRepos.map((p) => p.number)).toEqual([1, 2]);
+  });
+
+  it('uses two-tier merging for scope=requested with personal repos, excluding watchedRepos and viewer-authored PRs', async () => {
+    const queries: string[] = [];
+    const makePrNode = (
+      owner: string,
+      repo: string,
+      number: number,
+      updatedAt: string,
+      author = 'contributor',
+    ) => ({
+      id: `PR_${owner}_${repo}_${number}`,
+      number,
+      title: `${owner}/${repo}#${number}`,
+      url: `https://github.com/${owner}/${repo}/pull/${number}`,
+      state: 'OPEN',
+      isDraft: false,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt,
+      baseRefName: 'main',
+      headRefName: `feat/${number}`,
+      baseRefOid: 'aaaa111',
+      headRefOid: 'bbbb222',
+      additions: 5,
+      deletions: 2,
+      changedFiles: 1,
+      author: { login: author },
+      repository: { name: repo, owner: { login: owner } },
+      labels: { nodes: [] },
+      latestReviews: { nodes: [] },
+      pendingReviews: { nodes: [] },
+      commits: { nodes: [] },
+    });
+
+    const requestedOld = makePrNode(
+      'org',
+      'needs-review',
+      42,
+      '2026-12-10T09:00:00Z',
+    );
+    const noisyPersonal = Array.from({ length: 10 }, (_, i) =>
+      makePrNode(
+        'deanchen',
+        'noisy-app',
+        i + 1,
+        new Date(Date.UTC(2026, 11, 20, 12, 0, 0) - i * 60_000).toISOString(),
+      ),
+    );
+    const quietPersonal1 = makePrNode(
+      'deanchen',
+      'quiet-lib',
+      3,
+      '2026-12-15T12:00:00Z',
+    );
+    const quietPersonal2 = makePrNode(
+      'deanchen',
+      'quiet-cli',
+      4,
+      '2026-12-14T12:00:00Z',
+    );
+    const selfAuthoredLeak = makePrNode(
+      'deanchen',
+      'quiet-self',
+      9,
+      '2026-12-21T00:00:00Z',
+      'DeanChen', // mixed case tests case-insensitive exclusion
+    );
+    const watchedOrgPr = makePrNode(
+      'oss',
+      'upstream',
+      88,
+      '2026-12-21T01:00:00Z',
+    );
+
+    const createProvider = (tier2Overflow: boolean) =>
+      new GitHubForgeProvider({
+        token: 'tok',
+        fetchFn: makeMockFetch(async (_url, init) => {
+          const body = JSON.parse(String(init?.body)) as RecordedGqlCall;
+          const q = String(body.variables.query ?? '');
+          queries.push(q);
+
+          let dataset: ReturnType<typeof makePrNode>[] = [];
+          if (q.includes('review-requested:@me')) {
+            dataset = [requestedOld];
+          } else if (q.includes('user:@me -author:@me')) {
+            dataset = tier2Overflow
+              ? [
+                  requestedOld, // duplicate of Tier 1
+                  selfAuthoredLeak,
+                  ...noisyPersonal,
+                  quietPersonal1,
+                  quietPersonal2,
+                ]
+              : [
+                  requestedOld, // duplicate of Tier 1
+                  selfAuthoredLeak,
+                  quietPersonal1,
+                  quietPersonal2,
+                ];
+          } else if (q.includes('repo:oss/upstream')) {
+            dataset = [watchedOrgPr];
+          }
+
+          return new Response(
+            JSON.stringify({
+              data: {
+                viewer: { login: 'deanchen' },
+                search: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: dataset,
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }),
+      });
+
+    // Overflowing case: Tier 1 survives, round-robin balances personal repos,
+    // duplicates & viewer-authored PRs & watchedRepos are excluded, hasMore === true
+    const overflowProvider = createProvider(true);
+    const overflowPage = await overflowProvider.listReviewRequestsPage({
+      scope: 'requested',
+      watchedRepos: ['oss/upstream'],
+      limit: 5,
+    });
+
+    expect(queries).toEqual([
+      'is:pr is:open review-requested:@me archived:false sort:updated-desc',
+      'is:pr is:open user:@me -author:@me archived:false sort:updated-desc',
+    ]);
+    expect(overflowPage.prs).toHaveLength(5);
+    expect(overflowPage.hasMore).toBe(true);
+    const overflowIds = overflowPage.prs.map((p) => p.id);
+    // Tier 1 old review request survives + deduplicated
+    expect(overflowIds.filter((id) => id === 'github:org/needs-review#42')).toHaveLength(1);
+    // Both quiet personal repos survive alongside 2 newest noisy PRs
+    expect(overflowIds).toContain('github:deanchen/quiet-lib#3');
+    expect(overflowIds).toContain('github:deanchen/quiet-cli#4');
+    expect(
+      overflowPage.prs
+        .filter((p) => p.repo === 'noisy-app')
+        .map((p) => p.number),
+    ).toEqual([1, 2]);
+    // Viewer-authored leak & watchedRepos excluded
+    expect(overflowIds).not.toContain('github:deanchen/quiet-self#9');
+    expect(overflowIds).not.toContain('github:oss/upstream#88');
+    // Final output sorted newest updatedAt first
+    for (let i = 1; i < overflowPage.prs.length; i += 1) {
+      expect(Date.parse(overflowPage.prs[i - 1]!.updatedAt)).toBeGreaterThanOrEqual(
+        Date.parse(overflowPage.prs[i]!.updatedAt),
+      );
+    }
+
+    // Non-overflowing case: hasMore === false (even with duplicate + viewer-authored PR in Tier 2)
+    const exactProvider = createProvider(false);
+    const exactPage = await exactProvider.listReviewRequestsPage({
+      scope: 'requested',
+      watchedRepos: ['oss/upstream'],
+      limit: 3,
+    });
+    expect(exactPage.hasMore).toBe(false);
+    expect(exactPage.prs.map((p) => p.id)).toEqual([
+      'github:deanchen/quiet-lib#3',
+      'github:deanchen/quiet-cli#4',
+      'github:org/needs-review#42',
+    ]);
   });
 
   it('paginates PR detail checks, latestReviews, pendingReviews, and reviewThreads + comments', async () => {
@@ -2614,7 +2790,7 @@ describe('GitHubForgeProvider', () => {
 
     // 1. Stuck cursor in searchPullRequests must stop and report hasMore: false
     const stuckPage = await provider.listReviewRequestsPage({
-      scope: 'requested',
+      scope: 'authored',
       limit: 30,
     });
     expect(searchPageCalls).toBe(2);
