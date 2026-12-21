@@ -45,7 +45,7 @@ import {
   DiscoverRepoRulesResult,
   toReviewContextSources,
 } from './rules.js';
-import { findLinkedRepoPath, WorktreeManager } from './worktree.js';
+import { resolveLocalRepoPathForPr, WorktreeManager } from './worktree.js';
 
 export interface DeltaStatus {
   available: boolean;
@@ -399,17 +399,19 @@ export class DeltaVerifier {
       );
     }
 
+    const localRepoPath = await resolveLocalRepoPathForPr(
+      this.config.linkedRepos,
+      this.config.localRepos,
+      opts.owner,
+      opts.repo,
+      this.userHomeDir,
+    );
     const wt = await this.worktrees.ensurePrWorktree({
       owner: opts.owner,
       repo: opts.repo,
       prNumber: opts.number,
       headSha: pr.headSha,
-      localRepoPath: findLinkedRepoPath(
-        this.config.linkedRepos,
-        opts.owner,
-        opts.repo,
-        this.userHomeDir,
-      ),
+      localRepoPath,
     });
 
     const configuredReviewSkill = resolveConfiguredReviewSkill(
@@ -609,6 +611,7 @@ export class DeltaVerifier {
       parsed.walkthroughMarkdown || fullText,
     );
 
+    const allWarnings = [...warnings, ...parsed.warnings];
     const updatedSession =
       this.store.updateSession(session.id, {
         ...(resolvedModel ? { model: resolvedModel } : {}),
@@ -621,6 +624,12 @@ export class DeltaVerifier {
         actionPlan: parsed.actionPlan,
         toolTrace,
         contextSources,
+        ...(allWarnings.length > 0 ? { warnings: allWarnings } : {}),
+        ...(parsed.filteredLowConfidenceCount &&
+        parsed.filteredLowConfidenceCount > 0
+          ? { filteredLowConfidenceCount: parsed.filteredLowConfidenceCount }
+          : {}),
+        ...(fallbackToFullDiff ? { fallbackToFullDiff: true } : {}),
       }) ?? session;
 
     let drafts = this.store.listDraftsByPr(pr.id);
@@ -663,7 +672,7 @@ export class DeltaVerifier {
       drafts,
       resolveThreadIds: parsed.actionPlan?.resolve_thread_ids ?? [],
       rules,
-      warnings: [...warnings, ...parsed.warnings],
+      warnings: allWarnings,
     };
   }
 
@@ -897,6 +906,7 @@ export class DeltaVerifier {
       parsed.walkthroughMarkdown || fullText,
     );
 
+    const allWarnings = [...warnings, ...parsed.warnings];
     const updatedSession =
       this.store.updateSession(session.id, {
         ...(resolvedModel ? { model: resolvedModel } : {}),
@@ -909,6 +919,11 @@ export class DeltaVerifier {
         actionPlan: parsed.actionPlan,
         toolTrace,
         contextSources,
+        ...(allWarnings.length > 0 ? { warnings: allWarnings } : {}),
+        ...(parsed.filteredLowConfidenceCount &&
+        parsed.filteredLowConfidenceCount > 0
+          ? { filteredLowConfidenceCount: parsed.filteredLowConfidenceCount }
+          : {}),
       }) ?? session;
 
     let drafts = this.store.listDraftsByPr(target.id);
@@ -949,7 +964,7 @@ export class DeltaVerifier {
       actionPlan: parsed.actionPlan,
       drafts,
       rules,
-      warnings: [...warnings, ...parsed.warnings],
+      warnings: allWarnings,
     };
   }
 }

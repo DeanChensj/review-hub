@@ -99,14 +99,17 @@ import {
   resolveScopeAfterWatchRepo,
 } from '../lib/inbox-view.js';
 import {
+  appendCrossCheckStreamingActivity,
   applyBatchProgressEvent,
   applyBatchProgressToPrJob,
+  applyCrossCheckProgressEvent,
   BatchProgressState,
   createEmptyPrJobState,
   deriveJobStatusByPrId,
   hydrateJobsFromActiveList,
   PrJobState,
   reconcileJobsWithActiveList,
+  resolveEffectiveCrossCheckResult,
   updatePrJob,
 } from '../lib/job-state.js';
 import type { RawTraceInput } from '../lib/tool-trace.js';
@@ -290,6 +293,12 @@ export function useReviewHub() {
   const [diffQuotes, setDiffQuotes] = useState<DiffQuote[]>([]);
   const [diffJumpTarget, setDiffJumpTarget] = useState<DiffJumpTarget | null>(null);
 
+  const [savedDefaultHarness, setSavedDefaultHarness] = useState<string | null>(
+    null,
+  );
+  const [savedDefaultModels, setSavedDefaultModels] = useState<
+    Record<string, string>
+  >({});
   const [selectedHarnessId, setSelectedHarnessId] = useState<string>(() => {
     try {
       const saved = localStorage.getItem('rh-harness-id')?.trim();
@@ -304,12 +313,6 @@ export function useReviewHub() {
     const trimmed = harnessId.trim();
     if (!trimmed) return;
     setSelectedHarnessId(trimmed);
-    try {
-      localStorage.setItem('rh-harness-id', trimmed);
-    } catch {
-      // Ignore storage quota errors
-    }
-    void updateConfigDefaults({ defaultHarness: trimmed }).catch(() => {});
   }, []);
   const [selectedModelByHarness, setSelectedModelByHarness] = useState<
     Record<string, string>
@@ -352,6 +355,7 @@ export function useReviewHub() {
   const jobsByPrIdRef = useRef<Record<string, PrJobState>>(jobsByPrId);
   jobsByPrIdRef.current = jobsByPrId;
   const sessionIdToPrIdRef = useRef<Map<string, string>>(new Map());
+  const sessionIdToHarnessIdRef = useRef<Map<string, string>>(new Map());
   const cancelledJobIdsRef = useRef<Set<string>>(new Set());
   const cancelledSessionIdsRef = useRef<Set<string>>(new Set());
   const wasDisconnectedRef = useRef(false);
@@ -688,17 +692,6 @@ export function useReviewHub() {
     localStorage.setItem('rh-inbox-scope', inboxScope);
   }, [inboxScope]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(
-        'rh-harness-models',
-        JSON.stringify(selectedModelByHarness),
-      );
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [selectedModelByHarness]);
-
   const loadHarnessModels = useCallback(
     async (harnessId: string, opts: { refresh?: boolean } = {}) => {
       if (!harnessId) return;
@@ -738,10 +731,6 @@ export function useReviewHub() {
         }
         return { ...prev, [selectedHarnessId]: trimmed };
       });
-      const trimmed = modelId.trim();
-      void updateConfigDefaults({
-        defaultModels: { [selectedHarnessId]: trimmed || null },
-      }).catch(() => {});
     },
     [selectedHarnessId],
   );
@@ -783,27 +772,27 @@ export function useReviewHub() {
           jobsByPrIdRef.current = hydrated;
           setJobsByPrId(hydrated);
         }
+        const nextSavedModels: Record<string, string> = {};
         if (h.config.defaultModels !== undefined) {
-          const nextModels: Record<string, string> = {};
           for (const [k, v] of Object.entries(h.config.defaultModels)) {
             if (typeof v === 'string' && v.trim()) {
-              nextModels[k] = v.trim();
+              nextSavedModels[k] = v.trim();
             }
           }
-          setSelectedModelByHarness(nextModels);
         }
+        setSavedDefaultModels(nextSavedModels);
+        setSelectedModelByHarness(nextSavedModels);
+        const configuredDefaultHarness = h.config.defaultHarness?.trim() || null;
+        setSavedDefaultHarness(configuredDefaultHarness);
         const preferredId = selectedHarnessIdRef.current;
         const firstAvail =
-          h.harnesses.find((x) => x.id === h.config.defaultHarness && x.available) ??
+          h.harnesses.find(
+            (x) => x.id === configuredDefaultHarness && x.available,
+          ) ??
           h.harnesses.find((x) => x.id === preferredId && x.available) ??
           h.harnesses.find((x) => x.available);
         if (firstAvail) {
           setSelectedHarnessId(firstAvail.id);
-          try {
-            localStorage.setItem('rh-harness-id', firstAvail.id);
-          } catch {
-            // Ignore storage quota errors
-          }
         }
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err));
@@ -870,6 +859,7 @@ export function useReviewHub() {
 
         if (ev.type === 'session_started') {
           sessionIdToPrIdRef.current.set(ev.sessionId, ev.prId);
+          sessionIdToHarnessIdRef.current.set(ev.sessionId, ev.harnessId);
           patchPrJob(ev.prId, (prev) => {
             if (prev.crossCheckRunning) return prev;
             return {
@@ -895,15 +885,34 @@ export function useReviewHub() {
           }
         } else if (ev.type === 'text_delta') {
           const prId = resolvePrIdForSession(ev.sessionId);
-          if (prId && jobsByPrIdRef.current[prId]?.sessionId === ev.sessionId) {
-            patchPrJob(prId, (prev) => ({
-              ...prev,
-              streamingText: prev.streamingText + ev.delta,
-            }));
+          const job = prId ? jobsByPrIdRef.current[prId] : undefined;
+          if (prId && job) {
+            if (job.crossCheckRunning) {
+              const harnessId = sessionIdToHarnessIdRef.current.get(ev.sessionId);
+              patchPrJob(prId, (prev) =>
+                appendCrossCheckStreamingActivity(prev, harnessId),
+              );
+            } else if (job.sessionId === ev.sessionId) {
+              patchPrJob(prId, (prev) => ({
+                ...prev,
+                streamingText: prev.streamingText + ev.delta,
+              }));
+            }
           }
         } else if (ev.type === 'tool_call') {
           const prId = resolvePrIdForSession(ev.sessionId);
-          if (prId && jobsByPrIdRef.current[prId]?.sessionId === ev.sessionId) {
+          const job = prId ? jobsByPrIdRef.current[prId] : undefined;
+          if (
+            prId &&
+            job &&
+            (job.sessionId === ev.sessionId || job.crossCheckRunning)
+          ) {
+            const harnessId = job.crossCheckRunning
+              ? sessionIdToHarnessIdRef.current.get(ev.sessionId)
+              : undefined;
+            const label = harnessId
+              ? `${harnessId} · ${ev.toolName}`
+              : ev.toolName;
             patchPrJob(prId, (prev) => ({
               ...prev,
               liveActivity: [
@@ -911,7 +920,7 @@ export function useReviewHub() {
                 {
                   id: `${Date.now()}-${Math.random()}`,
                   kind: 'tool',
-                  label: ev.toolName,
+                  label,
                   detail: ev.inputSummary,
                 },
               ],
@@ -919,7 +928,18 @@ export function useReviewHub() {
           }
         } else if (ev.type === 'permission_request') {
           const prId = resolvePrIdForSession(ev.sessionId);
-          if (prId && jobsByPrIdRef.current[prId]?.sessionId === ev.sessionId) {
+          const job = prId ? jobsByPrIdRef.current[prId] : undefined;
+          if (
+            prId &&
+            job &&
+            (job.sessionId === ev.sessionId || job.crossCheckRunning)
+          ) {
+            const harnessId = job.crossCheckRunning
+              ? sessionIdToHarnessIdRef.current.get(ev.sessionId)
+              : undefined;
+            const toolLabel = harnessId
+              ? `${harnessId} · ${ev.toolName}`
+              : ev.toolName;
             patchPrJob(prId, (prev) => ({
               ...prev,
               liveActivity: [
@@ -927,7 +947,7 @@ export function useReviewHub() {
                 {
                   id: `${Date.now()}-${Math.random()}`,
                   kind: 'perm',
-                  label: `${ev.granted ? 'ALLOW' : 'DENY'} ${ev.toolName}`,
+                  label: `${ev.granted ? 'ALLOW' : 'DENY'} ${toolLabel}`,
                   granted: ev.granted,
                   detail: ev.reason,
                 },
@@ -941,6 +961,7 @@ export function useReviewHub() {
             return;
           }
           const wasChat = Boolean(prevJob?.isChatRunning);
+          const isFullReview = !wasChat && ev.session.mode === 'full';
           const finishedText = stripActionPlanFence(prevJob?.streamingText ?? '');
           const isCurrentPr = Boolean(curPr && curPr.prId === prId);
           const fallbackAnswer = finishedText || ev.session.summary?.trim() || '';
@@ -956,6 +977,13 @@ export function useReviewHub() {
             model: null,
             streamingText: '',
             lastError: null,
+            ...(isFullReview
+              ? {
+                  crossCheckResult: null,
+                  crossCheckProgress: {},
+                  crossCheckMessages: {},
+                }
+              : {}),
             pendingChatQuestion:
               isCurrentPr && wasChat && fallbackAnswer
                 ? prev.pendingChatQuestion
@@ -970,7 +998,15 @@ export function useReviewHub() {
               const prevId = isLocalBundle(prev) ? prev.target.id : prev.pr.id;
               if (prevId !== prId) return prev;
               const remaining = prev.sessions.filter((s) => s.id !== ev.session.id);
-              return { ...prev, sessions: [ev.session, ...remaining] };
+              const nextLocalState =
+                isFullReview && prev.localState
+                  ? { ...prev.localState, crossCheckResult: null }
+                  : prev.localState;
+              return {
+                ...prev,
+                localState: nextLocalState,
+                sessions: [ev.session, ...remaining],
+              };
             });
             if (wasChat && ev.session.mode !== 'chat') {
               showToast('Review report updated with follow-up');
@@ -992,13 +1028,7 @@ export function useReviewHub() {
             void loadInboxRef.current();
           }
         } else if (ev.type === 'crosscheck_progress') {
-          patchPrJob(ev.prId, (prev) => ({
-            ...prev,
-            crossCheckProgress: {
-              ...prev.crossCheckProgress,
-              [ev.harnessId]: ev.status,
-            },
-          }));
+          patchPrJob(ev.prId, (prev) => applyCrossCheckProgressEvent(prev, ev));
         } else if (ev.type === 'crosscheck_completed') {
           patchPrJob(ev.prId, (prev) => ({
             ...prev,
@@ -1286,7 +1316,18 @@ export function useReviewHub() {
     () => currentJob?.crossCheckProgress ?? {},
     [currentJob?.crossCheckProgress],
   );
-  const crossCheckResult = currentJob?.crossCheckResult ?? null;
+  const crossCheckMessages = useMemo(
+    () => currentJob?.crossCheckMessages ?? {},
+    [currentJob?.crossCheckMessages],
+  );
+  const crossCheckResult = useMemo(
+    () =>
+      resolveEffectiveCrossCheckResult({
+        currentJob,
+        persistedResult: bundle?.localState?.crossCheckResult ?? null,
+      }),
+    [currentJob, bundle?.localState?.crossCheckResult],
+  );
   const streamingText = currentJob?.streamingText ?? '';
   const liveActivity = useMemo(
     () => currentJob?.liveActivity ?? [],
@@ -1364,12 +1405,52 @@ export function useReviewHub() {
         }
         return { ...prev, [activeToolbarHarnessId]: trimmed };
       });
-      const trimmed = modelId.trim();
-      void updateConfigDefaults({
-        defaultModels: { [activeToolbarHarnessId]: trimmed || null },
-      }).catch(() => {});
     },
     [activeToolbarHarnessId],
+  );
+  const handleSaveConfigDefaults = useCallback(
+    async (opts?: { harnessId?: string; model?: string }) => {
+      const targetHarness = (opts?.harnessId ?? activeToolbarHarnessId).trim();
+      if (!targetHarness) return;
+      const targetModel = (
+        opts?.model !== undefined
+          ? opts.model
+          : (selectedModelByHarness[targetHarness] ?? '')
+      ).trim();
+      try {
+        const res = await updateConfigDefaults({
+          defaultHarness: targetHarness,
+          defaultModels: { [targetHarness]: targetModel || null },
+        });
+        const nextModels: Record<string, string> = {};
+        if (res.config.defaultModels) {
+          for (const [k, v] of Object.entries(res.config.defaultModels)) {
+            if (typeof v === 'string' && v.trim()) {
+              nextModels[k] = v.trim();
+            }
+          }
+        }
+        const persistedHarness =
+          res.config.defaultHarness?.trim() || targetHarness;
+        setSavedDefaultHarness(persistedHarness);
+        setSavedDefaultModels(nextModels);
+        setHealth((prev) => (prev ? { ...prev, config: res.config } : prev));
+        try {
+          localStorage.setItem('rh-harness-id', persistedHarness);
+          localStorage.setItem('rh-harness-models', JSON.stringify(nextModels));
+        } catch {
+          // Ignore storage quota errors
+        }
+        showToast('Saved default engine & model');
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : 'Failed to save default engine & model',
+        );
+      }
+    },
+    [activeToolbarHarnessId, selectedModelByHarness, showToast],
   );
   const refreshToolbarModels = useCallback(() => {
     void loadHarnessModels(activeToolbarHarnessId, { refresh: true });
@@ -1695,7 +1776,13 @@ export function useReviewHub() {
       return persisted;
     }
     return isReviewRunning ? liveActivity : [];
-  }, [reportSession, isReviewRunning, isChatRunning, runningSessionId, liveActivity]);
+  }, [
+    reportSession,
+    isReviewRunning,
+    isChatRunning,
+    runningSessionId,
+    liveActivity,
+  ]);
 
   const handleChangeReviewFocus = useCallback((value: string) => {
     const cur = selectedRefCurrent.current;
@@ -1931,6 +2018,7 @@ export function useReviewHub() {
         pendingChatAnswer: null,
         crossCheckResult: null,
         crossCheckProgress: {},
+        crossCheckMessages: {},
         streamingText: '',
         liveActivity: [],
         lastError: null,
@@ -2064,6 +2152,9 @@ export function useReviewHub() {
         crossCheckProgress: Object.fromEntries(
           harnessIds.map((id) => [id, 'started']),
         ),
+        crossCheckMessages: {},
+        streamingText: '',
+        liveActivity: [],
         lastError: null,
       }));
       try {
@@ -2123,6 +2214,7 @@ export function useReviewHub() {
           kind: 'crosscheck',
           crossCheckRunning: false,
           crossCheckProgress: {},
+          crossCheckMessages: {},
           jobId: null,
           harnessId: null,
           model: null,
@@ -2546,6 +2638,7 @@ export function useReviewHub() {
       draftIds?: string[];
       resolveThreadIds: string[];
       replaceExistingPending?: boolean;
+      keepUnpublishedDrafts?: boolean;
     }) => {
       const curSelected = selectedRefCurrent.current;
       if (
@@ -2576,6 +2669,9 @@ export function useReviewHub() {
           expectedHeadSha: targetPr.headSha,
           ...(input.replaceExistingPending
             ? { replaceExistingPending: true }
+            : {}),
+          ...(input.keepUnpublishedDrafts
+            ? { keepUnpublishedDrafts: true }
             : {}),
         },
       );
@@ -2889,6 +2985,9 @@ export function useReviewHub() {
     selectedHarnessId,
     setSelectedHarnessId,
     handleSelectHarnessId,
+    savedDefaultHarness,
+    savedDefaultModels,
+    handleSaveConfigDefaults,
     runningHarnessId,
     runningModelLabel,
     reportSessionModelLabel,
@@ -2917,6 +3016,7 @@ export function useReviewHub() {
     pendingChatAnswer,
     crossCheckRunning,
     crossCheckProgress,
+    crossCheckMessages,
     crossCheckResult,
     streamingText,
     liveActivity,

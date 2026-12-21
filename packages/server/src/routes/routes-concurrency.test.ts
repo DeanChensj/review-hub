@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { LocalWorkspaceTarget, PullRequestDiff, ReviewHubConfig, StreamEvent } from '@review-hub/shared';
+import type { CrossCheckResult, LocalWorkspaceTarget, PullRequestDiff, ReviewHubConfig, StreamEvent } from '@review-hub/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../config.js';
 import type { DeltaVerifier } from '../core/delta.js';
@@ -1225,5 +1225,344 @@ describe('route concurrency, locking, and cancellation', () => {
       watchedRepos: fiftyRepos,
     });
     expect(verifyRepository).not.toHaveBeenCalled();
+  });
+
+  it('preserves unchecked drafts and skips dropped telemetry when publish-review sets keepUnpublishedDrafts: true', async () => {
+    const baseCtx = makeBaseContext(tmpHome, store);
+    const savePendingSpy = vi.fn(async (input: { threads: unknown[] }) => ({
+      reviewId: 'REV_PEND',
+      state: 'PENDING',
+      publishedCommentCount: input.threads.length,
+      resolvedThreadCount: 0,
+    }));
+    const publishSpy = vi.fn(async (input: { action: string; threads: unknown[] }) => ({
+      reviewId: 'REV_PUB',
+      state: input.action,
+      publishedCommentCount: input.threads.length,
+      resolvedThreadCount: 0,
+    }));
+    const ctx = makeBaseContext(tmpHome, store, {
+      forge: {
+        ...baseCtx.forge,
+        async getPullRequestDiff(owner, repo, number) {
+          return {
+            prId: `github:${owner}/${repo}#${number}`,
+            baseSha: '1111111',
+            headSha: '2222222',
+            rawDiff: 'diff --git a/a.ts b/a.ts\n@@ -1,2 +1,2 @@\n-const a = 0;\n+const a = 1;\n+const b = 2;',
+            files: [
+              {
+                path: 'a.ts',
+                status: 'modified',
+                additions: 2,
+                deletions: 1,
+                isBinary: false,
+                patch: '@@ -1,2 +1,2 @@\n-const a = 0;\n+const a = 1;\n+const b = 2;',
+              },
+            ],
+          };
+        },
+        savePendingReview: savePendingSpy,
+        publishReview: publishSpy,
+      } as ForgeProvider,
+    });
+
+    const prKeepId = 'github:acme/app#88';
+    const aiEnabled = store.createDraft({
+      prId: prKeepId,
+      file: 'a.ts',
+      line: 1,
+      body: 'Published AI finding',
+      source: 'ai',
+      harnessIds: ['agy'],
+      enabled: true,
+    });
+    const aiUnchecked = store.createDraft({
+      prId: prKeepId,
+      file: 'a.ts',
+      line: 2,
+      body: 'Saved for later AI finding',
+      source: 'ai',
+      harnessIds: ['agy'],
+      enabled: false,
+    });
+    const humanUnchecked = store.createDraft({
+      prId: prKeepId,
+      file: 'a.ts',
+      line: 2,
+      body: 'Saved human note',
+      source: 'human',
+      enabled: false,
+    });
+
+    // pending-review must not mark drafts published/dropped or record precision events
+    const markSpy = vi.spyOn(store, 'markDraftsPublishedAndRecordPrecision');
+    const pendRes = makeRes();
+    await handlePrRoutes(
+      ctx,
+      'POST',
+      '/api/prs/acme/app/88/pending-review',
+      makeReq({ body: 'WIP' }),
+      pendRes.res,
+    );
+    expect(pendRes.status).toBe(200);
+    expect(markSpy).not.toHaveBeenCalled();
+    expect(store.getHarnessPrecisionStats()).toEqual([]);
+
+    // publish-review with keepUnpublishedDrafts: true keeps unchecked drafts intact
+    const partialRes = makeRes();
+    await handlePrRoutes(
+      ctx,
+      'POST',
+      '/api/prs/acme/app/88/publish-review',
+      makeReq({
+        action: 'COMMENT',
+        body: 'Partial pass',
+        keepUnpublishedDrafts: true,
+      }),
+      partialRes.res,
+    );
+    expect(partialRes.status).toBe(200);
+    expect(markSpy).toHaveBeenCalledWith(prKeepId, [aiEnabled.id], {
+      keepUnpublishedDrafts: true,
+    });
+    expect(store.getDraft(aiEnabled.id)?.status).toBe('published');
+    expect(store.getDraft(aiUnchecked.id)).toMatchObject({
+      status: 'disabled',
+      enabled: false,
+    });
+    expect(store.getDraft(humanUnchecked.id)).toMatchObject({
+      status: 'disabled',
+      enabled: false,
+    });
+    expect(
+      (partialRes.body as { drafts: Array<{ id: string }> }).drafts.map((d) => d.id),
+    ).toEqual(expect.arrayContaining([aiUnchecked.id, humanUnchecked.id]));
+    expect(store.getHarnessPrecisionStats()).toEqual([
+      expect.objectContaining({
+        harnessId: 'agy',
+        keptVerbatim: 1,
+        edited: 0,
+        dropped: 0,
+      }),
+    ]);
+
+    // Omitting keepUnpublishedDrafts preserves existing drop behavior
+    const prDefaultId = 'github:acme/app#89';
+    const defaultPublished = store.createDraft({
+      prId: prDefaultId,
+      file: 'a.ts',
+      line: 1,
+      body: 'Publish me',
+      source: 'ai',
+      harnessIds: ['agy'],
+      enabled: true,
+    });
+    const defaultDropped = store.createDraft({
+      prId: prDefaultId,
+      file: 'a.ts',
+      line: 2,
+      body: 'Drop me',
+      source: 'ai',
+      harnessIds: ['agy'],
+      enabled: false,
+    });
+    const defaultRes = makeRes();
+    await handlePrRoutes(
+      ctx,
+      'POST',
+      '/api/prs/acme/app/89/publish-review',
+      makeReq({ action: 'COMMENT', body: 'Standard pass' }),
+      defaultRes.res,
+    );
+    expect(defaultRes.status).toBe(200);
+    expect(store.getDraft(defaultPublished.id)?.status).toBe('published');
+    expect(store.getDraft(defaultDropped.id)?.status).toBe('dropped');
+    expect((defaultRes.body as { drafts: unknown[] }).drafts).toEqual([]);
+    expect(store.getHarnessPrecisionStats()).toEqual([
+      expect.objectContaining({
+        harnessId: 'agy',
+        keptVerbatim: 2,
+        edited: 0,
+        dropped: 1,
+      }),
+    ]);
+
+    // Explicit keepUnpublishedDrafts: false also drops unchecked AI drafts
+    const prFalseId = 'github:acme/app#91';
+    const falsePublished = store.createDraft({
+      prId: prFalseId,
+      file: 'a.ts',
+      line: 1,
+      body: 'Publish me 2',
+      source: 'ai',
+      harnessIds: ['agy'],
+      enabled: true,
+    });
+    const falseDropped = store.createDraft({
+      prId: prFalseId,
+      file: 'a.ts',
+      line: 2,
+      body: 'Drop me 2',
+      source: 'ai',
+      harnessIds: ['agy'],
+      enabled: false,
+    });
+    const falseRes = makeRes();
+    await handlePrRoutes(
+      ctx,
+      'POST',
+      '/api/prs/acme/app/91/publish-review',
+      makeReq({
+        action: 'COMMENT',
+        body: 'Explicit false pass',
+        keepUnpublishedDrafts: false,
+      }),
+      falseRes.res,
+    );
+    expect(falseRes.status).toBe(200);
+    expect(store.getDraft(falsePublished.id)?.status).toBe('published');
+    expect(store.getDraft(falseDropped.id)?.status).toBe('dropped');
+    expect(store.getHarnessPrecisionStats()).toEqual([
+      expect.objectContaining({
+        harnessId: 'agy',
+        keptVerbatim: 3,
+        edited: 0,
+        dropped: 2,
+      }),
+    ]);
+  });
+
+  it('returns persisted localState.crossCheckResult and session diagnostics in PR and local target bundles', async () => {
+    const ctx = makeBaseContext(tmpHome, store);
+
+    const prId = 'github:acme/app#90';
+    const prCrossCheck: CrossCheckResult = {
+      prId,
+      headSha: '2222222',
+      harnessIds: ['agy', 'codex'],
+      sessionIds: { agy: 's-agy', codex: 's-codex' },
+      consensusFindings: [
+        {
+          id: 'cf-1',
+          file: 'a.ts',
+          line: 1,
+          side: 'RIGHT',
+          severity: 'blocking',
+          confidence: 95,
+          message: 'Null check missing',
+          consensus: true,
+          harnessIds: ['agy', 'codex'],
+          perHarnessMessages: { agy: 'Null check missing', codex: 'Missing null guard' },
+        },
+      ],
+      singleHarnessFindings: [],
+      combinedVerdict: 'Needs Work',
+      combinedRisk: 'High',
+      createdAt: '2026-12-21T12:00:00.000Z',
+    };
+    store.upsertPrState(prId, { starred: true, lastReviewedSha: '2222222' });
+    store.saveCrossCheckResult(prId, prCrossCheck);
+    const prSess = store.createSession({
+      prId,
+      headSha: '2222222',
+      harnessId: 'agy',
+      mode: 'delta',
+      status: 'running',
+    });
+    store.updateSession(prSess.id, {
+      status: 'completed',
+      verdict: 'LGTM with Nits',
+      risk: 'Low',
+      summary: 'Rebased verify complete',
+      warnings: ['Configured review skill missing; fell back to auto.'],
+      filteredLowConfidenceCount: 2,
+      fallbackToFullDiff: true,
+    });
+
+    const prRes = makeRes();
+    await handlePrRoutes(ctx, 'GET', '/api/prs/acme/app/90', makeReq(), prRes.res);
+    expect(prRes.status).toBe(200);
+    const prBody = prRes.body as {
+      localState: { starred: boolean; lastReviewedSha: string | null; crossCheckResult?: CrossCheckResult | null };
+      sessions: Array<{
+        id: string;
+        warnings?: string[];
+        filteredLowConfidenceCount?: number;
+        fallbackToFullDiff?: boolean;
+      }>;
+    };
+    expect(prBody.localState).toMatchObject({
+      starred: true,
+      lastReviewedSha: '2222222',
+      crossCheckResult: prCrossCheck,
+    });
+    expect(prBody.sessions[0]).toMatchObject({
+      id: prSess.id,
+      warnings: ['Configured review skill missing; fell back to auto.'],
+      filteredLowConfidenceCount: 2,
+      fallbackToFullDiff: true,
+    });
+
+    const localId = 'local:abcdef012345:12345678';
+    const localCrossCheck: CrossCheckResult = {
+      prId: localId,
+      headSha: 'snap2222',
+      harnessIds: ['agy', 'codex'],
+      sessionIds: { agy: 'ls-agy', codex: 'ls-codex' },
+      consensusFindings: [],
+      singleHarnessFindings: [],
+      combinedVerdict: 'LGTM',
+      combinedRisk: 'Low',
+      createdAt: '2026-12-21T12:05:00.000Z',
+    };
+    store.upsertPrState(localId, { lastReviewedSha: 'snap2222' });
+    store.saveCrossCheckResult(localId, localCrossCheck);
+    const localSess = store.createSession({
+      prId: localId,
+      headSha: 'snap2222',
+      harnessId: 'codex',
+      mode: 'full',
+      status: 'running',
+    });
+    store.updateSession(localSess.id, {
+      status: 'completed',
+      verdict: 'LGTM',
+      risk: 'Low',
+      summary: 'Clean local diff',
+      warnings: ['Context budget truncated 1 file'],
+      filteredLowConfidenceCount: 1,
+      fallbackToFullDiff: false,
+    });
+
+    const localRes = makeRes();
+    await handleLocalRoutes(
+      ctx,
+      'GET',
+      '/api/local/targets/abcdef012345',
+      new URL('http://127.0.0.1/api/local/targets/abcdef012345'),
+      makeReq(),
+      localRes.res,
+    );
+    expect(localRes.status).toBe(200);
+    const localBody = localRes.body as {
+      localState: { lastReviewedSha: string | null; crossCheckResult?: CrossCheckResult | null };
+      sessions: Array<{
+        id: string;
+        warnings?: string[];
+        filteredLowConfidenceCount?: number;
+        fallbackToFullDiff?: boolean;
+      }>;
+    };
+    expect(localBody.localState).toMatchObject({
+      lastReviewedSha: 'snap2222',
+      crossCheckResult: localCrossCheck,
+    });
+    expect(localBody.sessions[0]).toMatchObject({
+      id: localSess.id,
+      warnings: ['Context budget truncated 1 file'],
+      filteredLowConfidenceCount: 1,
+      fallbackToFullDiff: false,
+    });
   });
 });

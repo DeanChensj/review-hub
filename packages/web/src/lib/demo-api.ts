@@ -357,6 +357,7 @@ export async function demoSetPrStarred(
     latestVerdict: fixture.localState?.latestVerdict ?? null,
     latestRisk: fixture.localState?.latestRisk ?? null,
     latestSummary: fixture.localState?.latestSummary ?? null,
+    crossCheckResult: fixture.localState?.crossCheckResult ?? null,
     updatedAt: now,
   };
   return { localState: { ...fixture.localState } };
@@ -477,6 +478,16 @@ export async function demoTriggerPrReview(
         latestVerdict: session.verdict,
         latestRisk: session.risk,
         latestSummary: session.summary,
+        crossCheckResult: fixture.localState?.crossCheckResult ?? null,
+        updatedAt: now,
+      };
+    } else if (fixture.localState) {
+      fixture.localState = {
+        ...fixture.localState,
+        latestVerdict: session.verdict,
+        latestRisk: session.risk,
+        latestSummary: session.summary,
+        crossCheckResult: null,
         updatedAt: now,
       };
     }
@@ -553,6 +564,18 @@ export async function demoTriggerCrossCheck(
       combinedVerdict: fixture.localState?.latestVerdict ?? 'LGTM',
       combinedRisk: fixture.localState?.latestRisk ?? 'Low',
       createdAt: new Date().toISOString(),
+    };
+    const now = new Date().toISOString();
+    fixture.localState = {
+      prId: fixture.pr.id,
+      starred: fixture.localState?.starred ?? false,
+      lastReviewedSha: fixture.localState?.lastReviewedSha ?? null,
+      lastReviewedAt: fixture.localState?.lastReviewedAt ?? null,
+      latestVerdict: result.combinedVerdict ?? fixture.localState?.latestVerdict ?? null,
+      latestRisk: result.combinedRisk ?? fixture.localState?.latestRisk ?? null,
+      latestSummary: fixture.localState?.latestSummary ?? null,
+      crossCheckResult: result,
+      updatedAt: now,
     };
     emit({ type: 'crosscheck_completed', prId: fixture.pr.id, result });
   })();
@@ -781,6 +804,7 @@ export async function demoPublishReview(
     resolveThreadIds?: string[];
     expectedHeadSha?: string;
     replaceExistingPending?: boolean;
+    keepUnpublishedDrafts?: boolean;
   },
 ): Promise<{ result: PublishReviewResult; drafts: DraftComment[] }> {
   const fixture = findPr(owner, repo, number);
@@ -793,6 +817,13 @@ export async function demoPublishReview(
   for (const d of fixture.drafts) {
     if (idSet.has(d.id)) {
       d.status = 'published';
+      d.enabled = false;
+    } else if (
+      !input.keepUnpublishedDrafts &&
+      d.source !== 'human' &&
+      (d.status === 'active' || d.status === 'disabled')
+    ) {
+      d.status = 'dropped';
       d.enabled = false;
     }
   }
@@ -819,6 +850,7 @@ export async function demoPublishReview(
     latestVerdict: fixture.localState?.latestVerdict ?? null,
     latestRisk: fixture.localState?.latestRisk ?? null,
     latestSummary: fixture.localState?.latestSummary ?? null,
+    crossCheckResult: fixture.localState?.crossCheckResult ?? null,
     updatedAt: now,
   };
   return {

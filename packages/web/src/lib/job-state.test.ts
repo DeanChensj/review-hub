@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  appendCrossCheckStreamingActivity,
   applyBatchProgressEvent,
   applyBatchProgressToPrJob,
+  applyCrossCheckProgressEvent,
   createEmptyPrJobState,
   deriveJobStatusByPrId,
   hydrateJobsFromActiveList,
+  isMatchingSavedEngineDefault,
   reconcileJobsWithActiveList,
+  resolveEffectiveCrossCheckResult,
   updatePrJob,
 } from './job-state.js';
 
@@ -302,6 +306,7 @@ describe('job-state helpers', () => {
       pendingChatQuestion: 'rejected question',
       pendingChatAnswer: 'stale answer',
       crossCheckProgress: { claude: 'started' },
+      crossCheckMessages: { claude: 'previous failure' },
     }));
 
     const hydrated = hydrateJobsFromActiveList(
@@ -324,6 +329,7 @@ describe('job-state helpers', () => {
       pendingChatQuestion: null,
       pendingChatAnswer: null,
       crossCheckProgress: {},
+      crossCheckMessages: {},
       isReviewRunning: true,
       isChatRunning: false,
       crossCheckRunning: false,
@@ -494,5 +500,207 @@ describe('job-state helpers', () => {
         status: 'failed',
       }),
     ).toBe(runningChat);
+  });
+
+  it('tracks crossCheckMessages per harness and clears on started retry', () => {
+    let state = createEmptyPrJobState('o/r#10');
+    state = applyCrossCheckProgressEvent(state, {
+      harnessId: 'claude',
+      status: 'started',
+    });
+    state = applyCrossCheckProgressEvent(state, {
+      harnessId: 'codex',
+      status: 'failed',
+      message: '  rate limit exceeded  ',
+    });
+
+    expect(state.crossCheckProgress).toEqual({
+      claude: 'started',
+      codex: 'failed',
+    });
+    expect(state.crossCheckMessages).toEqual({
+      codex: 'rate limit exceeded',
+    });
+
+    // Retrying codex clears its previous failure message without affecting others
+    state = applyCrossCheckProgressEvent(state, {
+      harnessId: 'claude',
+      status: 'completed',
+      message: '3 findings',
+    });
+    state = applyCrossCheckProgressEvent(state, {
+      harnessId: 'codex',
+      status: 'started',
+      message: 'ignored on start',
+    });
+
+    expect(state.crossCheckProgress).toEqual({
+      claude: 'completed',
+      codex: 'started',
+    });
+    expect(state.crossCheckMessages).toEqual({
+      claude: '3 findings',
+    });
+  });
+
+  it('deduplicates per-harness streaming activity during CrossCheck without garbling markdown', () => {
+    let state = {
+      ...createEmptyPrJobState('o/r#11'),
+      crossCheckRunning: true,
+    };
+
+    state = appendCrossCheckStreamingActivity(state, 'claude');
+    expect(state.liveActivity).toHaveLength(1);
+    expect(state.liveActivity[0]?.label).toBe('claude · writing');
+
+    // Repeated text deltas from claude do not spam liveActivity
+    const sameRef = appendCrossCheckStreamingActivity(state, 'claude');
+    expect(sameRef).toBe(state);
+
+    // Parallel text delta from codex adds its own concise entry
+    state = appendCrossCheckStreamingActivity(state, 'codex');
+    expect(state.liveActivity).toHaveLength(2);
+    expect(state.liveActivity[1]?.label).toBe('codex · writing');
+    expect(state.streamingText).toBe('');
+
+    // Intervening tool call for claude allows a new writing entry afterwards
+    state = {
+      ...state,
+      liveActivity: [
+        ...state.liveActivity,
+        { id: 't1', kind: 'tool', label: 'claude · read_file', detail: 'src/a.ts' },
+      ],
+    };
+    state = appendCrossCheckStreamingActivity(state, 'claude');
+    expect(state.liveActivity).toHaveLength(4);
+    expect(state.liveActivity[3]?.label).toBe('claude · writing');
+  });
+
+  it('resolves CrossCheckResult from in-memory job or persisted localState and hides while re-running', () => {
+    const persisted = {
+      prId: 'o/r#12',
+      headSha: 'abc1234',
+      harnessIds: ['claude', 'codex'],
+      sessionIds: { claude: 's1', codex: 's2' },
+      consensusFindings: [],
+      singleHarnessFindings: [],
+      combinedVerdict: 'LGTM' as const,
+      combinedRisk: 'Low' as const,
+      createdAt: '2026-12-21T00:00:00.000Z',
+    };
+    const inMemory = {
+      ...persisted,
+      combinedVerdict: 'Needs Work' as const,
+    };
+
+    // Hydrates from persisted localState after reload (no currentJob)
+    expect(
+      resolveEffectiveCrossCheckResult({
+        currentJob: undefined,
+        persistedResult: persisted,
+      }),
+    ).toBe(persisted);
+
+    // Prefers fresh in-memory result when available
+    expect(
+      resolveEffectiveCrossCheckResult({
+        currentJob: {
+          ...createEmptyPrJobState('o/r#12'),
+          crossCheckResult: inMemory,
+        },
+        persistedResult: persisted,
+      }),
+    ).toBe(inMemory);
+
+    // Hides stale persisted result while a new full review or crosscheck runs
+    expect(
+      resolveEffectiveCrossCheckResult({
+        currentJob: {
+          ...createEmptyPrJobState('o/r#12'),
+          status: 'running',
+          kind: 'review',
+          isReviewRunning: true,
+        },
+        persistedResult: persisted,
+      }),
+    ).toBeNull();
+    expect(
+      resolveEffectiveCrossCheckResult({
+        currentJob: {
+          ...createEmptyPrJobState('o/r#12'),
+          status: 'running',
+          kind: 'crosscheck',
+          crossCheckRunning: true,
+        },
+        persistedResult: persisted,
+      }),
+    ).toBeNull();
+
+    // Clears cleanly once persisted result is cleared after single-engine review
+    expect(
+      resolveEffectiveCrossCheckResult({
+        currentJob: createEmptyPrJobState('o/r#12'),
+        persistedResult: null,
+      }),
+    ).toBeNull();
+  });
+
+  it('compares current engine/model against saved global defaults accurately', () => {
+    expect(
+      isMatchingSavedEngineDefault({
+        harnessId: 'codex',
+        model: 'o4-mini',
+        savedDefaultHarness: 'codex',
+        savedDefaultModels: { codex: 'o4-mini' },
+      }),
+    ).toBe(true);
+
+    // Ephemeral model change differs
+    expect(
+      isMatchingSavedEngineDefault({
+        harnessId: 'codex',
+        model: 'gpt-5',
+        savedDefaultHarness: 'codex',
+        savedDefaultModels: { codex: 'o4-mini' },
+      }),
+    ).toBe(false);
+
+    // Clearing model back to CLI default differs when saved default has a model
+    expect(
+      isMatchingSavedEngineDefault({
+        harnessId: 'codex',
+        model: '',
+        savedDefaultHarness: 'codex',
+        savedDefaultModels: { codex: 'o4-mini' },
+      }),
+    ).toBe(false);
+
+    // CLI default matches when savedDefaultModels has no entry for that harness
+    expect(
+      isMatchingSavedEngineDefault({
+        harnessId: 'codex',
+        model: '',
+        savedDefaultHarness: 'codex',
+        savedDefaultModels: { claude: 'sonnet' },
+      }),
+    ).toBe(true);
+
+    // Harness mismatch or unset default harness returns false
+    expect(
+      isMatchingSavedEngineDefault({
+        harnessId: 'claude',
+        model: 'sonnet',
+        savedDefaultHarness: 'codex',
+        savedDefaultModels: { claude: 'sonnet' },
+      }),
+    ).toBe(false);
+    expect(
+      isMatchingSavedEngineDefault({
+        harnessId: 'codex',
+        model: '',
+        savedDefaultHarness: null,
+        savedDefaultModels: {},
+      }),
+    ).toBe(false);
   });
 });

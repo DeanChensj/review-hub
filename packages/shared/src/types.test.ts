@@ -6,6 +6,8 @@ import {
   LinkedIssueSchema,
   makePrId,
   parsePrId,
+  PrLocalStateSchema,
+  PublishReviewRequestSchema,
   PullRequestDetailSchema,
   ReviewActionPlanSchema,
   ReviewContextSourceSchema,
@@ -191,10 +193,59 @@ describe('shared schemas & PR ID helpers', () => {
       walkthroughMarkdown: 'Ok.',
       actionPlan: null,
       contextSources: [ctxSource],
+      warnings: ['Fallback used'],
+      filteredLowConfidenceCount: 2,
+      fallbackToFullDiff: true,
       createdAt: '2026-12-18T00:00:00Z',
       updatedAt: '2026-12-18T00:00:00Z',
     });
     expect(session.contextSources).toHaveLength(1);
+    expect(session.warnings).toEqual(['Fallback used']);
+    expect(session.filteredLowConfidenceCount).toBe(2);
+    expect(session.fallbackToFullDiff).toBe(true);
+
+    const prState = PrLocalStateSchema.parse({
+      prId: 'github:acme/payments-api#142',
+      starred: true,
+      lastReviewedSha: '2222222',
+      lastReviewedAt: '2026-12-18T00:00:00Z',
+      latestVerdict: 'LGTM',
+      latestRisk: 'Low',
+      latestSummary: 'Clean.',
+      crossCheckResult: {
+        prId: 'github:acme/payments-api#142',
+        headSha: '2222222',
+        harnessIds: ['codex', 'claude'],
+        sessionIds: { codex: 's1', claude: 's2' },
+        consensusFindings: [],
+        singleHarnessFindings: [],
+        combinedVerdict: 'LGTM',
+        combinedRisk: 'Low',
+        createdAt: '2026-12-18T00:00:00Z',
+      },
+      updatedAt: '2026-12-18T00:00:00Z',
+    });
+    expect(prState.crossCheckResult?.harnessIds).toEqual(['codex', 'claude']);
+
+    const prStateNullCrossCheck = PrLocalStateSchema.parse({
+      prId: 'github:acme/payments-api#142',
+      starred: false,
+      lastReviewedSha: null,
+      lastReviewedAt: null,
+      latestVerdict: null,
+      latestRisk: null,
+      latestSummary: null,
+      crossCheckResult: null,
+      updatedAt: '2026-12-18T00:00:00Z',
+    });
+    expect(prStateNullCrossCheck.crossCheckResult).toBeNull();
+
+    const publishReq = PublishReviewRequestSchema.parse({
+      action: 'COMMENT',
+      body: 'Summary',
+      keepUnpublishedDrafts: true,
+    });
+    expect(publishReq.keepUnpublishedDrafts).toBe(true);
 
     const cfgLocal = ReviewHubConfigSchema.parse({
       discoverLocalContext: false,

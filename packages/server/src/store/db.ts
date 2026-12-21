@@ -6,6 +6,8 @@ import {
   ActionPlanDraftComment,
   CommentSeverity,
   CommentSide,
+  CrossCheckResult,
+  CrossCheckResultSchema,
   DraftComment,
   DraftSource,
   DraftStatus,
@@ -55,6 +57,9 @@ export interface UpdateSessionPatch {
   contextSources?: ReviewContextSource[];
   errorMessage?: string | null;
   errorKind?: ReviewErrorKind | null;
+  warnings?: string[] | null;
+  filteredLowConfidenceCount?: number | null;
+  fallbackToFullDiff?: boolean | null;
 }
 
 export interface UpsertPrStatePatch {
@@ -64,6 +69,7 @@ export interface UpsertPrStatePatch {
   latestVerdict?: ReviewVerdict | null;
   latestRisk?: RiskLevel | null;
   latestSummary?: string | null;
+  crossCheckResult?: CrossCheckResult | null;
 }
 
 export interface CreateDraftInput {
@@ -110,6 +116,7 @@ interface PrStateRow {
   latest_verdict: string | null;
   latest_risk: string | null;
   latest_summary: string | null;
+  cross_check_json?: string | null;
   updated_at: string;
 }
 
@@ -132,6 +139,9 @@ interface ReviewSessionRow {
   workspace_path?: string | null;
   error_message?: string | null;
   error_kind?: string | null;
+  warnings_json?: string | null;
+  filtered_low_confidence_count?: number | null;
+  fallback_to_full_diff?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -176,7 +186,138 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+const DRAFT_MATCH_STOPWORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'this',
+  'that',
+  'with',
+  'from',
+  'into',
+  'when',
+  'where',
+  'here',
+  'there',
+  'should',
+  'could',
+  'would',
+  'have',
+  'been',
+  'will',
+  'are',
+  'was',
+  'were',
+  'not',
+  'but',
+  'can',
+  'may',
+  'also',
+  'only',
+  'add',
+  'use',
+  'fix',
+  'check',
+  'make',
+  'avoid',
+  'ensure',
+  'consider',
+  'to',
+  'of',
+  'in',
+  'on',
+  'is',
+  'it',
+  'be',
+  'as',
+  'at',
+  'by',
+  'or',
+  'an',
+  'if',
+  'do',
+  'no',
+  'so',
+  'up',
+  'nit',
+  'style',
+  'line',
+  'code',
+  'file',
+]);
+
+const FUZZY_DRAFT_LINE_WINDOW = 5;
+const FUZZY_DRAFT_SIMILARITY_THRESHOLD = 0.35;
+
+function tokenizeDraftMessage(text: string): Set<string> {
+  const lower = text.toLowerCase();
+  const tokens = new Set<string>();
+
+  for (const match of lower.matchAll(/[a-z0-9_]+/g)) {
+    const word = match[0];
+    if (word.length >= 2 && !DRAFT_MATCH_STOPWORDS.has(word)) {
+      tokens.add(word);
+    }
+  }
+
+  for (const match of lower.matchAll(/[\u4e00-\u9fff]+/g)) {
+    const run = match[0];
+    if (run.length >= 2) {
+      for (let i = 0; i <= run.length - 2; i++) {
+        tokens.add(run.slice(i, i + 2));
+      }
+    }
+  }
+
+  return tokens;
+}
+
+function computeDraftMessageSimilarity(a: string, b: string): number {
+  const normA = a.trim().toLowerCase();
+  const normB = b.trim().toLowerCase();
+  if (!normA || !normB) {
+    return 0;
+  }
+  if (normA === normB) {
+    return 1;
+  }
+
+  const setA = tokenizeDraftMessage(normA);
+  const setB = tokenizeDraftMessage(normB);
+  if (setA.size === 0 || setB.size === 0) {
+    return 0;
+  }
+
+  let intersection = 0;
+  for (const token of setA) {
+    if (setB.has(token)) {
+      intersection += 1;
+    }
+  }
+  if (intersection === 0) {
+    return 0;
+  }
+
+  const union = setA.size + setB.size - intersection;
+  const minSize = Math.min(setA.size, setB.size);
+  const jaccard = union > 0 ? intersection / union : 0;
+  const overlap = minSize > 0 ? intersection / minSize : 0;
+
+  return intersection >= 2 ? Math.max(jaccard, overlap * 0.7) : jaccard;
+}
+
 function mapPrStateRow(row: PrStateRow): PrLocalState {
+  let crossCheckResult: CrossCheckResult | null = null;
+  if (row.cross_check_json) {
+    try {
+      const parsed: unknown = JSON.parse(row.cross_check_json);
+      const checked = CrossCheckResultSchema.safeParse(parsed);
+      crossCheckResult = checked.success ? checked.data : null;
+    } catch {
+      crossCheckResult = null;
+    }
+  }
+
   return {
     prId: row.pr_id,
     starred: row.starred === 1,
@@ -185,6 +326,7 @@ function mapPrStateRow(row: PrStateRow): PrLocalState {
     latestVerdict: row.latest_verdict as ReviewVerdict | null,
     latestRisk: row.latest_risk as RiskLevel | null,
     latestSummary: row.latest_summary,
+    crossCheckResult,
     updatedAt: row.updated_at,
   };
 }
@@ -235,6 +377,38 @@ function mapSessionRow(row: ReviewSessionRow): ReviewSession {
     ? ReviewErrorKindSchema.safeParse(row.error_kind)
     : null;
 
+  let warnings: string[] | undefined;
+  if (row.warnings_json) {
+    try {
+      const parsedWarnings: unknown = JSON.parse(row.warnings_json);
+      if (Array.isArray(parsedWarnings)) {
+        const clean = parsedWarnings.filter(
+          (item): item is string =>
+            typeof item === 'string' && item.trim().length > 0,
+        );
+        if (clean.length > 0) {
+          warnings = clean;
+        }
+      }
+    } catch {
+      warnings = undefined;
+    }
+  }
+
+  const filteredLowConfidenceCount =
+    typeof row.filtered_low_confidence_count === 'number' &&
+    Number.isInteger(row.filtered_low_confidence_count) &&
+    row.filtered_low_confidence_count > 0
+      ? row.filtered_low_confidence_count
+      : undefined;
+
+  const fallbackToFullDiff =
+    row.fallback_to_full_diff === 1
+      ? true
+      : row.fallback_to_full_diff === 0
+        ? false
+        : undefined;
+
   return {
     id: row.id,
     prId: row.pr_id,
@@ -253,6 +427,11 @@ function mapSessionRow(row: ReviewSessionRow): ReviewSession {
     contextSources,
     errorMessage: row.error_message ?? null,
     errorKind: parsedErrorKind?.success ? parsedErrorKind.data : null,
+    ...(warnings ? { warnings } : {}),
+    ...(filteredLowConfidenceCount !== undefined
+      ? { filteredLowConfidenceCount }
+      : {}),
+    ...(fallbackToFullDiff !== undefined ? { fallbackToFullDiff } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -346,6 +525,19 @@ export class ReviewHubStore {
     this.migrate();
   }
 
+  private ensureColumn(
+    table: 'pr_state' | 'review_sessions' | 'draft_comments',
+    column: string,
+    definition: string,
+  ): void {
+    const cols = this.db
+      .prepare(`PRAGMA table_info(${table})`)
+      .all() as Array<{ name?: string }>;
+    if (!cols.some((c) => c.name === column)) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+    }
+  }
+
   private migrate(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS pr_state (
@@ -356,6 +548,7 @@ export class ReviewHubStore {
         latest_verdict TEXT,
         latest_risk TEXT,
         latest_summary TEXT,
+        cross_check_json TEXT,
         updated_at TEXT NOT NULL
       );
 
@@ -378,6 +571,9 @@ export class ReviewHubStore {
         workspace_path TEXT,
         error_message TEXT,
         error_kind TEXT,
+        warnings_json TEXT,
+        filtered_low_confidence_count INTEGER,
+        fallback_to_full_diff INTEGER,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -437,49 +633,20 @@ export class ReviewHubStore {
         WHERE draft_id IS NOT NULL;
     `);
 
-    const sessionCols = this.db
-      .prepare('PRAGMA table_info(review_sessions)')
-      .all() as Array<{ name?: string }>;
-    if (!sessionCols.some((c) => c.name === 'tool_trace_json')) {
-      this.db.exec(
-        "ALTER TABLE review_sessions ADD COLUMN tool_trace_json TEXT NOT NULL DEFAULT '[]';",
-      );
-    }
-    if (!sessionCols.some((c) => c.name === 'context_sources_json')) {
-      this.db.exec(
-        "ALTER TABLE review_sessions ADD COLUMN context_sources_json TEXT NOT NULL DEFAULT '[]';",
-      );
-    }
-    if (!sessionCols.some((c) => c.name === 'workspace_path')) {
-      this.db.exec(
-        'ALTER TABLE review_sessions ADD COLUMN workspace_path TEXT;',
-      );
-    }
-    if (!sessionCols.some((c) => c.name === 'error_message')) {
-      this.db.exec(
-        'ALTER TABLE review_sessions ADD COLUMN error_message TEXT;',
-      );
-    }
-    if (!sessionCols.some((c) => c.name === 'error_kind')) {
-      this.db.exec(
-        'ALTER TABLE review_sessions ADD COLUMN error_kind TEXT;',
-      );
-    }
-    if (!sessionCols.some((c) => c.name === 'model')) {
-      this.db.exec('ALTER TABLE review_sessions ADD COLUMN model TEXT;');
-    }
+    this.ensureColumn('pr_state', 'cross_check_json', 'TEXT');
 
-    const draftCols = this.db
-      .prepare('PRAGMA table_info(draft_comments)')
-      .all() as Array<{ name?: string }>;
-    if (!draftCols.some((c) => c.name === 'harness_messages_json')) {
-      this.db.exec(
-        "ALTER TABLE draft_comments ADD COLUMN harness_messages_json TEXT NOT NULL DEFAULT '{}';",
-      );
-    }
-    if (!draftCols.some((c) => c.name === 'confidence')) {
-      this.db.exec('ALTER TABLE draft_comments ADD COLUMN confidence INTEGER;');
-    }
+    this.ensureColumn('review_sessions', 'tool_trace_json', "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn('review_sessions', 'context_sources_json', "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn('review_sessions', 'workspace_path', 'TEXT');
+    this.ensureColumn('review_sessions', 'error_message', 'TEXT');
+    this.ensureColumn('review_sessions', 'error_kind', 'TEXT');
+    this.ensureColumn('review_sessions', 'model', 'TEXT');
+    this.ensureColumn('review_sessions', 'warnings_json', 'TEXT');
+    this.ensureColumn('review_sessions', 'filtered_low_confidence_count', 'INTEGER');
+    this.ensureColumn('review_sessions', 'fallback_to_full_diff', 'INTEGER');
+
+    this.ensureColumn('draft_comments', 'harness_messages_json', "TEXT NOT NULL DEFAULT '{}'");
+    this.ensureColumn('draft_comments', 'confidence', 'INTEGER');
   }
 
   getPrState(prId: string): PrLocalState | null {
@@ -514,14 +681,18 @@ export class ReviewHubStore {
         patch.latestSummary !== undefined
           ? patch.latestSummary
           : (existing?.latestSummary ?? null),
+      crossCheckResult:
+        patch.crossCheckResult !== undefined
+          ? patch.crossCheckResult
+          : (existing?.crossCheckResult ?? null),
       updatedAt: now,
     };
 
     const stmt = this.db.prepare(`
       INSERT INTO pr_state (
         pr_id, starred, last_reviewed_sha, last_reviewed_at,
-        latest_verdict, latest_risk, latest_summary, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        latest_verdict, latest_risk, latest_summary, cross_check_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(pr_id) DO UPDATE SET
         starred = excluded.starred,
         last_reviewed_sha = excluded.last_reviewed_sha,
@@ -529,6 +700,7 @@ export class ReviewHubStore {
         latest_verdict = excluded.latest_verdict,
         latest_risk = excluded.latest_risk,
         latest_summary = excluded.latest_summary,
+        cross_check_json = excluded.cross_check_json,
         updated_at = excluded.updated_at
     `);
     stmt.run(
@@ -539,10 +711,34 @@ export class ReviewHubStore {
       next.latestVerdict,
       next.latestRisk,
       next.latestSummary,
+      next.crossCheckResult ? JSON.stringify(next.crossCheckResult) : null,
       next.updatedAt,
     );
 
     return next;
+  }
+
+  saveCrossCheckResult(prId: string, result: CrossCheckResult | null): void {
+    const now = nowIso();
+    if (result === null) {
+      const stmt = this.db.prepare(`
+        UPDATE pr_state
+        SET cross_check_json = NULL, updated_at = ?
+        WHERE pr_id = ? AND cross_check_json IS NOT NULL
+      `);
+      stmt.run(now, prId);
+      return;
+    }
+
+    const serialized = JSON.stringify(result);
+    const stmt = this.db.prepare(`
+      INSERT INTO pr_state (pr_id, starred, cross_check_json, updated_at)
+      VALUES (?, 0, ?, ?)
+      ON CONFLICT(pr_id) DO UPDATE SET
+        cross_check_json = excluded.cross_check_json,
+        updated_at = excluded.updated_at
+    `);
+    stmt.run(prId, serialized, now);
   }
 
   setStarred(prId: string, starred: boolean): PrLocalState {
@@ -645,6 +841,37 @@ export class ReviewHubStore {
         : nextStatus === 'completed'
           ? null
           : (existing.errorKind ?? null);
+    const nextWarnings =
+      patch.warnings !== undefined
+        ? patch.warnings && patch.warnings.length > 0
+          ? patch.warnings
+          : null
+        : existing.warnings && existing.warnings.length > 0
+          ? existing.warnings
+          : null;
+    const nextFilteredLowConfidenceCount =
+      patch.filteredLowConfidenceCount !== undefined
+        ? typeof patch.filteredLowConfidenceCount === 'number' &&
+          Number.isFinite(patch.filteredLowConfidenceCount) &&
+          patch.filteredLowConfidenceCount > 0
+          ? Math.round(patch.filteredLowConfidenceCount)
+          : null
+        : existing.filteredLowConfidenceCount !== undefined &&
+            existing.filteredLowConfidenceCount > 0
+          ? existing.filteredLowConfidenceCount
+          : null;
+    const nextFallbackToFullDiff =
+      patch.fallbackToFullDiff !== undefined
+        ? patch.fallbackToFullDiff === true
+          ? 1
+          : patch.fallbackToFullDiff === false
+            ? 0
+            : null
+        : existing.fallbackToFullDiff === true
+          ? 1
+          : existing.fallbackToFullDiff === false
+            ? 0
+            : null;
 
     const stmt = this.db.prepare(`
       UPDATE review_sessions SET
@@ -660,6 +887,9 @@ export class ReviewHubStore {
         context_sources_json = ?,
         error_message = ?,
         error_kind = ?,
+        warnings_json = ?,
+        filtered_low_confidence_count = ?,
+        fallback_to_full_diff = ?,
         updated_at = ?
       WHERE id = ?
     `);
@@ -680,6 +910,9 @@ export class ReviewHubStore {
       JSON.stringify(nextContextSources),
       nextErrorMessage,
       nextErrorKind,
+      nextWarnings ? JSON.stringify(nextWarnings) : null,
+      nextFilteredLowConfidenceCount,
+      nextFallbackToFullDiff,
       now,
       id,
     );
@@ -1026,30 +1259,98 @@ export class ReviewHubStore {
       harnessMessages?: Record<string, string>;
     }>,
   ): DraftComment[] {
-    const existing = this.listDraftsByPr(prId, { includeInactive: false });
-    const existingByLocation = new Map<string, DraftComment[]>();
-    for (const draft of existing) {
-      const key = `${draft.file}:${draft.line}:${draft.side}`;
-      const bucket = existingByLocation.get(key);
-      if (bucket) {
-        bucket.push(draft);
-      } else {
-        existingByLocation.set(key, [draft]);
-      }
-    }
-
-    const matchedIds = new Set<string>();
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      for (const item of items) {
-        const side = item.side ?? 'RIGHT';
-        const severity = item.severity ?? 'nit';
-        const key = `${item.file}:${item.line}:${side}`;
+      const existing = this.listDraftsByPr(prId, { includeInactive: false });
+      const existingByLocation = new Map<string, DraftComment[]>();
+      const existingByFileSide = new Map<string, DraftComment[]>();
+      for (const draft of existing) {
+        const locKey = `${draft.file}:${draft.line}:${draft.side}`;
+        const locBucket = existingByLocation.get(locKey);
+        if (locBucket) {
+          locBucket.push(draft);
+        } else {
+          existingByLocation.set(locKey, [draft]);
+        }
+        if (draft.source !== 'human') {
+          const fsKey = `${draft.file}:${draft.side}`;
+          const fsBucket = existingByFileSide.get(fsKey);
+          if (fsBucket) {
+            fsBucket.push(draft);
+          } else {
+            existingByFileSide.set(fsKey, [draft]);
+          }
+        }
+      }
 
+      const matchedIds = new Set<string>();
+      const matchedDrafts: Array<DraftComment | undefined> = new Array(
+        items.length,
+      );
+
+      // Pass 1: exact (file, line, side) match so exact hits are never stolen by fuzzy matching.
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i]!;
+        const side = item.side ?? 'RIGHT';
+        const key = `${item.file}:${item.line}:${side}`;
         const candidates = existingByLocation.get(key) ?? [];
-        const match = candidates.find(
+        const exactMatch = candidates.find(
           (d) => d.source !== 'human' && !matchedIds.has(d.id),
         );
+        if (exactMatch) {
+          matchedDrafts[i] = exactMatch;
+          matchedIds.add(exactMatch.id);
+        }
+      }
+
+      // Pass 2: fuzzy ±5-line match within the same (file, side) for rebased/shifted findings.
+      for (let i = 0; i < items.length; i++) {
+        if (matchedDrafts[i]) {
+          continue;
+        }
+        const item = items[i]!;
+        const side = item.side ?? 'RIGHT';
+        const pool = existingByFileSide.get(`${item.file}:${side}`) ?? [];
+        let bestCandidate: DraftComment | undefined;
+        let bestScore = -1;
+        let bestDist = Number.POSITIVE_INFINITY;
+
+        for (const candidate of pool) {
+          if (matchedIds.has(candidate.id)) {
+            continue;
+          }
+          const dist = Math.abs(candidate.line - item.line);
+          if (dist > FUZZY_DRAFT_LINE_WINDOW) {
+            continue;
+          }
+          const score = Math.max(
+            computeDraftMessageSimilarity(item.message, candidate.originalBody),
+            computeDraftMessageSimilarity(item.message, candidate.body),
+          );
+          if (score < FUZZY_DRAFT_SIMILARITY_THRESHOLD) {
+            continue;
+          }
+          if (
+            score > bestScore ||
+            (score === bestScore && dist < bestDist)
+          ) {
+            bestCandidate = candidate;
+            bestScore = score;
+            bestDist = dist;
+          }
+        }
+
+        if (bestCandidate) {
+          matchedDrafts[i] = bestCandidate;
+          matchedIds.add(bestCandidate.id);
+        }
+      }
+
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i]!;
+        const side = item.side ?? 'RIGHT';
+        const severity = item.severity ?? 'nit';
+        const match = matchedDrafts[i];
 
         if (!match) {
           this.createDraft({
@@ -1076,11 +1377,23 @@ export class ReviewHubStore {
           continue;
         }
 
-        matchedIds.add(match.id);
+        // Preserve disabled drafts without re-enabling or duplicating at the shifted line.
+        if (!match.enabled) {
+          continue;
+        }
 
-        // Never overwrite drafts manually edited or disabled by the reviewer.
+        // Preserve manually edited drafts; if the finding shifted lines after rebase, move its anchor.
         const wasEdited = match.body.trim() !== match.originalBody.trim();
-        if (wasEdited || !match.enabled) {
+        if (wasEdited) {
+          if (match.line !== item.line) {
+            const moveStmt = this.db.prepare(`
+              UPDATE draft_comments SET
+                line = ?,
+                updated_at = ?
+              WHERE id = ?
+            `);
+            moveStmt.run(item.line, nowIso(), match.id);
+          }
           continue;
         }
 
@@ -1104,6 +1417,7 @@ export class ReviewHubStore {
         const stmt = this.db.prepare(`
           UPDATE draft_comments SET
             session_id = ?,
+            line = ?,
             severity = ?,
             confidence = ?,
             body = ?,
@@ -1117,6 +1431,7 @@ export class ReviewHubStore {
         `);
         stmt.run(
           sessionId,
+          item.line,
           severity,
           nextConfidence,
           item.message,
@@ -1184,14 +1499,17 @@ export class ReviewHubStore {
   }
 
   /**
-   * Marks published drafts as `published`, marks disabled/remaining AI drafts as `dropped`,
-   * and records per-harness acceptance telemetry (`kept_verbatim` / `edited` / `dropped`).
+   * Marks published drafts as `published` and records per-harness acceptance telemetry
+   * (`kept_verbatim` / `edited` / `dropped`). When `opts.keepUnpublishedDrafts` is true,
+   * unpublished working drafts are left untouched in SQLite without recording `'dropped'`.
    */
   markDraftsPublishedAndRecordPrecision(
     prId: string,
     publishedDraftIds: string[],
+    opts?: { keepUnpublishedDrafts?: boolean },
   ): void {
     const publishedSet = new Set(publishedDraftIds);
+    const keepUnpublishedDrafts = opts?.keepUnpublishedDrafts === true;
     const workingDrafts = this.listDraftsByPr(prId, { includeInactive: false });
 
     this.db.exec('BEGIN IMMEDIATE');
@@ -1204,7 +1522,7 @@ export class ReviewHubStore {
               : 'edited';
           this.recordDraftOutcome(draft, outcome);
           this.updateDraft(draft.id, { status: 'published' });
-        } else if (draft.source !== 'human') {
+        } else if (!keepUnpublishedDrafts && draft.source !== 'human') {
           this.recordDraftOutcome(draft, 'dropped');
           this.updateDraft(draft.id, { status: 'dropped', enabled: false });
         }

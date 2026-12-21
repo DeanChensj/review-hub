@@ -45,7 +45,7 @@ import {
   MissingReviewSkillError,
   toReviewContextSources,
 } from './rules.js';
-import { findLinkedRepoPath, WorktreeManager } from './worktree.js';
+import { resolveLocalRepoPathForPr, WorktreeManager } from './worktree.js';
 
 export interface ReviewRunnerDependencies {
   forge: ForgeProvider;
@@ -431,8 +431,9 @@ export class ReviewRunner {
       this.forge.listReviewThreads(opts.owner, opts.repo, opts.number),
     ]);
 
-    const localRepoPath = findLinkedRepoPath(
+    const localRepoPath = await resolveLocalRepoPathForPr(
       this.config.linkedRepos,
+      this.config.localRepos,
       opts.owner,
       opts.repo,
       this.userHomeDir,
@@ -662,6 +663,7 @@ export class ReviewRunner {
       parsed.walkthroughMarkdown || fullText,
     );
 
+    const allWarnings = [...(ctx.warnings ?? []), ...parsed.warnings];
     const updatedSession =
       this.store.updateSession(session.id, {
         ...(resolvedModel ? { model: resolvedModel } : {}),
@@ -674,6 +676,11 @@ export class ReviewRunner {
         actionPlan: parsed.actionPlan,
         toolTrace,
         contextSources,
+        ...(allWarnings.length > 0 ? { warnings: allWarnings } : {}),
+        ...(parsed.filteredLowConfidenceCount &&
+        parsed.filteredLowConfidenceCount > 0
+          ? { filteredLowConfidenceCount: parsed.filteredLowConfidenceCount }
+          : {}),
       }) ?? session;
 
     let drafts: DraftComment[] = this.store.listDraftsByPr(target.id);
@@ -699,6 +706,10 @@ export class ReviewRunner {
       });
     }
 
+    if ((opts.mode ?? 'full') === 'full' && !opts.skipDraftSync) {
+      this.store.saveCrossCheckResult(target.id, null);
+    }
+
     opts.onEvent?.({
       type: 'session_completed',
       sessionId: session.id,
@@ -712,7 +723,7 @@ export class ReviewRunner {
       actionPlan: parsed.actionPlan,
       drafts,
       rules,
-      warnings: parsed.warnings,
+      warnings: allWarnings,
     };
   }
 
@@ -813,17 +824,19 @@ export class ReviewRunner {
           `Workspace directory unavailable for session '${opts.sessionId}' (${existing.prId})`,
         );
       }
+      const localRepoPath = await resolveLocalRepoPathForPr(
+        this.config.linkedRepos,
+        this.config.localRepos,
+        prRef.owner,
+        prRef.repo,
+        this.userHomeDir,
+      );
       const wt = await this.worktrees.ensurePrWorktree({
         owner: prRef.owner,
         repo: prRef.repo,
         prNumber: prRef.number,
         headSha: existing.headSha,
-        localRepoPath: findLinkedRepoPath(
-          this.config.linkedRepos,
-          prRef.owner,
-          prRef.repo,
-          this.userHomeDir,
-        ),
+        localRepoPath,
       });
       cwd = wt.worktreePath;
     }
@@ -913,6 +926,17 @@ export class ReviewRunner {
           )
         : latest.walkthroughMarkdown;
     // Preserve Turn 1's walkthrough while incorporating follow-up findings into the review report.
+    const followUpWarnings =
+      parsed.actionPlan && parsed.warnings.length > 0
+        ? Array.from(new Set([...(latest.warnings ?? []), ...parsed.warnings]))
+        : undefined;
+    const followUpFilteredCount =
+      parsed.actionPlan &&
+      parsed.filteredLowConfidenceCount &&
+      parsed.filteredLowConfidenceCount > 0
+        ? (latest.filteredLowConfidenceCount ?? 0) +
+          parsed.filteredLowConfidenceCount
+        : undefined;
     const updatedSession =
       this.store.updateSession(existing.id, {
         externalSessionId: nextExternalSessionId ?? latest.externalSessionId,
@@ -923,6 +947,10 @@ export class ReviewRunner {
         walkthroughMarkdown: nextWalkthrough,
         actionPlan: updatedActionPlan,
         toolTrace: combinedTrace,
+        ...(followUpWarnings ? { warnings: followUpWarnings } : {}),
+        ...(followUpFilteredCount !== undefined
+          ? { filteredLowConfidenceCount: followUpFilteredCount }
+          : {}),
       }) ?? latest;
 
     let drafts = currentDrafts;
@@ -1155,6 +1183,10 @@ export class ReviewRunner {
       createdAt: new Date().toISOString(),
     };
 
+    if (hasActionPlan) {
+      this.store.saveCrossCheckResult(target.id, crossCheckResult);
+    }
+
     opts.onEvent?.({
       type: 'crosscheck_completed',
       prId: target.id,
@@ -1350,6 +1382,10 @@ export class ReviewRunner {
     const answerMarkdown = parsed.walkthroughMarkdown || fullText;
     this.store.appendSessionMessage(session.id, 'assistant', answerMarkdown);
 
+    const persistedChatWarnings = [
+      ...(ctx.warnings ?? []),
+      ...(parsed.actionPlan ? parsed.warnings : []),
+    ];
     const updatedSession =
       this.store.updateSession(session.id, {
         ...(resolvedModel ? { model: resolvedModel } : {}),
@@ -1362,6 +1398,13 @@ export class ReviewRunner {
         actionPlan: parsed.actionPlan,
         toolTrace,
         contextSources,
+        ...(persistedChatWarnings.length > 0
+          ? { warnings: persistedChatWarnings }
+          : {}),
+        ...(parsed.filteredLowConfidenceCount &&
+        parsed.filteredLowConfidenceCount > 0
+          ? { filteredLowConfidenceCount: parsed.filteredLowConfidenceCount }
+          : {}),
       }) ?? session;
 
     let drafts = currentDrafts;

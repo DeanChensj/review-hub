@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { addWatchedRepo, ApiError, subscribeEvents } from './api.js';
-import { demoFetchHealth, demoFetchInbox } from './demo-api.js';
+import { addWatchedRepo, ApiError, publishReview, subscribeEvents } from './api.js';
+import {
+  demoCreateHumanDraft,
+  demoFetchHealth,
+  demoFetchInbox,
+  demoFetchPullRequestBundle,
+  demoPublishReview,
+  demoUpdateDraft,
+} from './demo-api.js';
 
 describe('subscribeEvents', () => {
   afterEach(() => {
@@ -119,5 +126,110 @@ describe('addWatchedRepo error surfacing', () => {
     } catch (err) {
       expect(err).toBeInstanceOf(ApiError);
     }
+  });
+});
+
+describe('publishReview keepUnpublishedDrafts', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('forwards keepUnpublishedDrafts in POST /publish-review JSON body', async () => {
+    const fetchMock = vi.fn(
+      async (_url: string | URL | Request, _init?: RequestInit) =>
+        new Response(
+          JSON.stringify({
+            result: {
+              reviewId: 'r-1',
+              state: 'COMMENT',
+              publishedCommentCount: 1,
+              resolvedThreadCount: 0,
+            },
+            drafts: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await publishReview('acme', 'app', 42, {
+      action: 'COMMENT',
+      body: 'Partial pass',
+      draftIds: ['d-1'],
+      keepUnpublishedDrafts: true,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const call = fetchMock.mock.calls[0];
+    expect(call).toBeDefined();
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({
+      action: 'COMMENT',
+      body: 'Partial pass',
+      draftIds: ['d-1'],
+      keepUnpublishedDrafts: true,
+    });
+  });
+
+  it('retains unchecked AI drafts in demoPublishReview only when keepUnpublishedDrafts is true', async () => {
+    const inbox = await demoFetchInbox(250, 'all');
+    const targetPr = inbox.prs.find((p) => p.activeDraftCount >= 2);
+    expect(targetPr).toBeDefined();
+    if (!targetPr) return;
+
+    const bundle = await demoFetchPullRequestBundle(
+      targetPr.owner,
+      targetPr.repo,
+      targetPr.number,
+    );
+    const aiDrafts = bundle.drafts.filter((d) => d.source !== 'human');
+    expect(aiDrafts.length).toBeGreaterThanOrEqual(2);
+    const [firstAi, secondAi] = aiDrafts;
+    if (!firstAi || !secondAi) return;
+
+    // Disable secondAi and add an unchecked human draft to verify human drafts stay untouched
+    await demoUpdateDraft(secondAi.id, { enabled: false });
+    const { draft: humanDraft } = await demoCreateHumanDraft(
+      targetPr.owner,
+      targetPr.repo,
+      targetPr.number,
+      {
+        file: firstAi.file,
+        line: firstAi.line,
+        side: 'RIGHT',
+        severity: 'nit',
+        body: 'Human note to keep',
+      },
+    );
+    await demoUpdateDraft(humanDraft.id, { enabled: false });
+
+    // Partial publish with keepUnpublishedDrafts: true keeps secondAi locally
+    const kept = await demoPublishReview(
+      targetPr.owner,
+      targetPr.repo,
+      targetPr.number,
+      {
+        action: 'COMMENT',
+        body: 'Pass 1',
+        draftIds: [firstAi.id],
+        keepUnpublishedDrafts: true,
+      },
+    );
+    expect(kept.drafts.some((d) => d.id === secondAi.id)).toBe(true);
+    expect(kept.drafts.some((d) => d.id === humanDraft.id)).toBe(true);
+
+    // Final publish without keepUnpublishedDrafts drops unchecked AI draft but keeps human draft
+    const dropped = await demoPublishReview(
+      targetPr.owner,
+      targetPr.repo,
+      targetPr.number,
+      {
+        action: 'COMMENT',
+        body: 'Pass 2',
+        draftIds: [],
+      },
+    );
+    expect(dropped.drafts.some((d) => d.id === secondAi.id)).toBe(false);
+    expect(dropped.drafts.some((d) => d.id === humanDraft.id)).toBe(true);
   });
 });

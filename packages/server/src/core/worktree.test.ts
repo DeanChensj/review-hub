@@ -4,7 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { expandHomePath, findLinkedRepoPath, WorktreeManager } from './worktree.js';
+import {
+  clearLocalRepoRemoteSlugCache,
+  expandHomePath,
+  findLinkedRepoPath,
+  parseGitHubRemoteSlug,
+  resolveLocalRepoPathForPr,
+  WorktreeManager,
+} from './worktree.js';
 
 const execFile = promisify(nodeExecFile);
 
@@ -560,5 +567,143 @@ describe('WorktreeManager', () => {
       headSha: sha,
     });
     expect(fetchTimeouts).toEqual([120_000]);
+  });
+
+  it('parses canonical GitHub remote slugs and rejects non-GitHub or malformed URLs', () => {
+    expect(parseGitHubRemoteSlug('https://github.com/Acme/Web-App.git')).toBe(
+      'Acme/Web-App',
+    );
+    expect(parseGitHubRemoteSlug('https://github.com/acme/web.app')).toBe(
+      'acme/web.app',
+    );
+    expect(parseGitHubRemoteSlug('https://github.com/acme/web-app/')).toBe(
+      'acme/web-app',
+    );
+    expect(parseGitHubRemoteSlug('https://github.com/acme/web-app.git/')).toBe(
+      'acme/web-app',
+    );
+    expect(parseGitHubRemoteSlug('git@github.com:acme/web-app.git')).toBe(
+      'acme/web-app',
+    );
+    expect(parseGitHubRemoteSlug('git@github.com:acme/web-app')).toBe(
+      'acme/web-app',
+    );
+    expect(parseGitHubRemoteSlug('git@github.com:acme/web-app/')).toBe(
+      'acme/web-app',
+    );
+    expect(parseGitHubRemoteSlug('ssh://git@github.com/acme/web-app.git')).toBe(
+      'acme/web-app',
+    );
+    expect(parseGitHubRemoteSlug('ssh://git@github.com:22/acme/web-app')).toBe(
+      'acme/web-app',
+    );
+
+    // Non-GitHub or malformed URLs
+    expect(parseGitHubRemoteSlug('')).toBeNull();
+    expect(parseGitHubRemoteSlug('https://gitlab.com/acme/web-app.git')).toBeNull();
+    expect(parseGitHubRemoteSlug('git@bitbucket.org:acme/web-app.git')).toBeNull();
+    expect(parseGitHubRemoteSlug('https://github.com.evil.com/acme/web-app.git')).toBeNull();
+    expect(parseGitHubRemoteSlug('https://evil-github.com/acme/web-app.git')).toBeNull();
+    expect(parseGitHubRemoteSlug('https://github.com/acme/web-app/tree/main')).toBeNull();
+    expect(parseGitHubRemoteSlug('https://github.com/acme')).toBeNull();
+    expect(parseGitHubRemoteSlug('https://github.com/acme/web-app?tab=readme')).toBeNull();
+    expect(parseGitHubRemoteSlug('file:///github.com/acme/web-app.git')).toBeNull();
+    expect(parseGitHubRemoteSlug('/local/path/to/repo')).toBeNull();
+    expect(parseGitHubRemoteSlug('https://github.com/../web-app')).toBeNull();
+  });
+
+  it('resolves localRepos via origin remote with caching and respects linkedRepos precedence', async () => {
+    clearLocalRepoRemoteSlugCache();
+    const fakeHome = path.join(tmpRoot, 'home');
+    const repoA = path.join(fakeHome, 'code', 'repo-a');
+    const repoB = path.join(fakeHome, 'code', 'repo-b');
+    const missingDir = path.join(fakeHome, 'code', 'deleted-repo');
+
+    let gitCalls = 0;
+    const mockExecFile = async (
+      _file: string,
+      args: string[],
+      opts?: { timeout?: number },
+    ) => {
+      gitCalls += 1;
+      expect(opts?.timeout).toBe(3_000);
+      const dir = args[1];
+      if (dir === path.resolve(missingDir)) {
+        throw new Error('ENOENT');
+      }
+      if (dir === path.resolve(repoA)) {
+        return { stdout: 'https://gitlab.com/acme/demo.git\n', stderr: '' };
+      }
+      if (dir === path.resolve(repoB)) {
+        return { stdout: 'git@github.com:Acme/Demo.git\n', stderr: '' };
+      }
+      throw new Error(`unexpected dir ${dir}`);
+    };
+
+    // 1. Explicit linkedRepos wins without running git
+    const linkedWin = await resolveLocalRepoPathForPr(
+      { 'acme/demo': '~/linked/demo' },
+      ['~/code/repo-b'],
+      'acme',
+      'demo',
+      fakeHome,
+      { execFileFn: mockExecFile, nowMs: 1_000 },
+    );
+    expect(linkedWin).toBe(path.join(fakeHome, 'linked/demo'));
+    expect(gitCalls).toBe(0);
+
+    // 2. Falls back to localRepos, skips missing & non-GitHub repos, matches case-insensitively
+    const matched1 = await resolveLocalRepoPathForPr(
+      {},
+      ['~/code/deleted-repo', '~/code/repo-a', '~/code/repo-b', '~/code/repo-b/'],
+      'acme',
+      'demo',
+      fakeHome,
+      { execFileFn: mockExecFile, nowMs: 1_000, cacheTtlMs: 30_000 },
+    );
+    expect(matched1).toBe(repoB);
+    expect(gitCalls).toBe(3);
+
+    // 3. Cached within TTL: repo-a and repo-b do not re-run git; deleted-repo was not cached on error
+    gitCalls = 0;
+    const matched2 = await resolveLocalRepoPathForPr(
+      {},
+      ['~/code/repo-a', '~/code/repo-b'],
+      'ACME',
+      'DEMO',
+      fakeHome,
+      { execFileFn: mockExecFile, nowMs: 10_000, cacheTtlMs: 30_000 },
+    );
+    expect(matched2).toBe(repoB);
+    expect(gitCalls).toBe(0);
+
+    // 4. Expired TTL re-runs git inspection
+    const matched3 = await resolveLocalRepoPathForPr(
+      {},
+      ['~/code/repo-b'],
+      'acme',
+      'demo',
+      fakeHome,
+      { execFileFn: mockExecFile, nowMs: 40_000, cacheTtlMs: 30_000 },
+    );
+    expect(matched3).toBe(repoB);
+    expect(gitCalls).toBe(1);
+
+    // 5. Real git repo with origin remote works end-to-end
+    clearLocalRepoRemoteSlugCache();
+    await initRepoWithCommits(userRepo);
+    await gitCmd(userRepo, [
+      'remote',
+      'add',
+      'origin',
+      'ssh://git@github.com/acme/real-repo.git',
+    ]);
+    const realMatch = await resolveLocalRepoPathForPr(
+      {},
+      [userRepo],
+      'acme',
+      'real-repo',
+    );
+    expect(realMatch).toBe(userRepo);
   });
 });

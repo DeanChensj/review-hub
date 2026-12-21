@@ -26,6 +26,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { isMatchingSavedEngineDefault } from '../lib/job-state.js';
 import { formatSkillLabel } from '../lib/review-skill.js';
 import { ModelSelector } from './ModelSelector.js';
 import { ReviewSkillSelector } from './ReviewSkillSelector.js';
@@ -57,6 +58,13 @@ interface HarnessToolbarProps {
   runningModelLabel?: string | null;
   crossCheckRunning: boolean;
   crossCheckProgress: Record<string, 'started' | 'completed' | 'failed'>;
+  crossCheckMessages?: Record<string, string>;
+  savedDefaultHarness?: string | null;
+  savedDefaultModels?: Record<string, string>;
+  onSaveConfigDefaults?: (opts?: {
+    harnessId?: string;
+    model?: string;
+  }) => Promise<void>;
   deltaAvailable?: boolean;
   lastReviewedSha?: string | null;
   onVerifyFixes?: () => Promise<void>;
@@ -123,6 +131,10 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   runningModelLabel = null,
   crossCheckRunning,
   crossCheckProgress,
+  crossCheckMessages = {},
+  savedDefaultHarness = null,
+  savedDefaultModels = {},
+  onSaveConfigDefaults,
   deltaAvailable = false,
   lastReviewedSha = null,
   onVerifyFixes,
@@ -156,6 +168,7 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   const [unavailableOpen, setUnavailableOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [pickedHarnesses, setPickedHarnesses] = useState<string[]>([]);
+  const [savingDefaults, setSavingDefaults] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const htmlPopoverRef = useRef<HTMLDivElement | null>(null);
   const reportCopiedTimerRef = useRef<number | null>(null);
@@ -187,6 +200,33 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
   const effectiveHarnessAvailable = harnesses.some(
     (h) => h.id === effectivePopoverHarnessId && h.available,
   );
+  const matchesSavedDefault = useMemo(
+    () =>
+      isMatchingSavedEngineDefault({
+        harnessId: effectivePopoverHarnessId,
+        model: selectedModel,
+        savedDefaultHarness,
+        savedDefaultModels,
+      }),
+    [
+      effectivePopoverHarnessId,
+      selectedModel,
+      savedDefaultHarness,
+      savedDefaultModels,
+    ],
+  );
+  const handleSaveDefaultsClick = async () => {
+    if (!onSaveConfigDefaults || savingDefaults) return;
+    setSavingDefaults(true);
+    try {
+      await onSaveConfigDefaults({
+        harnessId: effectivePopoverHarnessId,
+        model: selectedModel,
+      });
+    } finally {
+      setSavingDefaults(false);
+    }
+  };
 
   useEffect(() => {
     if (
@@ -400,23 +440,27 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
       <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
         {progressEntries.length > 0 && (
           <div className="hidden items-center gap-1.5 rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-0.5 text-[10px] font-mono sm:inline-flex">
-            {progressEntries.map(([hid, st]) => (
-              <span
-                key={hid}
-                className="inline-flex items-center gap-1 text-[var(--rh-muted)]"
-              >
-                {st === 'started' && (
-                  <Loader2 className="h-2.5 w-2.5 animate-spin text-[var(--rh-accent)]" />
-                )}
-                {st === 'completed' && (
-                  <CheckCircle2 className="h-2.5 w-2.5 text-emerald-500" />
-                )}
-                {st === 'failed' && (
-                  <XCircle className="h-2.5 w-2.5 text-rose-500" />
-                )}
-                {hid}
-              </span>
-            ))}
+            {progressEntries.map(([hid, st]) => {
+              const detailMsg = crossCheckMessages[hid];
+              return (
+                <span
+                  key={hid}
+                  title={detailMsg ? `${hid}: ${detailMsg}` : `${hid}: ${st}`}
+                  className="inline-flex items-center gap-1 text-[var(--rh-muted)]"
+                >
+                  {st === 'started' && (
+                    <Loader2 className="h-2.5 w-2.5 animate-spin text-[var(--rh-accent)]" />
+                  )}
+                  {st === 'completed' && (
+                    <CheckCircle2 className="h-2.5 w-2.5 text-emerald-500" />
+                  )}
+                  {st === 'failed' && (
+                    <XCircle className="h-2.5 w-2.5 text-rose-500" />
+                  )}
+                  {hid}
+                </span>
+              );
+            })}
           </div>
         )}
 
@@ -637,12 +681,30 @@ export const HarnessToolbar: React.FC<HarnessToolbarProps> = ({
                       <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
                         Engine
                       </span>
-                      {engineLockedToThread && threadHarnessId && (
-                        <span className="inline-flex items-center gap-1 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-[var(--rh-muted)]">
-                          <Lock className="h-2.5 w-2.5 shrink-0" />
-                          Locked to thread
-                        </span>
-                      )}
+                      <div className="flex items-center gap-2">
+                        {engineLockedToThread && threadHarnessId && (
+                          <span className="inline-flex items-center gap-1 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-[var(--rh-muted)]">
+                            <Lock className="h-2.5 w-2.5 shrink-0" />
+                            Locked to thread
+                          </span>
+                        )}
+                        {onSaveConfigDefaults && effectiveHarnessAvailable && (
+                          matchesSavedDefault ? (
+                            <span className="text-[10px] text-[var(--rh-muted)]">
+                              Default
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={savingDefaults}
+                              onClick={() => void handleSaveDefaultsClick()}
+                              className="text-[10.5px] font-medium text-[var(--rh-accent)] transition hover:underline disabled:opacity-50"
+                            >
+                              {savingDefaults ? 'Saving…' : 'Set as default'}
+                            </button>
+                          )
+                        )}
+                      </div>
                     </div>
                     {availableHarnesses.length > 0 ? (
                       <div className="space-y-1">

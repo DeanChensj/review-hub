@@ -2357,4 +2357,159 @@ describe('ReviewHubServer', () => {
       await pagedServer.close();
     }
   });
+
+  it('supports keepUnpublishedDrafts partial publish and returns persisted crossCheckResult and session diagnostics in PR bundles', async () => {
+    const authHeaders = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    // 1. Run CrossCheck via HTTP and confirm localState.crossCheckResult persists in GET /api/prs/...
+    const sseController = new AbortController();
+    const sseRes = await fetch(`${baseUrl}/api/events`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: sseController.signal,
+    });
+    expect(sseRes.status).toBe(200);
+
+    const ccRes = await fetch(`${baseUrl}/api/prs/acme/app/7/crosscheck`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ harnessIds: ['agy', 'codex'] }),
+    });
+    expect(ccRes.status).toBe(202);
+
+    const reader = sseRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let ccBuf = '';
+    while (!ccBuf.includes('"crosscheck_completed"')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      ccBuf += decoder.decode(value, { stream: true });
+    }
+    sseController.abort();
+
+    // Persist session diagnostic fields on the latest session and verify GET bundle returns both
+    const latestSession = store.listSessionsByPr('github:acme/app#7')[0]!;
+    store.updateSession(latestSession.id, {
+      warnings: ['Skill fallback notice'],
+      filteredLowConfidenceCount: 3,
+      fallbackToFullDiff: true,
+    });
+
+    const bundleRes = await fetch(`${baseUrl}/api/prs/acme/app/7`, {
+      headers: authHeaders,
+    });
+    expect(bundleRes.status).toBe(200);
+    const bundle = (await bundleRes.json()) as {
+      localState: {
+        crossCheckResult?: {
+          prId: string;
+          harnessIds: string[];
+          combinedVerdict: string | null;
+        } | null;
+      } | null;
+      sessions: Array<{
+        id: string;
+        warnings?: string[];
+        filteredLowConfidenceCount?: number;
+        fallbackToFullDiff?: boolean;
+      }>;
+    };
+    expect(bundle.localState?.crossCheckResult).toMatchObject({
+      prId: 'github:acme/app#7',
+      harnessIds: ['agy', 'codex'],
+      combinedVerdict: 'Needs Work',
+    });
+    expect(bundle.sessions.find((s) => s.id === latestSession.id)).toMatchObject({
+      warnings: ['Skill fallback notice'],
+      filteredLowConfidenceCount: 3,
+      fallbackToFullDiff: true,
+    });
+
+    // 2. Partial publish with keepUnpublishedDrafts: true keeps unchecked AI draft active & skips 'dropped' telemetry
+    const pr17Id = 'github:acme/app#17';
+    const keptDraft = store.createDraft({
+      prId: pr17Id,
+      file: 'a.ts',
+      line: 1,
+      body: 'Publish this finding',
+      source: 'ai',
+      harnessIds: ['agy'],
+      enabled: true,
+    });
+    const savedDraft = store.createDraft({
+      prId: pr17Id,
+      file: 'a.ts',
+      line: 1,
+      body: 'Hold this finding for later',
+      source: 'ai',
+      harnessIds: ['agy'],
+      enabled: false,
+    });
+
+    const partialPubRes = await fetch(`${baseUrl}/api/prs/acme/app/17/publish-review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        action: 'COMMENT',
+        body: 'First review pass',
+        keepUnpublishedDrafts: true,
+      }),
+    });
+    expect(partialPubRes.status).toBe(200);
+    const partialPubBody = (await partialPubRes.json()) as {
+      drafts: Array<{ id: string; status: string; enabled: boolean }>;
+    };
+    expect(store.getDraft(keptDraft.id)?.status).toBe('published');
+    expect(store.getDraft(savedDraft.id)).toMatchObject({
+      status: 'disabled',
+      enabled: false,
+    });
+    expect(partialPubBody.drafts).toEqual([
+      expect.objectContaining({
+        id: savedDraft.id,
+        status: 'disabled',
+        enabled: false,
+      }),
+    ]);
+
+    const statsAfterPartial = (await (
+      await fetch(`${baseUrl}/api/stats/precision`, { headers: authHeaders })
+    ).json()) as {
+      stats: Array<{ harnessId: string; keptVerbatim: number; dropped: number }>;
+    };
+    expect(statsAfterPartial.stats).toEqual([
+      expect.objectContaining({
+        harnessId: 'agy',
+        keptVerbatim: 1,
+        dropped: 0,
+      }),
+    ]);
+
+    // 3. Subsequent publish without keepUnpublishedDrafts drops the remaining unchecked AI draft
+    const fullPubRes = await fetch(`${baseUrl}/api/prs/acme/app/17/publish-review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        action: 'COMMENT',
+        body: 'Second review pass',
+      }),
+    });
+    expect(fullPubRes.status).toBe(200);
+    expect(store.getDraft(savedDraft.id)?.status).toBe('dropped');
+
+    const statsAfterFull = (await (
+      await fetch(`${baseUrl}/api/stats/precision`, { headers: authHeaders })
+    ).json()) as {
+      stats: Array<{ harnessId: string; keptVerbatim: number; dropped: number }>;
+    };
+    expect(statsAfterFull.stats).toEqual([
+      expect.objectContaining({
+        harnessId: 'agy',
+        keptVerbatim: 1,
+        dropped: 1,
+      }),
+    ]);
+  });
 });

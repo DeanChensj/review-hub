@@ -586,6 +586,7 @@ export async function handlePrRoutes(
   ctx.store.markDraftsPublishedAndRecordPrecision(
     prId,
     selected.map((d) => d.id),
+    { keepUnpublishedDrafts: body.keepUnpublishedDrafts },
   );
   ctx.store.upsertPrState(prId, {
     lastReviewedSha: pr.headSha,

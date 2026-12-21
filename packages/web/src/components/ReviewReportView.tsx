@@ -26,6 +26,7 @@ import {
   ExternalLink,
   GitCompareArrows,
   ListChecks,
+  Loader2,
   Play,
   Plus,
   RotateCcw,
@@ -34,6 +35,7 @@ import {
   Sparkles,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import { confidenceBadgeClass } from '../lib/confidence.js';
@@ -63,6 +65,8 @@ interface ReviewReportViewProps {
   drafts: DraftComment[];
   isRunning: boolean;
   crossCheckRunning?: boolean;
+  crossCheckProgress?: Record<string, 'started' | 'completed' | 'failed'>;
+  crossCheckMessages?: Record<string, string>;
   showEngineBadges?: boolean;
   harnesses?: HarnessInfo[];
   selectedHarnessId?: string;
@@ -89,6 +93,7 @@ interface ReviewReportViewProps {
   ) => Promise<void>;
   streamingText: string;
   traceItems: RawTraceInput[];
+  liveActivity?: RawTraceInput[];
   crossCheckResult: CrossCheckResult | null;
   onJumpToDraft: (draft: DraftComment) => void;
   onJumpToFiles: () => void;
@@ -198,6 +203,8 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   drafts,
   isRunning,
   crossCheckRunning = false,
+  crossCheckProgress = {},
+  crossCheckMessages = {},
   showEngineBadges = false,
   harnesses = [],
   selectedHarnessId,
@@ -217,6 +224,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   onRetryWithHarness,
   streamingText,
   traceItems,
+  liveActivity = [],
   crossCheckResult,
   onJumpToDraft,
   onJumpToFiles,
@@ -226,6 +234,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
 }) => {
   const [traceOpen, setTraceOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
+  const [warningsOpen, setWarningsOpen] = useState(false);
   const [expandedIssueKey, setExpandedIssueKey] = useState<string | null>(null);
   const [focusExpanded, setFocusExpanded] = useState(false);
   const [addDraftOpen, setAddDraftOpen] = useState(false);
@@ -250,6 +259,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
     setExpandedIssueKey(null);
     setContextOpen(false);
     setTraceOpen(false);
+    setWarningsOpen(false);
     setFocusExpanded(false);
     setAddDraftOpen(false);
     setNewDraftFile('');
@@ -311,6 +321,12 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
 
   const linkedIssues = pr?.linkedIssues ?? [];
   const contextSources = session?.contextSources ?? [];
+  const filteredLowConfidenceCount = session?.filteredLowConfidenceCount ?? 0;
+  const sessionWarnings = session?.warnings ?? [];
+  const crossCheckProgressEntries = useMemo(
+    () => Object.entries(crossCheckProgress),
+    [crossCheckProgress],
+  );
   const expandedIssue = useMemo(() => {
     if (!expandedIssueKey) return null;
     return (
@@ -335,6 +351,10 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
   const formattedTrace = useMemo(
     () => traceItems.map((item, idx) => formatToolTraceEntry(item, idx)),
     [traceItems],
+  );
+  const formattedLiveTrace = useMemo(
+    () => liveActivity.map((item, idx) => formatToolTraceEntry(item, idx)),
+    [liveActivity],
   );
   const traceSummary = useMemo(
     () => summarizeToolTrace(formattedTrace),
@@ -641,6 +661,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
         {anyRunning && (() => {
           const activeRunningHarness = runningHarnessId || selectedHarnessId || '';
           const activeRunningModel = runningModelLabel || 'CLI default';
+          const recentLiveTrace = formattedLiveTrace.slice(-4);
           return (
             <section className="rounded-xl border border-[var(--rh-accent-border)] bg-[var(--rh-surface)] p-5">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -659,9 +680,78 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                   </span>
                 )}
               </div>
-              {streamingText && (
+              {crossCheckRunning && crossCheckProgressEntries.length > 0 && (
+                <div className="space-y-1.5 text-xs">
+                  {crossCheckProgressEntries.map(([hid, st]) => {
+                    const msg = crossCheckMessages[hid];
+                    return (
+                      <div
+                        key={hid}
+                        className="flex items-start gap-2 rounded-md bg-[var(--rh-bg)]/60 px-2.5 py-1.5"
+                      >
+                        <span className="mt-0.5 shrink-0">
+                          {st === 'started' && (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--rh-accent)]" />
+                          )}
+                          {st === 'completed' && (
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                          )}
+                          {st === 'failed' && (
+                            <XCircle className="h-3.5 w-3.5 text-rose-500" />
+                          )}
+                        </span>
+                        <span className="shrink-0 font-mono text-[11.5px] font-medium text-[var(--rh-text)]">
+                          {hid}
+                        </span>
+                        <span
+                          className={`min-w-0 flex-1 break-words text-[11.5px] ${
+                            st === 'failed'
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-[var(--rh-muted)]'
+                          }`}
+                        >
+                          {msg ||
+                            (st === 'started'
+                              ? 'Analyzing…'
+                              : st === 'completed'
+                                ? 'Completed'
+                                : 'Failed')}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {crossCheckRunning && recentLiveTrace.length > 0 && (
+                <div className="mt-2.5 space-y-1 border-t border-[var(--rh-border)] pt-2.5 font-mono text-[11px] text-[var(--rh-muted)]">
+                  {recentLiveTrace.map((entry) => (
+                    <div key={entry.id} className="flex items-center gap-2 truncate">
+                      <span className="shrink-0 text-[var(--rh-text-secondary)]">
+                        {entry.action}
+                      </span>
+                      {entry.target && entry.target !== entry.action && (
+                        <span className="min-w-0 truncate">{entry.target}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {!crossCheckRunning && streamingText && (
                 <RichMarkdown content={streamingText} theme={theme} size="report" />
               )}
+              {!crossCheckRunning && !streamingText && recentLiveTrace.length > 0 && (() => {
+                const latest = recentLiveTrace[recentLiveTrace.length - 1]!;
+                return (
+                  <div className="flex items-center gap-2 truncate font-mono text-[11px] text-[var(--rh-muted)]">
+                    <span className="shrink-0 text-[var(--rh-text-secondary)]">
+                      {latest.action}
+                    </span>
+                    {latest.target && latest.target !== latest.action && (
+                      <span className="min-w-0 truncate">{latest.target}</span>
+                    )}
+                  </div>
+                );
+              })()}
             </section>
           );
         })()}
@@ -831,8 +921,18 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                       </button>
                     )}
                     {session?.mode === 'delta' && (
-                      <span className="rounded-md bg-sky-500/12 px-2 py-1 text-[11px] font-medium text-sky-700 dark:text-sky-300">
+                      <span
+                        title={
+                          session.fallbackToFullDiff
+                            ? 'Incremental commit range was unavailable (e.g., after a rebase or force-push), so this verification reviewed the full diff.'
+                            : undefined
+                        }
+                        className="rounded-md bg-sky-500/12 px-2 py-1 text-[11px] font-medium text-sky-700 dark:text-sky-300"
+                      >
                         Delta Verify
+                        {session.fallbackToFullDiff && (
+                          <span className="opacity-80"> · full diff fallback</span>
+                        )}
                       </span>
                     )}
                     {crossCheckResult ? (
@@ -892,8 +992,11 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
               </div>
             )}
 
-            {/* Lightweight merged inline metadata strip for Review Context & Read-Only Tool Trace */}
-            {(contextSources.length > 0 || formattedTrace.length > 0) && (
+            {/* Lightweight merged inline metadata strip for Review Context, Diagnostics & Read-Only Tool Trace */}
+            {(contextSources.length > 0 ||
+              formattedTrace.length > 0 ||
+              filteredLowConfidenceCount > 0 ||
+              sessionWarnings.length > 0) && (
               <div className={!(verdict || summary) ? 'pt-3.5' : ''}>
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-5 pb-3 text-[11.5px] text-[var(--rh-muted)]">
                   {contextSources.length > 0 && (
@@ -903,6 +1006,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                       onClick={() => {
                         setContextOpen((o) => !o);
                         setTraceOpen(false);
+                        setWarningsOpen(false);
                       }}
                       className={`inline-flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] ${
                         contextOpen ? 'text-[var(--rh-text)]' : ''
@@ -920,11 +1024,28 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                     </button>
                   )}
 
-                  {contextSources.length > 0 && formattedTrace.length > 0 && (
-                    <span aria-hidden="true" className="text-[var(--rh-border-strong)]">
-                      ·
-                    </span>
+                  {filteredLowConfidenceCount > 0 && (
+                    <>
+                      {contextSources.length > 0 && (
+                        <span aria-hidden="true" className="text-[var(--rh-border-strong)]">
+                          ·
+                        </span>
+                      )}
+                      <span
+                        title="Low-confidence AI suggestions filtered out below the configured minimum confidence threshold."
+                        className="tabular-nums text-[var(--rh-muted)]"
+                      >
+                        {filteredLowConfidenceCount} filtered (&lt;min confidence)
+                      </span>
+                    </>
                   )}
+
+                  {(contextSources.length > 0 || filteredLowConfidenceCount > 0) &&
+                    formattedTrace.length > 0 && (
+                      <span aria-hidden="true" className="text-[var(--rh-border-strong)]">
+                        ·
+                      </span>
+                    )}
 
                   {formattedTrace.length > 0 && (
                     <button
@@ -933,6 +1054,7 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                       onClick={() => {
                         setTraceOpen((o) => !o);
                         setContextOpen(false);
+                        setWarningsOpen(false);
                       }}
                       className={`inline-flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] ${
                         traceOpen ? 'text-[var(--rh-text)]' : ''
@@ -947,7 +1069,52 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                       )}
                     </button>
                   )}
+
+                  {sessionWarnings.length > 0 && (
+                    <>
+                      {(contextSources.length > 0 ||
+                        filteredLowConfidenceCount > 0 ||
+                        formattedTrace.length > 0) && (
+                        <span aria-hidden="true" className="text-[var(--rh-border-strong)]">
+                          ·
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        aria-expanded={warningsOpen}
+                        onClick={() => {
+                          setWarningsOpen((o) => !o);
+                          setContextOpen(false);
+                          setTraceOpen(false);
+                        }}
+                        className={`inline-flex min-w-0 items-center gap-1 rounded px-1 py-0.5 text-left transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] ${
+                          warningsOpen ? 'text-[var(--rh-text)]' : ''
+                        }`}
+                      >
+                        <AlertTriangle className="h-3 w-3 shrink-0 text-amber-500/80" />
+                        <span className="tabular-nums">
+                          {sessionWarnings.length}{' '}
+                          {sessionWarnings.length === 1 ? 'warning' : 'warnings'}
+                        </span>
+                        {warningsOpen ? (
+                          <ChevronDown className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <ChevronRight className="h-3 w-3 shrink-0" />
+                        )}
+                      </button>
+                    </>
+                  )}
                 </div>
+
+                {warningsOpen && sessionWarnings.length > 0 && (
+                  <div className="mx-5 mb-3 max-h-40 space-y-1 overflow-y-auto rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface-2)]/50 px-3 py-2 text-[11px] text-[var(--rh-text-secondary)]">
+                    {sessionWarnings.map((warning, idx) => (
+                      <div key={idx} className="leading-relaxed">
+                        {warning}
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {contextOpen && contextSources.length > 0 && (
                   <div className="mx-5 mb-3 max-h-52 space-y-1.5 overflow-y-auto rounded-lg border border-[var(--rh-border)] bg-[var(--rh-surface-2)]/50 px-3 py-2.5 text-[11px]">
@@ -1022,7 +1189,9 @@ export const ReviewReportView: React.FC<ReviewReportViewProps> = ({
                   verdict ||
                   summary ||
                   contextSources.length > 0 ||
-                  formattedTrace.length > 0
+                  formattedTrace.length > 0 ||
+                  filteredLowConfidenceCount > 0 ||
+                  sessionWarnings.length > 0
                     ? 'border-t border-[var(--rh-border)] pt-4'
                     : 'pt-5'
                 }`}
