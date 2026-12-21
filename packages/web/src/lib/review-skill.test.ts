@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  decodeSkillValue,
-  encodeSkillValue,
   formatSkillLabel,
+  normalizeReviewSkill,
   reviewSkillEquals,
 } from './review-skill.js';
 
@@ -22,23 +21,23 @@ describe('review-skill helpers', () => {
     },
   ];
 
-  it('encodes and decodes select values accurately', () => {
-    expect(encodeSkillValue({ mode: 'auto' })).toBe('__auto__');
-    expect(encodeSkillValue({ mode: 'builtin' })).toBe('__builtin__');
+  it('normalizes skill selections accurately', () => {
+    expect(normalizeReviewSkill(undefined)).toEqual({ mode: 'auto' });
+    expect(normalizeReviewSkill({ mode: 'builtin' })).toEqual({ mode: 'builtin' });
     expect(
-      encodeSkillValue({
+      normalizeReviewSkill({ mode: 'skill', source: 'local', path: '   ' }),
+    ).toEqual({ mode: 'auto' });
+    expect(
+      normalizeReviewSkill({
         mode: 'skill',
         source: 'repo',
-        path: '.claude/skills/payments-review/SKILL.md',
+        path: ' .claude/skills/payments-review/SKILL.md ',
+        includeBuiltinRubric: true,
       }),
-    ).toBe('repo:.claude/skills/payments-review/SKILL.md');
-
-    expect(decodeSkillValue('__auto__')).toEqual({ mode: 'auto' });
-    expect(decodeSkillValue('__builtin__')).toEqual({ mode: 'builtin' });
-    expect(decodeSkillValue('local:~/.claude/skills/react-perf/SKILL.md', true)).toEqual({
+    ).toEqual({
       mode: 'skill',
-      source: 'local',
-      path: '~/.claude/skills/react-perf/SKILL.md',
+      source: 'repo',
+      path: '.claude/skills/payments-review/SKILL.md',
       includeBuiltinRubric: true,
     });
   });

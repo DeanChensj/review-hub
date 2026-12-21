@@ -61,7 +61,6 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
   const [open, setOpen] = useState(false);
   const [customSource, setCustomSource] = useState<'repo' | 'local' | null>(null);
   const [draftPath, setDraftPath] = useState('');
-  const beforeCustomRef = useRef<ReviewSkillSelection>(normalized);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const listboxRef = useRef<HTMLDivElement | null>(null);
@@ -137,14 +136,15 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
   }, [open]);
 
   const selectOption = (next: ReviewSkillSelection) => {
-    onChange(next);
+    if (!reviewSkillEquals(next, normalized)) {
+      onChange(next);
+    }
     setOpen(false);
     triggerRef.current?.focus();
   };
 
   const enterCustomMode = (source: 'repo' | 'local') => {
     setOpen(false);
-    beforeCustomRef.current = normalized;
     setDraftPath(
       normalized.mode === 'skill' && normalized.source === source
         ? normalized.path
@@ -156,21 +156,22 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
   const commitCustom = (source: 'repo' | 'local') => {
     const trimmed = draftPath.trim();
     if (!trimmed) {
-      onChange(beforeCustomRef.current);
       setCustomSource(null);
       return;
     }
-    onChange({
+    const next: ReviewSkillSelection = {
       mode: 'skill',
       source,
       path: trimmed,
       ...(keepBuiltin ? { includeBuiltinRubric: true } : {}),
-    });
+    };
+    if (!reviewSkillEquals(next, normalized)) {
+      onChange(next);
+    }
     setCustomSource(null);
   };
 
   const cancelCustom = () => {
-    onChange(beforeCustomRef.current);
     setCustomSource(null);
   };
 
@@ -397,7 +398,7 @@ export const ReviewSkillSelector: React.FC<ReviewSkillSelectorProps> = ({
               ref={listboxRef}
               role="listbox"
               aria-label="Review skill options"
-              className="rh-popover-in absolute left-0 right-0 top-full z-50 mt-1.5 max-h-72 overflow-y-auto rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-1.5 shadow-[var(--rh-shadow-popover)]"
+              className="rh-popover-in absolute left-0 right-0 top-full z-50 mt-1.5 max-h-80 overflow-y-auto rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-1.5 shadow-[var(--rh-shadow-popover)]"
             >
               <div className="space-y-0.5">
                 <button
