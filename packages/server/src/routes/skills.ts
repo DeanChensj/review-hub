@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  normalizeRepoSkillKey,
   type ReviewSkillCatalogItem,
   type ReviewSkillSelection,
   ReviewSkillSelectionSchema,
@@ -23,9 +24,17 @@ import {
 } from './context.js';
 import { resolveWorkspacePath } from './local.js';
 
+const MAX_REPO_REVIEW_SKILLS = 200;
+
 const UpdateSkillConfigSchema = z.object({
   defaultReviewSkill: ReviewSkillSelectionSchema.optional(),
   extraSkillDirs: z.array(z.string().trim().min(1).max(1024)).max(20).optional(),
+  repoReviewSkill: z
+    .object({
+      repoKey: z.string().trim().min(1).max(256),
+      skill: ReviewSkillSelectionSchema.nullable(),
+    })
+    .optional(),
 });
 
 async function dirExists(dirPath: string): Promise<boolean> {
@@ -35,6 +44,42 @@ async function dirExists(dirPath: string): Promise<boolean> {
 function findLinkedRepoPath(linkedRepos: Record<string, string>, owner: string, repo: string): string | undefined {
   const target = `${owner}/${repo}`.toLowerCase();
   return Object.entries(linkedRepos).find(([slug, p]) => slug.toLowerCase() === target && p.trim())?.[1];
+}
+
+function normalizeRepoReviewSkillsMap(
+  raw?: Record<string, ReviewSkillSelection>,
+): Record<string, ReviewSkillSelection> {
+  const out: Record<string, ReviewSkillSelection> = {};
+  if (!raw) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const normalized = normalizeRepoSkillKey(k);
+    if (normalized) {
+      out[normalized] = v;
+    }
+  }
+  return out;
+}
+
+async function validateSkillSelection(
+  selection: ReviewSkillSelection,
+  userHomeDir?: string,
+): Promise<ReviewSkillSelection> {
+  if (selection.mode !== 'skill') return selection;
+  try {
+    if (selection.source === 'repo') {
+      return {
+        ...selection,
+        path: assertSafeRepoRelativeSkillPath(selection.path),
+      };
+    }
+    const { displayPath } = await resolveSafeLocalSkillPath(selection.path, {
+      userHomeDir,
+      allowDir: false,
+    });
+    return { ...selection, path: displayPath };
+  } catch (err) {
+    throw new HttpError(400, err instanceof Error ? err.message : String(err));
+  }
 }
 
 async function resolveSkillsResponse(ctx: RouteContext, urlObj?: URL) {
@@ -81,6 +126,7 @@ async function resolveSkillsResponse(ctx: RouteContext, urlObj?: URL) {
 
   return {
     defaultReviewSkill: ctx.config.defaultReviewSkill ?? { mode: 'auto' as const },
+    repoReviewSkills: normalizeRepoReviewSkillsMap(ctx.config.repoReviewSkills),
     extraSkillDirs: ctx.config.extraSkillDirs ?? [],
     skills,
   };
@@ -123,37 +169,59 @@ export async function handleSkillRoutes(
       }
     }
 
-    let nextDefaultSkill: ReviewSkillSelection | undefined = body.defaultReviewSkill;
-    if (nextDefaultSkill?.mode === 'skill') {
-      try {
-        if (nextDefaultSkill.source === 'repo') {
-          nextDefaultSkill = {
-            ...nextDefaultSkill,
-            path: assertSafeRepoRelativeSkillPath(nextDefaultSkill.path),
-          };
-        } else {
-          const { displayPath } = await resolveSafeLocalSkillPath(nextDefaultSkill.path, {
-            userHomeDir: ctx.userHomeDir,
-            allowDir: false,
-          });
-          nextDefaultSkill = { ...nextDefaultSkill, path: displayPath };
-        }
-      } catch (err) {
-        throw new HttpError(400, err instanceof Error ? err.message : String(err));
+    const nextDefaultSkill = body.defaultReviewSkill
+      ? await validateSkillSelection(body.defaultReviewSkill, ctx.userHomeDir)
+      : undefined;
+
+    let normalizedRepoKey: string | undefined;
+    let validatedRepoSkill: ReviewSkillSelection | null | undefined;
+    if (body.repoReviewSkill !== undefined) {
+      const key = normalizeRepoSkillKey(body.repoReviewSkill.repoKey);
+      if (!key) {
+        throw new HttpError(400, 'Invalid repository key for review skill.');
       }
+      normalizedRepoKey = key;
+      validatedRepoSkill =
+        body.repoReviewSkill.skill === null
+          ? null
+          : await validateSkillSelection(body.repoReviewSkill.skill, ctx.userHomeDir);
     }
 
     await withConfigMutationLock(ctx, async () => {
-      await saveConfig(
-        {
-          ...ctx.config,
-          ...(nextDefaultSkill !== undefined ? { defaultReviewSkill: nextDefaultSkill } : {}),
-          ...(nextExtraSkillDirs !== undefined ? { extraSkillDirs: nextExtraSkillDirs } : {}),
-        },
-        ctx.configHomeDir,
-      );
+      let nextRepoSkills: Record<string, ReviewSkillSelection> | undefined;
+      if (normalizedRepoKey !== undefined && validatedRepoSkill !== undefined) {
+        const map = normalizeRepoReviewSkillsMap(ctx.config.repoReviewSkills);
+        if (validatedRepoSkill === null) {
+          delete map[normalizedRepoKey];
+        } else {
+          if (!(normalizedRepoKey in map) && Object.keys(map).length >= MAX_REPO_REVIEW_SKILLS) {
+            throw new HttpError(400, 'Too many saved per-repo review skills (max 200).');
+          }
+          map[normalizedRepoKey] = validatedRepoSkill;
+        }
+        nextRepoSkills = Object.keys(map).length > 0 ? map : undefined;
+      }
+
+      const nextConfig = {
+        ...ctx.config,
+        ...(nextDefaultSkill !== undefined ? { defaultReviewSkill: nextDefaultSkill } : {}),
+        ...(nextExtraSkillDirs !== undefined ? { extraSkillDirs: nextExtraSkillDirs } : {}),
+        ...(normalizedRepoKey !== undefined ? { repoReviewSkills: nextRepoSkills } : {}),
+      };
+      if (normalizedRepoKey !== undefined && nextRepoSkills === undefined) {
+        delete nextConfig.repoReviewSkills;
+      }
+
+      await saveConfig(nextConfig, ctx.configHomeDir);
       if (nextDefaultSkill !== undefined) ctx.config.defaultReviewSkill = nextDefaultSkill;
       if (nextExtraSkillDirs !== undefined) ctx.config.extraSkillDirs = nextExtraSkillDirs;
+      if (normalizedRepoKey !== undefined) {
+        if (nextRepoSkills !== undefined) {
+          ctx.config.repoReviewSkills = nextRepoSkills;
+        } else {
+          delete ctx.config.repoReviewSkills;
+        }
+      }
     });
 
     sendJson(res, 200, await resolveSkillsResponse(ctx));

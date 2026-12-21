@@ -1710,9 +1710,11 @@ describe('ReviewHubServer', () => {
     expect(listRes.status).toBe(200);
     const listJson = (await listRes.json()) as {
       defaultReviewSkill: { mode: string };
+      repoReviewSkills: Record<string, unknown>;
       skills: Array<{ source: string; path: string; label: string }>;
     };
     expect(listJson.defaultReviewSkill.mode).toBe('auto');
+    expect(listJson.repoReviewSkills).toEqual({});
 
     // Reject invalid extraSkillDirs and traversal repo skill paths
     const badExtraRes = await fetch(`${baseUrl}/api/skills`, {
@@ -1868,6 +1870,177 @@ describe('ReviewHubServer', () => {
       await new Promise((r) => setTimeout(r, 25));
     }
     expect(chatDone).toBe(true);
+
+    // Reject invalid repoKey and traversal repo skill path for repoReviewSkill
+    const badRepoKeyRes = await fetch(`${baseUrl}/api/skills`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        repoReviewSkill: { repoKey: '../bad/repo', skill: { mode: 'builtin' } },
+      }),
+    });
+    expect(badRepoKeyRes.status).toBe(400);
+
+    const badRepoOverridePathRes = await fetch(`${baseUrl}/api/skills`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        repoReviewSkill: {
+          repoKey: 'acme/app',
+          skill: { mode: 'skill', source: 'repo', path: '../secret.md' },
+        },
+      }),
+    });
+    expect(badRepoOverridePathRes.status).toBe(400);
+
+    // Persist per-repo review skill for PR repo (mixed case) and local workspace
+    const setPrRepoSkillRes = await fetch(`${baseUrl}/api/skills`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        defaultReviewSkill: { mode: 'builtin' },
+        repoReviewSkill: {
+          repoKey: 'Acme/App',
+          skill: {
+            mode: 'skill',
+            source: 'repo',
+            path: '.claude/skills/custom-security/SKILL.md',
+          },
+        },
+      }),
+    });
+    expect(setPrRepoSkillRes.status).toBe(200);
+    const setPrRepoJson = (await setPrRepoSkillRes.json()) as {
+      repoReviewSkills: Record<string, unknown>;
+    };
+    expect(setPrRepoJson.repoReviewSkills).toEqual({
+      'acme/app': {
+        mode: 'skill',
+        source: 'repo',
+        path: '.claude/skills/custom-security/SKILL.md',
+      },
+    });
+
+    const localRepoKey = `local:${addLocalJson.workspaceId.toUpperCase()}`;
+    const setLocalRepoSkillRes = await fetch(`${baseUrl}/api/skills`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        repoReviewSkill: {
+          repoKey: localRepoKey,
+          skill: { mode: 'skill', source: 'local', path: localSkillFile },
+        },
+      }),
+    });
+    expect(setLocalRepoSkillRes.status).toBe(200);
+    const setLocalRepoJson = (await setLocalRepoSkillRes.json()) as {
+      repoReviewSkills: Record<string, unknown>;
+    };
+    expect(setLocalRepoJson.repoReviewSkills[`local:${addLocalJson.workspaceId}`]).toEqual({
+      mode: 'skill',
+      source: 'local',
+      path: expect.stringContaining('my-local-skill.md'),
+    });
+
+    // Trigger PR review WITHOUT reviewSkill -> automatically applies repoReviewSkills['acme/app'] over defaultReviewSkill
+    const existingBeforeRepoDefault = new Set(
+      store.listSessionsByPr('github:acme/app#7').map((s) => s.id),
+    );
+    recordedPromptByHarness.agy = '';
+    const autoRepoTriggerRes = await fetch(`${baseUrl}/api/prs/acme/app/7/review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: 'agy' }),
+    });
+    expect(autoRepoTriggerRes.status).toBe(202);
+    let repoDefaultSession: ReturnType<ReviewHubStore['listSessionsByPr']>[number] | undefined;
+    for (let i = 0; i < 40; i++) {
+      const sessions = store.listSessionsByPr('github:acme/app#7');
+      const created = sessions.find(
+        (s) => !existingBeforeRepoDefault.has(s.id) && s.status === 'completed',
+      );
+      if (created) {
+        repoDefaultSession = created;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(repoDefaultSession).toBeDefined();
+    expect(recordedPromptByHarness.agy).toContain('Check SSRF and auth tokens.');
+
+    // Explicit reviewSkill in request body still overrides repoReviewSkills
+    const existingBeforeExplicit = new Set(
+      store.listSessionsByPr('github:acme/app#7').map((s) => s.id),
+    );
+    recordedPromptByHarness.agy = '';
+    const explicitTriggerRes = await fetch(`${baseUrl}/api/prs/acme/app/7/review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        harnessId: 'agy',
+        reviewSkill: { mode: 'builtin' },
+      }),
+    });
+    expect(explicitTriggerRes.status).toBe(202);
+    let explicitSession: ReturnType<ReviewHubStore['listSessionsByPr']>[number] | undefined;
+    for (let i = 0; i < 40; i++) {
+      const sessions = store.listSessionsByPr('github:acme/app#7');
+      const created = sessions.find(
+        (s) => !existingBeforeExplicit.has(s.id) && s.status === 'completed',
+      );
+      if (created) {
+        explicitSession = created;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(explicitSession).toBeDefined();
+    expect(recordedPromptByHarness.agy).not.toContain('Check SSRF and auth tokens.');
+    expect(recordedPromptByHarness.agy).toContain(
+      '## Default Review Rubric (Karpathy Principles & Evidence Gate)',
+    );
+
+    // Clear repoReviewSkill with skill: null -> falls back to defaultReviewSkill (builtin)
+    const clearPrRepoSkillRes = await fetch(`${baseUrl}/api/skills`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        repoReviewSkill: { repoKey: 'acme/app', skill: null },
+      }),
+    });
+    expect(clearPrRepoSkillRes.status).toBe(200);
+    const clearPrRepoJson = (await clearPrRepoSkillRes.json()) as {
+      repoReviewSkills: Record<string, unknown>;
+    };
+    expect(clearPrRepoJson.repoReviewSkills['acme/app']).toBeUndefined();
+
+    const existingBeforeFallback = new Set(
+      store.listSessionsByPr('github:acme/app#7').map((s) => s.id),
+    );
+    recordedPromptByHarness.agy = '';
+    const fallbackTriggerRes = await fetch(`${baseUrl}/api/prs/acme/app/7/review`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: 'agy' }),
+    });
+    expect(fallbackTriggerRes.status).toBe(202);
+    let fallbackSession: ReturnType<ReviewHubStore['listSessionsByPr']>[number] | undefined;
+    for (let i = 0; i < 40; i++) {
+      const sessions = store.listSessionsByPr('github:acme/app#7');
+      const created = sessions.find(
+        (s) => !existingBeforeFallback.has(s.id) && s.status === 'completed',
+      );
+      if (created) {
+        fallbackSession = created;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(fallbackSession).toBeDefined();
+    expect(recordedPromptByHarness.agy).not.toContain('Check SSRF and auth tokens.');
+    expect(recordedPromptByHarness.agy).toContain(
+      '## Default Review Rubric (Karpathy Principles & Evidence Gate)',
+    );
   });
 
   it('updates and clears defaultHarness/defaultModels via PATCH /api/config/defaults and applies precedence on reviews', async () => {

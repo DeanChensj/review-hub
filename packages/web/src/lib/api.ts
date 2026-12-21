@@ -202,6 +202,7 @@ export function fetchHarnessModels(
 
 export interface SkillsResponse {
   defaultReviewSkill: ReviewSkillSelection;
+  repoReviewSkills: Record<string, ReviewSkillSelection>;
   extraSkillDirs: string[];
   skills: ReviewSkillCatalogItem[];
 }
@@ -227,6 +228,7 @@ export function fetchSkills(target?: SkillsTarget): Promise<SkillsResponse> {
 export function updateSkillsConfig(patch: {
   defaultReviewSkill?: ReviewSkillSelection;
   extraSkillDirs?: string[];
+  repoReviewSkill?: { repoKey: string; skill: ReviewSkillSelection | null };
 }): Promise<SkillsResponse> {
   if (isStaticDemoMode()) return demoApi.demoUpdateSkillsConfig(patch);
   return apiRequest<SkillsResponse>('/api/skills', {

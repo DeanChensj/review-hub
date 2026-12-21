@@ -13,11 +13,14 @@ import {
   HarnessPrecisionStats,
   InboxScope,
   makePrId,
+  makePrRepoSkillKey,
+  normalizeRepoSkillKey,
   PrLocalState,
   PrReviewState,
   PublishReviewAction,
   PublishReviewResult,
   PullRequestDetail,
+  resolveConfiguredReviewSkill,
   ReviewContextSource,
   ReviewHubConfig,
   ReviewSession,
@@ -39,6 +42,7 @@ interface DemoStoreState {
   watchedRepos: string[];
   stats: HarnessPrecisionStats[];
   defaultReviewSkill: ReviewSkillSelection;
+  repoReviewSkills: Record<string, ReviewSkillSelection>;
   extraSkillDirs: string[];
   listeners: Set<(event: ServerStreamEvent) => void>;
 }
@@ -53,6 +57,7 @@ function getState(): DemoStoreState {
       watchedRepos: [...dataset.config.watchedRepos],
       stats: dataset.precisionStats.map((s) => ({ ...s })),
       defaultReviewSkill: dataset.config.defaultReviewSkill ?? { mode: 'auto' },
+      repoReviewSkills: { ...(dataset.config.repoReviewSkills ?? {}) },
       extraSkillDirs: [...(dataset.config.extraSkillDirs ?? [])],
       listeners: new Set(),
     };
@@ -386,7 +391,11 @@ export async function demoTriggerPrReview(
   const jobId = `demo-job-${Date.now()}`;
   const harnessId = input.harnessId ?? 'codex';
   const model = input.model?.trim() || undefined;
-  const effectiveSkill = input.reviewSkill ?? getState().defaultReviewSkill;
+  const state = getState();
+  const effectiveSkill =
+    input.reviewSkill ??
+    resolveConfiguredReviewSkill(state, makePrRepoSkillKey(owner, repo)) ??
+    { mode: 'auto' };
   const existing = fixture.sessions[0];
   const sessionId = `demo-sess-${Date.now()}`;
 
@@ -877,6 +886,7 @@ function buildDemoSkillsResponse(target?: SkillsTarget): SkillsResponse {
       : [];
   return {
     defaultReviewSkill: state.defaultReviewSkill,
+    repoReviewSkills: { ...state.repoReviewSkills },
     extraSkillDirs: [...state.extraSkillDirs],
     skills: [...repoSkills, ...DEMO_LOCAL_SKILLS].map((s) => ({ ...s })),
   };
@@ -889,6 +899,7 @@ export async function demoFetchSkills(target?: SkillsTarget): Promise<SkillsResp
 export async function demoUpdateSkillsConfig(patch: {
   defaultReviewSkill?: ReviewSkillSelection;
   extraSkillDirs?: string[];
+  repoReviewSkill?: { repoKey: string; skill: ReviewSkillSelection | null };
 }): Promise<SkillsResponse> {
   const state = getState();
   if (patch.defaultReviewSkill !== undefined) {
@@ -896,6 +907,17 @@ export async function demoUpdateSkillsConfig(patch: {
   }
   if (patch.extraSkillDirs !== undefined) {
     state.extraSkillDirs = [...patch.extraSkillDirs];
+  }
+  if (patch.repoReviewSkill !== undefined) {
+    const key = normalizeRepoSkillKey(patch.repoReviewSkill.repoKey);
+    if (!key) {
+      throw new Error('Invalid repository key for review skill.');
+    }
+    if (patch.repoReviewSkill.skill === null) {
+      delete state.repoReviewSkills[key];
+    } else {
+      state.repoReviewSkills[key] = patch.repoReviewSkill.skill;
+    }
   }
   return buildDemoSkillsResponse();
 }

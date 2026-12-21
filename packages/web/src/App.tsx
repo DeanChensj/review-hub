@@ -593,7 +593,11 @@ export function App() {
               onChangeReviewFocus={hub.handleChangeReviewFocus}
               reviewSkill={hub.activeReviewSkill}
               globalDefaultReviewSkill={hub.globalDefaultReviewSkill}
+              savedRepoReviewSkill={hub.savedRepoReviewSkill}
+              repoLabel={hub.activeRepoLabel}
               onChangeReviewSkill={hub.handleChangeReviewSkill}
+              onSaveRepoReviewSkill={hub.handleSaveActiveRepoReviewSkill}
+              onClearRepoReviewSkill={hub.handleClearActiveRepoReviewSkill}
               onSetGlobalDefaultSkill={hub.handleSetGlobalDefaultSkill}
               skills={hub.activeSkills}
               skillsLoading={hub.skillsLoading}
@@ -848,6 +852,7 @@ export function App() {
       {hub.showReviewSkillsModal && (
         <ReviewSkillsModal
           skillsConfig={hub.skillsConfig}
+          localRepoNamesByKey={hub.localRepoNamesByKey}
           loading={hub.skillsLoading}
           onRefresh={hub.loadSkillsConfig}
           onSaveConfig={hub.handleUpdateSkillsConfig}
