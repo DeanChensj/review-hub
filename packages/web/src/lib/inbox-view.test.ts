@@ -3,12 +3,14 @@ import type { InboxPullRequest } from './api.js';
 import {
   type AdHocPrEntry,
   buildLoadedRepoCountMap,
+  buildTargetDeepLinkUrl,
   buildVisibleNavTargets,
   classifyPrTurnStatus,
   collectExpandedOrderedPrs,
   computePrStackMap,
   filterInboxPrs,
   findNextNeedsReviewPr,
+  formatPrDeepLinkParam,
   groupInboxPrs,
   INBOX_DEFAULT_LIMIT,
   INBOX_MAX_LIMIT,
@@ -18,6 +20,7 @@ import {
   mergeAdHocInboxPrs,
   nextInboxLimit,
   parseInboxSearchQuery,
+  parsePrDeepLinkParam,
   resolveScopeAfterWatchRepo,
   shouldShowWatchedRepoZeroCount,
   sortInboxPrs,
@@ -822,5 +825,80 @@ describe('inbox-view helpers', () => {
     expect(shouldShowWatchedRepoZeroCount('my_repos', true)).toBe(false);
     expect(shouldShowWatchedRepoZeroCount('requested', true)).toBe(false);
     expect(shouldShowWatchedRepoZeroCount('authored', true)).toBe(false);
+  });
+
+  it('parses and formats ?pr=owner/repo#num deep-link params strictly', () => {
+    expect(formatPrDeepLinkParam('acme', 'review-hub', 42)).toBe(
+      'acme/review-hub#42',
+    );
+
+    expect(parsePrDeepLinkParam('acme/review-hub#42')).toEqual({
+      owner: 'acme',
+      repo: 'review-hub',
+      number: 42,
+      prId: 'github:acme/review-hub#42',
+    });
+    expect(parsePrDeepLinkParam('  Org_1.x/My.Repo-2#123  ')).toEqual({
+      owner: 'Org_1.x',
+      repo: 'My.Repo-2',
+      number: 123,
+      prId: 'github:Org_1.x/My.Repo-2#123',
+    });
+
+    // Rejects invalid inputs, path traversal segments, zero/negative/leading-zero/unsafe numbers
+    const invalidInputs: Array<string | null> = [
+      null,
+      '',
+      '   ',
+      'acme/repo',
+      'acme/repo#',
+      'acme/repo#0',
+      'acme/repo#01',
+      'acme/repo#-5',
+      'acme/repo#1.5',
+      'acme/repo#abc',
+      'acme/repo#9999999999999999999999',
+      './repo#1',
+      '../repo#1',
+      'acme/.#1',
+      'acme/..#1',
+      'acme/repo/extra#1',
+      'acme/repo#1#2',
+      'acme /repo#1',
+      'acme/repo?x=1#1',
+      'https://github.com/acme/repo/pull/1',
+    ];
+    for (const bad of invalidInputs) {
+      expect(parsePrDeepLinkParam(bad)).toBeNull();
+    }
+  });
+
+  it('builds target deep-link URLs preserving unrelated params and hash while clearing opposite param', () => {
+    expect(
+      buildTargetDeepLinkUrl(
+        { pathname: '/', search: '?tab=files&local=abc123def456', hash: '#L10' },
+        { kind: 'pr', owner: 'acme', repo: 'app', number: 42 },
+      ),
+    ).toBe('/?tab=files&pr=acme%2Fapp%2342#L10');
+
+    expect(
+      buildTargetDeepLinkUrl(
+        { pathname: '/review-hub/', search: '?pr=acme%2Fapp%2342&demo=1', hash: '#top' },
+        { kind: 'local', workspaceId: 'ws1234567890' },
+      ),
+    ).toBe('/review-hub/?demo=1&local=ws1234567890#top');
+
+    // Round-trip URLSearchParams decoding
+    const nextUrl = buildTargetDeepLinkUrl(
+      { pathname: '/', search: '', hash: '' },
+      { kind: 'pr', owner: 'acme', repo: 'app', number: 7 },
+    );
+    const parsedQuery = new URLSearchParams(nextUrl.split('?')[1]).get('pr');
+    expect(parsePrDeepLinkParam(parsedQuery)).toEqual({
+      owner: 'acme',
+      repo: 'app',
+      number: 7,
+      prId: 'github:acme/app#7',
+    });
   });
 });

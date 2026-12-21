@@ -233,3 +233,63 @@ export function stripRedundantReportHeader(
 
   return out.join('\n').trim();
 }
+
+const LOCKFILE_BASENAMES = new Set([
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  'cargo.lock',
+  'go.sum',
+  'uv.lock',
+  'poetry.lock',
+  'composer.lock',
+  'gemfile.lock',
+  'podfile.lock',
+  'bun.lock',
+  'bun.lockb',
+  'flake.lock',
+  'pipfile.lock',
+]);
+
+const GENERATED_DIR_SEGMENTS = new Set(['dist', 'web-dist', 'vendor']);
+
+const GENERATED_BASENAME_RE =
+  /(?:\.(?:pb\.go|pb\.ts|min\.js|min\.css|gen\.go|gen\.ts|snap|d\.ts\.map|js\.map|css\.map)|_pb2\.py|\.generated\.[^/]+)$/i;
+
+/**
+ * Returns true when `filePath` points to a package lockfile, vendored tree,
+ * or generated build artifact that should be deprioritized in prompts and
+ * auto-collapsed by default in diff viewers.
+ *
+ * Intentionally does NOT match normal documentation (`README.md`, `docs/*.md`)
+ * or regular hand-authored source code.
+ */
+export function isGeneratedOrLockfilePath(filePath: string): boolean {
+  const normalized = filePath
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/^\/+/, '');
+  if (!normalized) {
+    return false;
+  }
+
+  const segments = normalized.split('/').filter(Boolean);
+  if (segments.length === 0) {
+    return false;
+  }
+
+  const baseLower = segments[segments.length - 1]!.toLowerCase();
+  if (LOCKFILE_BASENAMES.has(baseLower)) {
+    return true;
+  }
+
+  for (let i = 0; i < segments.length - 1; i++) {
+    if (GENERATED_DIR_SEGMENTS.has(segments[i]!.toLowerCase())) {
+      return true;
+    }
+  }
+
+  return GENERATED_BASENAME_RE.test(baseLower);
+}

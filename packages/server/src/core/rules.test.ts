@@ -620,4 +620,115 @@ describe('discoverRepoRules', () => {
       '.agents/skills/helper/SKILL.md',
     ]);
   });
+
+  it('strips leading UTF-8 BOM before frontmatter parsing and scoped rule discovery', async () => {
+    const bomFrontmatter = [
+      '\uFEFF---',
+      'name: bom-rule',
+      'description: Review pull requests with BOM frontmatter',
+      'globs:',
+      '  - "packages/api/**/*.ts"',
+      '---',
+      '# BOM Rule Heading',
+      'Always validate input payloads.',
+    ].join('\n');
+
+    const parsed = parseMarkdownFrontmatter(bomFrontmatter);
+    expect(parsed.name).toBe('bom-rule');
+    expect(parsed.globs).toEqual(['packages/api/**/*.ts']);
+    expect(parsed.firstHeading).toBe('BOM Rule Heading');
+    expect(parsed.body.startsWith('\uFEFF')).toBe(false);
+
+    await fs.mkdir(path.join(worktreePath, '.cursor/rules'), { recursive: true });
+    await fs.writeFile(
+      path.join(worktreePath, '.cursor/rules/bom.mdc'),
+      bomFrontmatter,
+      'utf8',
+    );
+    await fs.mkdir(path.join(worktreePath, '.agents/skills/bom-check'), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(worktreePath, '.agents/skills/bom-check/SKILL.md'),
+      '\uFEFF---\nname: pr-review-bom\ndescription: Review pull requests\n---\n# BOM Skill\nCheck BOM handling.',
+      'utf8',
+    );
+
+    const matched = await discoverRepoRules({
+      worktreePath,
+      changedFiles: ['packages/api/src/routes.ts'],
+    });
+    expect(matched.files.some((f) => f.relativePath === '.cursor/rules/bom.mdc')).toBe(true);
+    expect(
+      matched.files.some((f) => f.relativePath === '.agents/skills/bom-check/SKILL.md'),
+    ).toBe(true);
+
+    // Non-matching changed file must NOT match the BOM-prefixed globs rule
+    const unmatched = await discoverRepoRules({
+      worktreePath,
+      changedFiles: ['packages/web/src/App.tsx'],
+    });
+    expect(unmatched.files.some((f) => f.relativePath === '.cursor/rules/bom.mdc')).toBe(false);
+  });
+
+  it('protects ~/.review-hub/REVIEW.md and nested/scoped rules when multiple large root docs exceed Tier 1 cap', async () => {
+    const userHome = path.join(tmpRoot, 'home-budget');
+    const rhHome = path.join(userHome, '.review-hub');
+    await fs.mkdir(rhHome, { recursive: true });
+    await fs.mkdir(path.join(worktreePath, '.cursor/rules'), { recursive: true });
+
+    // 2 x 18KB distinct root docs = 36KB total (would previously exhaust the entire 36KB default budget!)
+    await fs.writeFile(
+      path.join(worktreePath, 'AGENTS.md'),
+      `# Root Agents\n${'A'.repeat(18_000)}`,
+    );
+    await fs.writeFile(
+      path.join(worktreePath, 'CLAUDE.md'),
+      `# Root Claude\n${'C'.repeat(18_000)}`,
+    );
+    await fs.writeFile(
+      path.join(worktreePath, 'packages/api/AGENTS.md'),
+      '# API Nested Rules\nValidate all request schemas.\n',
+    );
+    await fs.writeFile(
+      path.join(worktreePath, '.cursor/rules/api.mdc'),
+      '---\nglobs: "packages/api/**/*.ts"\n---\nEnsure SQL parameters are bound.\n',
+    );
+    await fs.writeFile(
+      path.join(rhHome, 'REVIEW.md'),
+      '# Personal Review Rubric\nFocus on correctness and security.\n',
+    );
+
+    const res = await discoverRepoRules({
+      worktreePath,
+      changedFiles: ['packages/api/src/handler.ts'],
+      includeUserLocal: true,
+      userHomeDir: userHome,
+      reviewHubHomeDir: rhHome,
+    });
+
+    const paths = res.files.map((f) => f.relativePath);
+    expect(paths).toContain('AGENTS.md');
+    expect(paths).toContain('packages/api/AGENTS.md');
+    expect(paths).toContain('.cursor/rules/api.mdc');
+    expect(paths).toContain('~/.review-hub/REVIEW.md');
+    expect(res.includeDefaultRubric).toBe(false);
+
+    // Even when nested & scoped repo rules are also huge, ~/.review-hub/REVIEW.md still loads via reserved headroom
+    await fs.writeFile(
+      path.join(worktreePath, 'packages/api/AGENTS.md'),
+      `# Huge Nested\n${'N'.repeat(25_000)}`,
+    );
+    const resUnderHeavyNested = await discoverRepoRules({
+      worktreePath,
+      changedFiles: ['packages/api/src/handler.ts'],
+      includeUserLocal: true,
+      userHomeDir: userHome,
+      reviewHubHomeDir: rhHome,
+    });
+    expect(
+      resUnderHeavyNested.files.some((f) => f.relativePath === '~/.review-hub/REVIEW.md'),
+    ).toBe(true);
+    expect(resUnderHeavyNested.includeDefaultRubric).toBe(false);
+  });
 });

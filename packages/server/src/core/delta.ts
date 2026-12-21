@@ -26,6 +26,7 @@ import {
   formatLinkedIssuesSection,
   localToPromptTarget,
   parseReviewActionPlan,
+  prioritizeDiffForPrompt,
   prToPromptTarget,
   ReviewPromptTarget,
 } from './action-plan.js';
@@ -45,7 +46,11 @@ import {
   DiscoverRepoRulesResult,
   toReviewContextSources,
 } from './rules.js';
-import { resolveLocalRepoPathForPr, WorktreeManager } from './worktree.js';
+import {
+  isGitHubDiffTooLargeError,
+  resolveLocalRepoPathForPr,
+  WorktreeManager,
+} from './worktree.js';
 
 export interface DeltaStatus {
   available: boolean;
@@ -182,12 +187,18 @@ export function buildDeltaVerifyPrompt(
         ].join('\n')
       : '## Unresolved Review Threads to Verify\n- (No unresolved GitHub review threads on this PR.)';
 
-  let diffText = input.deltaDiff.rawDiff;
-  let diffNotice = '';
-  if (diffText.length > maxDiffChars) {
-    diffText = diffText.slice(0, maxDiffChars);
-    diffNotice = `\n\n[Delta diff truncated at ${maxDiffChars} chars. Inspect remaining files directly in the checked-out workspace: ${input.deltaDiff.files.map((f) => f.path).join(', ')}]`;
-  }
+  const prioritizedDiff = prioritizeDiffForPrompt(
+    input.deltaDiff.rawDiff,
+    maxDiffChars,
+  );
+  const diffText = prioritizedDiff.diff;
+  const deprioritizedSuffix =
+    prioritizedDiff.deprioritizedCount > 0
+      ? ` (${prioritizedDiff.deprioritizedCount} generated/lockfile diff(s) deprioritized to the end.)`
+      : '';
+  const diffNotice = prioritizedDiff.truncated
+    ? `\n\n[Delta diff truncated at ${maxDiffChars} chars.${deprioritizedSuffix} Inspect remaining files directly in the checked-out workspace: ${input.deltaDiff.files.map((f) => f.path).join(', ')}]`
+    : '';
 
   const diffHeader = isLocal
     ? `## Current Local Diff (Snapshot \`${target.headSha}\`, previously reviewed \`${input.lastReviewedSha}\`)`
@@ -379,6 +390,33 @@ export class DeltaVerifier {
       opts.number,
     );
 
+    const diffWarnings: string[] = [];
+    let localRepoPath: string | undefined;
+    let ensuredWorktree:
+      | Awaited<ReturnType<WorktreeManager['ensurePrWorktree']>>
+      | undefined;
+
+    const ensureWorktreeOnce = async () => {
+      if (ensuredWorktree) {
+        return ensuredWorktree;
+      }
+      localRepoPath = await resolveLocalRepoPathForPr(
+        this.config.linkedRepos,
+        this.config.localRepos,
+        opts.owner,
+        opts.repo,
+        this.userHomeDir,
+      );
+      ensuredWorktree = await this.worktrees.ensurePrWorktree({
+        owner: opts.owner,
+        repo: opts.repo,
+        prNumber: opts.number,
+        headSha: pr.headSha,
+        localRepoPath,
+      });
+      return ensuredWorktree;
+    };
+
     let fallbackToFullDiff = false;
     let deltaDiff: PullRequestDiff;
     try {
@@ -390,29 +428,40 @@ export class DeltaVerifier {
       );
     } catch {
       fallbackToFullDiff = true;
-      deltaDiff = await this.forge.getPullRequestDiff(
-        opts.owner,
-        opts.repo,
-        opts.number,
-        pr.baseSha,
-        pr.headSha,
-      );
+      try {
+        deltaDiff = await this.forge.getPullRequestDiff(
+          opts.owner,
+          opts.repo,
+          opts.number,
+          pr.baseSha,
+          pr.headSha,
+        );
+      } catch (fullDiffErr) {
+        if (
+          !isGitHubDiffTooLargeError(fullDiffErr) ||
+          !pr.baseSha ||
+          !pr.headSha ||
+          typeof this.worktrees?.getPrDiffFromWorktree !== 'function'
+        ) {
+          throw fullDiffErr;
+        }
+        const wtForDiff = await ensureWorktreeOnce();
+        deltaDiff = await this.worktrees.getPrDiffFromWorktree({
+          owner: opts.owner,
+          repo: opts.repo,
+          prNumber: opts.number,
+          baseSha: pr.baseSha,
+          headSha: pr.headSha,
+          localRepoPath,
+          existingWorktreePath: wtForDiff.worktreePath,
+        });
+        diffWarnings.push(
+          'GitHub diff exceeded API size limit (HTTP 406); generated diff locally from detached worktree.',
+        );
+      }
     }
 
-    const localRepoPath = await resolveLocalRepoPathForPr(
-      this.config.linkedRepos,
-      this.config.localRepos,
-      opts.owner,
-      opts.repo,
-      this.userHomeDir,
-    );
-    const wt = await this.worktrees.ensurePrWorktree({
-      owner: opts.owner,
-      repo: opts.repo,
-      prNumber: opts.number,
-      headSha: pr.headSha,
-      localRepoPath,
-    });
+    const wt = await ensureWorktreeOnce();
 
     const configuredReviewSkill = resolveConfiguredReviewSkill(
       this.config,
@@ -486,7 +535,10 @@ export class DeltaVerifier {
     let fullText = '';
     let errorMessage: string | null = null;
     let toolTrace: ToolTraceEntry[] = [];
-    const warnings: string[] = skillWarning ? [skillWarning] : [];
+    const warnings: string[] = [
+      ...diffWarnings,
+      ...(skillWarning ? [skillWarning] : []),
+    ];
     const forwardEvent = (ev: StreamEvent): void => {
       if (ev.type === 'session_model') {
         resolvedModel = ev.model;

@@ -10,6 +10,7 @@ import {
   Rows3,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { filterDiffFiles } from '../../lib/diff.js';
 
 interface DiffToolbarProps {
   files: DiffFile[];
@@ -69,10 +70,21 @@ export const DiffToolbar: React.FC<DiffToolbarProps> = ({
   onSetPreferredMode,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [fileFilter, setFileFilter] = useState('');
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const filterInputRef = useRef<HTMLInputElement | null>(null);
+  const showFileFilter = files.length > 10;
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen) {
+      setFileFilter('');
+      return;
+    }
+    if (showFileFilter) {
+      requestAnimationFrame(() => {
+        filterInputRef.current?.focus();
+      });
+    }
     const onPointerDown = (e: PointerEvent) => {
       if (
         menuRef.current &&
@@ -94,7 +106,12 @@ export const DiffToolbar: React.FC<DiffToolbarProps> = ({
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [menuOpen]);
+  }, [menuOpen, showFileFilter]);
+
+  const filteredFiles = useMemo(
+    () => (showFileFilter ? filterDiffFiles(files, fileFilter) : files),
+    [files, fileFilter, showFileFilter],
+  );
 
   const { totalAdditions, totalDeletions } = useMemo(() => {
     let adds = 0;
@@ -138,62 +155,93 @@ export const DiffToolbar: React.FC<DiffToolbarProps> = ({
             <div
               role="menu"
               aria-label="Jump to changed file"
-              className="rh-popover-in absolute left-0 top-full z-30 mt-1.5 max-h-80 w-80 overflow-y-auto rounded-lg border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-1 text-xs shadow-[var(--rh-shadow-popover)]"
+              className="rh-popover-in absolute left-0 top-full z-30 mt-1.5 flex max-h-80 w-80 flex-col rounded-lg border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] text-xs shadow-[var(--rh-shadow-popover)]"
             >
-              {files.map((file) => {
-                const count = draftCountByFile.get(file.path) ?? 0;
-                const active = activeFilePath === file.path;
-                const badge = statusBadge(file.status);
-                const slashIdx = file.path.lastIndexOf('/');
-                const dir = slashIdx >= 0 ? file.path.slice(0, slashIdx + 1) : '';
-                const base = slashIdx >= 0 ? file.path.slice(slashIdx + 1) : file.path;
-                return (
-                  <button
-                    key={file.path}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onJumpToFile(file.path);
-                      setMenuOpen(false);
+              {showFileFilter && (
+                <div className="shrink-0 border-b border-[var(--rh-border)] p-1.5">
+                  <input
+                    ref={filterInputRef}
+                    type="text"
+                    value={fileFilter}
+                    onChange={(e) => setFileFilter(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.stopPropagation();
+                        setMenuOpen(false);
+                      } else if (e.key === 'Enter' && filteredFiles[0]) {
+                        e.preventDefault();
+                        onJumpToFile(filteredFiles[0].path);
+                        setMenuOpen(false);
+                      }
                     }}
-                    title={file.path}
-                    className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition ${
-                      active
-                        ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-text)]'
-                        : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span
-                        className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] font-semibold leading-none ${badge.cls}`}
+                    placeholder="Filter files…"
+                    aria-label="Filter changed files"
+                    className="w-full rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2 py-1 text-[11px] text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent-border)] focus:outline-none"
+                  />
+                </div>
+              )}
+              <div className="overflow-y-auto p-1">
+                {filteredFiles.length === 0 ? (
+                  <div className="px-2 py-3 text-center text-[11px] text-[var(--rh-muted)]">
+                    No matching files
+                  </div>
+                ) : (
+                  filteredFiles.map((file) => {
+                    const count = draftCountByFile.get(file.path) ?? 0;
+                    const active = activeFilePath === file.path;
+                    const badge = statusBadge(file.status);
+                    const slashIdx = file.path.lastIndexOf('/');
+                    const dir = slashIdx >= 0 ? file.path.slice(0, slashIdx + 1) : '';
+                    const base = slashIdx >= 0 ? file.path.slice(slashIdx + 1) : file.path;
+                    return (
+                      <button
+                        key={file.path}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onJumpToFile(file.path);
+                          setMenuOpen(false);
+                        }}
+                        title={file.path}
+                        className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition ${
+                          active
+                            ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-text)]'
+                            : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
+                        }`}
                       >
-                        {badge.label}
-                      </span>
-                      <span className="min-w-0 truncate font-mono text-[11px]">
-                        {dir && (
-                          <span className="text-[var(--rh-muted)]">{dir}</span>
-                        )}
-                        <span className="font-medium text-[var(--rh-text)]">
-                          {base}
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className={`shrink-0 rounded px-1 py-0.5 font-mono text-[9px] font-semibold leading-none ${badge.cls}`}
+                          >
+                            {badge.label}
+                          </span>
+                          <span className="min-w-0 truncate font-mono text-[11px]">
+                            {dir && (
+                              <span className="text-[var(--rh-muted)]">{dir}</span>
+                            )}
+                            <span className="font-medium text-[var(--rh-text)]">
+                              {base}
+                            </span>
+                          </span>
                         </span>
-                      </span>
-                    </span>
-                    <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] tabular-nums">
-                      {count > 0 && (
-                        <span className="rounded bg-[var(--rh-accent-soft)] px-1 font-semibold text-[var(--rh-accent)]">
-                          {count}
+                        <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10px] tabular-nums">
+                          {count > 0 && (
+                            <span className="rounded bg-[var(--rh-accent-soft)] px-1 font-semibold text-[var(--rh-accent)]">
+                              {count}
+                            </span>
+                          )}
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            +{file.additions}
+                          </span>
+                          <span className="text-rose-600 dark:text-rose-400">
+                            -{file.deletions}
+                          </span>
                         </span>
-                      )}
-                      <span className="text-emerald-600 dark:text-emerald-400">
-                        +{file.additions}
-                      </span>
-                      <span className="text-rose-600 dark:text-rose-400">
-                        -{file.deletions}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
             </div>
           )}
         </div>

@@ -1553,4 +1553,204 @@ describe('Delta Verify Fixes', () => {
     expect(stored?.filteredLowConfidenceCount).toBe(1);
     expect(stored?.warnings).toEqual(res.session.warnings);
   });
+
+  it('prioritizes source code ahead of lockfiles in delta prompts and falls back to worktree diff on HTTP 406', async () => {
+    const lockFirstRawDiff = [
+      'diff --git a/package-lock.json b/package-lock.json',
+      '--- a/package-lock.json',
+      '+++ b/package-lock.json',
+      '@@ -1,1 +1,2 @@',
+      `+${'P'.repeat(300)}`,
+      'diff --git a/a.ts b/a.ts',
+      '--- a/a.ts',
+      '+++ b/a.ts',
+      '@@ -1,1 +1,1 @@',
+      '-export const a = 1;',
+      '+export const a = 2;',
+    ].join('\n');
+
+    const deltaPrompt = buildDeltaVerifyPrompt({
+      pr: {
+        id: 'github:acme/app#44',
+        forge: 'github',
+        owner: 'acme',
+        repo: 'app',
+        number: 44,
+        title: 'Delta lockfile priority',
+        url: 'https://github.com/acme/app/pull/44',
+        state: 'OPEN',
+        isDraft: false,
+        author: { login: 'alice' },
+        baseRef: 'main',
+        headRef: 'feat/delta',
+        baseSha: sha1,
+        headSha: sha2,
+        additions: 2,
+        deletions: 1,
+        changedFiles: 2,
+        ciStatus: 'SUCCESS',
+        reviewState: 'CHANGES_REQUESTED',
+        createdAt: '2026-12-21T00:00:00Z',
+        updatedAt: '2026-12-21T00:00:00Z',
+        labels: [],
+        body: '',
+        nodeId: 'PR_44',
+        commitsCount: 2,
+      },
+      lastReviewedSha: sha1,
+      deltaDiff: {
+        prId: 'github:acme/app#44',
+        baseSha: sha1,
+        headSha: sha2,
+        rawDiff: lockFirstRawDiff,
+        files: [
+          { path: 'package-lock.json', status: 'modified', additions: 1, deletions: 0, patch: '', isBinary: false },
+          { path: 'a.ts', status: 'modified', additions: 1, deletions: 1, patch: '', isBinary: false },
+        ],
+      },
+      fallbackToFullDiff: true,
+      threads: [],
+      rules: { files: [], combinedPromptSection: '' },
+      maxDiffChars: 180,
+    });
+    expect(deltaPrompt).toContain('+export const a = 2;');
+    expect(deltaPrompt).toContain('1 generated/lockfile diff(s) deprioritized');
+
+    // End-to-end verifyFixes 406 fallback when both compare and full PR diff fail (406)
+    let seenPrompt = '';
+    const driver: HarnessDriver = {
+      id: 'agy',
+      label: 'Mock Agy',
+      kind: 'acp',
+      async detect() {
+        return { available: true, version: '1.0.0' };
+      },
+      async *startSession(opts): AsyncIterable<HarnessEvent> {
+        seenPrompt = opts.prompt;
+        yield {
+          type: 'text_delta',
+          delta: [
+            'Verified fixes locally.',
+            '```json:review_action_plan',
+            JSON.stringify({
+              verdict: 'LGTM',
+              risk: 'Low',
+              summary: 'Verified via local worktree diff.',
+              draft_comments: [],
+              resolve_thread_ids: [],
+            }),
+            '```',
+          ].join('\n'),
+        };
+        yield { type: 'done', fullText: '' };
+      },
+      async *sendFollowUp(): AsyncIterable<HarnessEvent> {
+        yield { type: 'done', fullText: '' };
+      },
+    };
+    const harnesses = new HarnessRegistry();
+    harnesses.register(driver);
+
+    let fullDiffError: Error = new Error(
+      'GitHub REST HTTP 406 for /repos/acme/delta-406/pulls/19: {"message":"Sorry, the diff exceeded the maximum number of lines (20000).","errors":[{"code":"too_large"}]}',
+    );
+    const forge: ForgeProvider = {
+      name: 'github',
+      async checkAuth() {
+        return { authenticated: true, username: 'dev', host: 'github.com' };
+      },
+      async listReviewRequests() {
+        return [];
+      },
+      async getPullRequest(owner, repo, number) {
+        return {
+          id: `github:${owner}/${repo}#${number}`,
+          forge: 'github',
+          owner,
+          repo,
+          number,
+          title: 'Oversized delta PR',
+          url: `https://github.com/${owner}/${repo}/pull/${number}`,
+          state: 'OPEN',
+          isDraft: false,
+          author: { login: 'alice' },
+          baseRef: 'main',
+          headRef: 'feat/big',
+          baseSha: sha1,
+          headSha: sha2,
+          additions: 1,
+          deletions: 1,
+          changedFiles: 1,
+          ciStatus: 'SUCCESS',
+          reviewState: 'CHANGES_REQUESTED',
+          createdAt: '2026-12-21T00:00:00Z',
+          updatedAt: '2026-12-21T00:00:00Z',
+          labels: [],
+          body: '',
+          nodeId: 'PR_19',
+          commitsCount: 2,
+        };
+      },
+      async getPullRequestDiff() {
+        throw fullDiffError;
+      },
+      async getCommitRangeDiff() {
+        throw new Error('GitHub REST HTTP 404: force-pushed commit range unavailable');
+      },
+      async listReviewThreads() {
+        return [];
+      },
+      async savePendingReview() {
+        throw new Error('unused');
+      },
+      async publishReview() {
+        throw new Error('unused');
+      },
+      async resolveReviewThread() {},
+      parsePrUrl() {
+        return null;
+      },
+    };
+
+    const prId = 'github:acme/delta-406#19';
+    store.upsertPrState(prId, { lastReviewedSha: sha1 });
+    const verifier = new DeltaVerifier({
+      forge,
+      store,
+      worktrees: new WorktreeManager({ homeDir: path.join(tmpRoot, 'rh-406') }),
+      harnesses,
+      config: {
+        linkedRepos: { 'acme/delta-406': localRepo },
+        localRepos: [],
+        watchedRepos: [],
+        customAcpHarnesses: [],
+        rubricGlobs: [],
+        discoverLocalContext: false,
+      },
+    });
+
+    const res = await verifier.verifyFixes({
+      owner: 'acme',
+      repo: 'delta-406',
+      number: 19,
+      harnessId: 'agy',
+    });
+
+    expect(res.fallbackToFullDiff).toBe(true);
+    expect(seenPrompt).toContain('+export const a = 2;');
+    expect(res.warnings.some((w) => w.includes('HTTP 406'))).toBe(true);
+    expect(res.session.warnings?.some((w) => w.includes('HTTP 406'))).toBe(true);
+
+    // Non-406 full diff error still propagates
+    store.upsertPrState(prId, { lastReviewedSha: sha1 });
+    fullDiffError = new Error('GitHub REST HTTP 403 for /repos/acme/delta-406/pulls/19: Forbidden');
+    await expect(
+      verifier.verifyFixes({
+        owner: 'acme',
+        repo: 'delta-406',
+        number: 19,
+        harnessId: 'agy',
+      }),
+    ).rejects.toThrow(/HTTP 403/);
+  });
 });

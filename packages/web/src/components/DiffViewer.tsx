@@ -1,9 +1,10 @@
-import type {
-  CommentSeverity,
-  CommentSide,
-  DiffFile,
-  DraftComment,
-  ReviewThread,
+import {
+  type CommentSeverity,
+  type CommentSide,
+  type DiffFile,
+  type DraftComment,
+  isGeneratedOrLockfilePath,
+  type ReviewThread,
 } from '@review-hub/shared';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -249,6 +250,28 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
     return counts;
   }, [drafts]);
 
+  const threadCountByFile = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of threads) {
+      if (t.path) {
+        counts.set(t.path, (counts.get(t.path) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [threads]);
+
+  const filesSignature = useMemo(
+    () => files.map((f) => f.path).join('\0'),
+    [files],
+  );
+  const prevFilesSignatureRef = useRef(filesSignature);
+  useEffect(() => {
+    if (prevFilesSignatureRef.current !== filesSignature) {
+      prevFilesSignatureRef.current = filesSignature;
+      setCollapsedOverrides({});
+    }
+  }, [filesSignature]);
+
   const sortedFiles = useMemo(
     () => sortDiffFilesByDrafts(files, draftCountByFile),
     [files, draftCountByFile],
@@ -260,8 +283,13 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   );
 
   const defaultCollapsed = useMemo(
-    () => computeDefaultCollapsedFiles(sortedFiles, draftCountByFile),
-    [sortedFiles, draftCountByFile],
+    () =>
+      computeDefaultCollapsedFiles(
+        sortedFiles,
+        draftCountByFile,
+        threadCountByFile,
+      ),
+    [sortedFiles, draftCountByFile, threadCountByFile],
   );
 
   const isFileCollapsed = useCallback(
@@ -673,6 +701,7 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
           const collapsed = isFileCollapsed(file.path);
           const badge = statusBadge(file.status);
           const fileDraftCount = draftCountByFile.get(file.path) ?? 0;
+          const isGenerated = isGeneratedOrLockfilePath(file.path);
 
           return (
             <section
@@ -706,6 +735,11 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
                   <span className="truncate font-mono text-xs font-medium text-[var(--rh-text)]">
                     {file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
                   </span>
+                  {isGenerated && (
+                    <span className="shrink-0 text-[10px] text-[var(--rh-muted)]">
+                      generated
+                    </span>
+                  )}
                   {fileDraftCount > 0 && (
                     <span className="rounded bg-[var(--rh-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--rh-accent)]">
                       {fileDraftCount} draft{fileDraftCount === 1 ? '' : 's'}

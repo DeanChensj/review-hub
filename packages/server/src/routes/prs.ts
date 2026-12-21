@@ -5,6 +5,7 @@ import {
   makePrId,
   PendingReviewRequestSchema,
   type PullRequestDetail,
+  type PullRequestDiff,
   PublishReviewRequestSchema,
   renderHtmlReviewReport,
   type ReviewCapabilities,
@@ -17,6 +18,10 @@ import {
   shasMatch,
 } from '../core/delta.js';
 import { resolveEffectiveModel } from '../core/review-runner.js';
+import {
+  isGitHubDiffTooLargeError,
+  resolveLocalRepoPathForPr,
+} from '../core/worktree.js';
 import {
   appendDegradedThreadsToBody,
   partitionThreadsAgainstDiff,
@@ -118,6 +123,48 @@ async function resolveViewerLogin(
   return auth?.username ?? null;
 }
 
+async function fetchPrDiffWithWorktreeFallback(
+  ctx: RouteContext,
+  owner: string,
+  repo: string,
+  number: number,
+  pr: PullRequestDetail,
+): Promise<PullRequestDiff> {
+  try {
+    return await ctx.forge.getPullRequestDiff(
+      owner,
+      repo,
+      number,
+      pr.baseSha,
+      pr.headSha,
+    );
+  } catch (err) {
+    if (
+      !isGitHubDiffTooLargeError(err) ||
+      !pr.baseSha ||
+      !pr.headSha ||
+      typeof ctx.worktrees?.getPrDiffFromWorktree !== 'function'
+    ) {
+      throw err;
+    }
+    const localRepoPath = await resolveLocalRepoPathForPr(
+      ctx.config.linkedRepos,
+      ctx.config.localRepos,
+      owner,
+      repo,
+      ctx.userHomeDir,
+    );
+    return ctx.worktrees.getPrDiffFromWorktree({
+      owner,
+      repo,
+      prNumber: number,
+      baseSha: pr.baseSha,
+      headSha: pr.headSha,
+      localRepoPath,
+    });
+  }
+}
+
 export async function handlePrRoutes(
   ctx: RouteContext,
   method: string,
@@ -135,7 +182,7 @@ export async function handlePrRoutes(
 
     const pr = await ctx.forge.getPullRequest(owner, repo, number);
     const [diff, threads, viewerLogin] = await Promise.all([
-      ctx.forge.getPullRequestDiff(owner, repo, number, pr.baseSha, pr.headSha),
+      fetchPrDiffWithWorktreeFallback(ctx, owner, repo, number, pr),
       ctx.forge.listReviewThreads(owner, repo, number),
       resolveViewerLogin(ctx.forge),
     ]);
@@ -207,12 +254,12 @@ export async function handlePrRoutes(
       prReportMatch[3],
     );
     const pr = await ctx.forge.getPullRequest(owner, repo, number);
-    const diff = await ctx.forge.getPullRequestDiff(
+    const diff = await fetchPrDiffWithWorktreeFallback(
+      ctx,
       owner,
       repo,
       number,
-      pr.baseSha,
-      pr.headSha,
+      pr,
     );
     const localState = ctx.store.getPrState(pr.id);
     const sessions = ctx.store.listSessionsByPr(pr.id);
@@ -486,12 +533,12 @@ export async function handlePrRoutes(
     const pr = await ctx.forge.getPullRequest(owner, repo, number);
     assertExpectedHeadSha(pr.headSha, body.expectedHeadSha);
     assertNoUnhandledPendingReview(pr, body.replaceExistingPending);
-    const diff = await ctx.forge.getPullRequestDiff(
+    const diff = await fetchPrDiffWithWorktreeFallback(
+      ctx,
       owner,
       repo,
       number,
-      pr.baseSha,
-      pr.headSha,
+      pr,
     );
     const selected = selectEnabledDrafts(ctx.store, prId, body.draftIds);
     const threads: DraftThreadInput[] = selected.map((d) => ({
@@ -542,12 +589,12 @@ export async function handlePrRoutes(
   const pr = await ctx.forge.getPullRequest(owner, repo, number);
   assertExpectedHeadSha(pr.headSha, body.expectedHeadSha);
   assertNoUnhandledPendingReview(pr, body.replaceExistingPending);
-  const diff = await ctx.forge.getPullRequestDiff(
+  const diff = await fetchPrDiffWithWorktreeFallback(
+    ctx,
     owner,
     repo,
     number,
-    pr.baseSha,
-    pr.headSha,
+    pr,
   );
   const selected = selectEnabledDrafts(ctx.store, prId, body.draftIds);
   const threads: DraftThreadInput[] = selected.map((d) => ({

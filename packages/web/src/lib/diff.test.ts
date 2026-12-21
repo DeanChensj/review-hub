@@ -6,6 +6,7 @@ import {
   computeDefaultCollapsedFiles,
   computeUnifiedWordDiffs,
   computeWordDiff,
+  filterDiffFiles,
   parsePatchHunks,
   sortDiffFilesByDrafts,
 } from './diff.js';
@@ -153,6 +154,87 @@ describe('web diff utilities', () => {
       'd.ts': true,
       'e.ts': true,
     });
+  });
+
+  it('auto-collapses generated/lockfile diffs unless they have drafts or review threads', () => {
+    const makeFile = (path: string): DiffFile => ({
+      path,
+      status: 'modified',
+      additions: 10,
+      deletions: 2,
+      patch: '',
+      isBinary: false,
+    });
+
+    // <= 4 files with 0 drafts: source file expanded, lockfile/generated auto-collapsed
+    const smallPr = [
+      makeFile('package-lock.json'),
+      makeFile('src/app.ts'),
+      makeFile('dist/bundle.min.js'),
+    ];
+    expect(computeDefaultCollapsedFiles(smallPr, new Map())).toEqual({
+      'package-lock.json': true,
+      'src/app.ts': false,
+      'dist/bundle.min.js': true,
+    });
+
+    // Generated file with an active draft is NEVER auto-collapsed
+    const withDraftOnLock = new Map<string, number>([['package-lock.json', 1]]);
+    expect(computeDefaultCollapsedFiles(smallPr, withDraftOnLock)).toEqual({
+      'package-lock.json': false,
+      'src/app.ts': true,
+      'dist/bundle.min.js': true,
+    });
+
+    // Generated file with a review thread is NEVER auto-collapsed
+    const withThreadOnGenerated = new Map<string, number>([
+      ['dist/bundle.min.js', 2],
+    ]);
+    expect(
+      computeDefaultCollapsedFiles(smallPr, new Map(), withThreadOnGenerated),
+    ).toEqual({
+      'package-lock.json': true,
+      'src/app.ts': false,
+      'dist/bundle.min.js': false,
+    });
+
+    // > 4 files where index 0 is a lockfile: lockfile stays collapsed and first real source file expands
+    const largerPr = [
+      makeFile('yarn.lock'),
+      makeFile('src/first.ts'),
+      makeFile('src/second.ts'),
+      makeFile('src/third.ts'),
+      makeFile('src/fourth.ts'),
+    ];
+    expect(computeDefaultCollapsedFiles(largerPr, new Map())).toEqual({
+      'yarn.lock': true,
+      'src/first.ts': false,
+      'src/second.ts': true,
+      'src/third.ts': true,
+      'src/fourth.ts': true,
+    });
+  });
+
+  it('filters diff files case-insensitively by substring match on file path', () => {
+    const files = [
+      { path: 'packages/web/src/components/DiffViewer.tsx' },
+      { path: 'packages/web/src/components/diff/DiffToolbar.tsx' },
+      { path: 'packages/server/src/server.ts' },
+    ];
+
+    expect(filterDiffFiles(files, '').map((f) => f.path)).toEqual([
+      'packages/web/src/components/DiffViewer.tsx',
+      'packages/web/src/components/diff/DiffToolbar.tsx',
+      'packages/server/src/server.ts',
+    ]);
+    expect(filterDiffFiles(files, '  diff  ').map((f) => f.path)).toEqual([
+      'packages/web/src/components/DiffViewer.tsx',
+      'packages/web/src/components/diff/DiffToolbar.tsx',
+    ]);
+    expect(filterDiffFiles(files, 'SERVER.TS').map((f) => f.path)).toEqual([
+      'packages/server/src/server.ts',
+    ]);
+    expect(filterDiffFiles(files, 'nonexistent')).toEqual([]);
   });
 
   it('analyzes draft placements and computes nearest snap targets within distance', () => {

@@ -8,6 +8,7 @@ import {
   clearLocalRepoRemoteSlugCache,
   expandHomePath,
   findLinkedRepoPath,
+  isGitHubDiffTooLargeError,
   parseGitHubRemoteSlug,
   resolveLocalRepoPathForPr,
   WorktreeManager,
@@ -705,5 +706,199 @@ describe('WorktreeManager', () => {
       'real-repo',
     );
     expect(realMatch).toBe(userRepo);
+  });
+
+  it('identifies GitHub 406 diff-too-large errors without matching 401/403/404/500', () => {
+    expect(
+      isGitHubDiffTooLargeError(
+        new Error(
+          'GitHub REST HTTP 406 for /repos/acme/app/pulls/12: {"message":"Sorry, the diff exceeded the maximum number of lines (20000).","errors":[{"resource":"PullRequest","field":"diff","code":"too_large"}]}',
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      isGitHubDiffTooLargeError(
+        new Error('GitHub REST HTTP 406 for /repos/acme/app/pulls/12: Not Acceptable'),
+      ),
+    ).toBe(true);
+    expect(
+      isGitHubDiffTooLargeError(
+        new Error('Sorry, the diff exceeded the maximum number of files (300).'),
+      ),
+    ).toBe(true);
+    expect(isGitHubDiffTooLargeError({ status: 406, message: 'Not Acceptable' })).toBe(true);
+
+    expect(
+      isGitHubDiffTooLargeError(
+        new Error('GitHub REST HTTP 401 for /repos/acme/app/pulls/12: Bad credentials'),
+      ),
+    ).toBe(false);
+    expect(
+      isGitHubDiffTooLargeError(
+        new Error('GitHub REST HTTP 403 for /repos/acme/app/pulls/12: Rate limit exceeded'),
+      ),
+    ).toBe(false);
+    expect(
+      isGitHubDiffTooLargeError(
+        new Error('GitHub REST HTTP 404 for /repos/acme/app/pulls/12: Not Found'),
+      ),
+    ).toBe(false);
+    expect(
+      isGitHubDiffTooLargeError(
+        new Error('GitHub REST HTTP 500 for /repos/acme/app/pulls/12: Internal Server Error'),
+      ),
+    ).toBe(false);
+    expect(
+      isGitHubDiffTooLargeError(
+        new Error('GitHub REST HTTP 422 for /repos/acme/app/pulls/12: too_large'),
+      ),
+    ).toBe(false);
+    expect(isGitHubDiffTooLargeError({ status: 403, message: 'too_large' })).toBe(false);
+    expect(isGitHubDiffTooLargeError(null)).toBe(false);
+    expect(isGitHubDiffTooLargeError(undefined)).toBe(false);
+  });
+
+  it('computes unified PR diff locally from worktree including missing baseSha fetch and unrelated-history two-dot fallback', async () => {
+    const originRepo = path.join(tmpRoot, 'diff-origin');
+    const { c1, c2 } = await initRepoWithCommits(originRepo);
+    const bareRemote = path.join(tmpRoot, 'diff-remote.git');
+    await execFile('git', ['clone', '--bare', originRepo, bareRemote]);
+
+    const manager = new WorktreeManager({ homeDir });
+    // Ensure only headSha (c2) via shallow fetch or remote, then compute diff from c1..c2
+    const wt = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'big-pr',
+      prNumber: 77,
+      headSha: c2,
+      remoteUrl: bareRemote,
+    });
+
+    const diff = await manager.getPrDiffFromWorktree({
+      owner: 'acme',
+      repo: 'big-pr',
+      prNumber: 77,
+      baseSha: c1,
+      headSha: c2,
+      remoteUrl: bareRemote,
+      existingWorktreePath: wt.worktreePath,
+    });
+
+    expect(diff.prId).toBe('github:acme/big-pr#77');
+    expect(diff.baseSha).toBe(c1);
+    expect(diff.headSha).toBe(c2);
+    expect(diff.rawDiff).toContain('diff --git a/app.ts b/app.ts');
+    expect(diff.rawDiff).toContain('+export const v = 2;');
+    expect(diff.files).toHaveLength(1);
+    expect(diff.files[0]?.path).toBe('app.ts');
+    expect(diff.files[0]?.additions).toBe(1);
+    expect(diff.files[0]?.deletions).toBe(1);
+
+    // Unrelated histories (orphan branch) falls back cleanly to two-dot diff
+    await gitCmd(originRepo, ['checkout', '--orphan', 'orphan-base']);
+    await gitCmd(originRepo, ['rm', '-rf', '.']);
+    await fs.writeFile(path.join(originRepo, 'orphan.ts'), 'export const o = 0;\n');
+    await gitCmd(originRepo, ['add', '.']);
+    await gitCmd(originRepo, ['commit', '-m', 'orphan commit']);
+    const orphanSha = await gitCmd(originRepo, ['rev-parse', 'HEAD']);
+    await gitCmd(originRepo, ['push', bareRemote, 'orphan-base']);
+
+    const orphanDiff = await manager.getPrDiffFromWorktree({
+      owner: 'acme',
+      repo: 'big-pr',
+      prNumber: 77,
+      baseSha: orphanSha,
+      headSha: c2,
+      remoteUrl: bareRemote,
+      existingWorktreePath: wt.worktreePath,
+    });
+    expect(orphanDiff.files.map((f) => f.path).sort()).toEqual(['app.ts', 'orphan.ts']);
+  });
+
+  it('unshallows a shallow bare cache via localRepoPath without falling through to remote fetch', async () => {
+    // Build a diverging branch history (base + feat with a common ancestor)
+    const { c1 } = await initRepoWithCommits(userRepo);
+    // c1 is ancestor, c2 is on main; add c3 on main and a diverged feat commit from c1
+    await fs.writeFile(path.join(userRepo, 'main-only.ts'), 'export const m = 1;\n');
+    await gitCmd(userRepo, ['add', '.']);
+    await gitCmd(userRepo, ['commit', '-m', 'main commit 3']);
+    const mainTip = await gitCmd(userRepo, ['rev-parse', 'HEAD']);
+
+    await gitCmd(userRepo, ['checkout', '-b', 'feat/pr-88', c1]);
+    await fs.writeFile(path.join(userRepo, 'feat.ts'), 'export const f = 1;\n');
+    await gitCmd(userRepo, ['add', '.']);
+    await gitCmd(userRepo, ['commit', '-m', 'feat commit 1']);
+    await fs.writeFile(path.join(userRepo, 'feat.ts'), 'export const f = 2;\n');
+    await gitCmd(userRepo, ['add', '.']);
+    await gitCmd(userRepo, ['commit', '-m', 'feat commit 2']);
+    const featTip = await gitCmd(userRepo, ['rev-parse', 'HEAD']);
+
+    const gitCalls: string[][] = [];
+    const manager = new WorktreeManager({
+      homeDir,
+      execFileFn: async (file, args, options) => {
+        gitCalls.push(args);
+        const res = await execFile(file, args, {
+          env: options?.env,
+          maxBuffer: options?.maxBuffer ?? 20 * 1024 * 1024,
+          timeout: options?.timeout,
+        });
+        return { stdout: res.stdout, stderr: res.stderr };
+      },
+    });
+
+    // Seed a genuinely shallow bare repo containing ONLY depth=1 snapshots of mainTip and featTip
+    // (no shared ancestor c1, so three-dot `mainTip...featTip` fails with `no merge base` until unshallowed!)
+    const bareRepoPath = manager.getBareRepoPath('acme', 'shallow-local');
+    await fs.mkdir(path.dirname(bareRepoPath), { recursive: true });
+    await execFile('git', ['init', '--bare', bareRepoPath]);
+    const fileUrl = `file://${userRepo}`;
+    await execFile('git', [
+      '-C',
+      bareRepoPath,
+      'fetch',
+      '--depth=1',
+      fileUrl,
+      'refs/heads/main:refs/remotes/origin/main',
+    ]);
+    await execFile('git', [
+      '-C',
+      bareRepoPath,
+      'fetch',
+      '--depth=1',
+      fileUrl,
+      'refs/heads/feat/pr-88:refs/remotes/pr/88',
+    ]);
+
+    // Verify shallow marker exists before getPrDiffFromWorktree
+    await expect(fs.access(path.join(bareRepoPath, 'shallow'))).resolves.toBeUndefined();
+
+    const wt = await manager.ensurePrWorktree({
+      owner: 'acme',
+      repo: 'shallow-local',
+      prNumber: 88,
+      headSha: featTip,
+      localRepoPath: userRepo,
+    });
+    gitCalls.length = 0;
+
+    const unreachableRemote = 'https://invalid.example.test/acme/shallow-local.git';
+    const diff = await manager.getPrDiffFromWorktree({
+      owner: 'acme',
+      repo: 'shallow-local',
+      prNumber: 88,
+      baseSha: mainTip,
+      headSha: featTip,
+      localRepoPath: userRepo,
+      remoteUrl: unreachableRemote,
+      existingWorktreePath: wt.worktreePath,
+    });
+
+    // Three-dot diff against merge-base c1 should include ONLY feat.ts (NOT main-only.ts!)
+    expect(diff.files.map((f) => f.path)).toEqual(['feat.ts']);
+    // Shallow file should be gone after local unshallow
+    await expect(fs.access(path.join(bareRepoPath, 'shallow'))).rejects.toThrow();
+    // Remote URL must NEVER have been fetched once localRepoPath unshallowed the bare repo
+    expect(gitCalls.some((args) => args.includes(unreachableRemote))).toBe(false);
   });
 });

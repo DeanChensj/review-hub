@@ -92,10 +92,14 @@ import {
 } from '../lib/fix-prompt.js';
 import {
   type AdHocPrEntry,
+  buildTargetDeepLinkUrl,
   findNextNeedsReviewPr,
+  formatPrDeepLinkParam,
   INBOX_DEFAULT_LIMIT,
   mergeAdHocInboxPrs,
   nextInboxLimit,
+  type ParsedPrDeepLink,
+  parsePrDeepLinkParam,
   resolveScopeAfterWatchRepo,
 } from '../lib/inbox-view.js';
 import {
@@ -203,6 +207,34 @@ function readInitialLocalWorkspaceParam(): string | null {
   return val || null;
 }
 
+function readInitialPrDeepLinkParam(): {
+  parsed: ParsedPrDeepLink;
+  consumedHash: string | null;
+} | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('local')?.trim()) return null;
+  const rawPr = params.get('pr');
+  const direct = parsePrDeepLinkParam(rawPr);
+  if (direct) {
+    return { parsed: direct, consumedHash: null };
+  }
+  // Support manually typed unencoded `?pr=owner/repo#42` where the browser splits `#42` into location.hash.
+  if (
+    rawPr &&
+    !rawPr.includes('#') &&
+    /^#[1-9]\d*$/.test(window.location.hash)
+  ) {
+    const combined = parsePrDeepLinkParam(
+      `${rawPr.trim()}${window.location.hash}`,
+    );
+    if (combined) {
+      return { parsed: combined, consumedHash: window.location.hash };
+    }
+  }
+  return null;
+}
+
 export function useReviewHub() {
   const [themePreference, setThemePreference] = useState<ThemePreference>(() => {
     const saved = localStorage.getItem('rh-theme');
@@ -279,6 +311,14 @@ export function useReviewHub() {
   const [bundleLoading, setBundleLoading] = useState(false);
   const initialLocalParamRef = useRef<string | null>(
     readInitialLocalWorkspaceParam(),
+  );
+  const initialPrParamInfo = useRef(readInitialPrDeepLinkParam());
+  const initialPrParamRef = useRef<ParsedPrDeepLink | null>(
+    initialPrParamInfo.current?.parsed ?? null,
+  );
+  const initialPrResolvingRef = useRef(false);
+  const consumedNumericHashRef = useRef<string | null>(
+    initialPrParamInfo.current?.consumedHash ?? null,
   );
   const localTargetsRequestIdRef = useRef(0);
 
@@ -512,7 +552,12 @@ export function useReviewHub() {
           return;
         }
       }
-      if (!selectedRefCurrent.current && res.targets[0]) {
+      if (
+        !selectedRefCurrent.current &&
+        !initialPrParamRef.current &&
+        !initialPrResolvingRef.current &&
+        res.targets[0]
+      ) {
         const first = res.targets[0];
         setSelectedRef({
           kind: 'local',
@@ -528,6 +573,81 @@ export function useReviewHub() {
       }
     }
   }, []);
+
+  const resolveInitialPrDeepLink = useCallback(
+    (
+      requestedPr: ParsedPrDeepLink,
+      opts: { fallbackPr?: InboxPullRequest; showErrorToast: boolean },
+    ) => {
+      const deepLinkRef = formatPrDeepLinkParam(
+        requestedPr.owner,
+        requestedPr.repo,
+        requestedPr.number,
+      );
+      initialPrResolvingRef.current = true;
+      void resolvePrRef(deepLinkRef)
+        .then((resolved) => {
+          if (selectedRefCurrent.current) return;
+          const hydrated: InboxPullRequest = {
+            ...resolved.pr,
+            localState: resolved.localState ?? null,
+            activeDraftCount: resolved.activeDraftCount ?? 0,
+            ...(resolved.hasNewCommits !== undefined
+              ? { hasNewCommits: resolved.hasNewCommits }
+              : {}),
+          };
+          setSelectedRef({
+            kind: 'pr',
+            owner: resolved.owner,
+            repo: resolved.repo,
+            number: resolved.number,
+            prId: resolved.pr.id,
+          });
+          setInbox((prev) => {
+            const exists = prev.some((p) => p.id === hydrated.id);
+            if (!exists) {
+              adHocPrsRef.current.set(hydrated.id, {
+                pr: hydrated,
+                scope: inboxScopeRef.current,
+              });
+              return [hydrated, ...prev];
+            }
+            const existing = adHocPrsRef.current.get(hydrated.id);
+            if (existing) {
+              adHocPrsRef.current.set(hydrated.id, {
+                pr: hydrated,
+                scope: existing.scope,
+              });
+              return prev.map((p) => (p.id === hydrated.id ? hydrated : p));
+            }
+            return prev;
+          });
+        })
+        .catch((err) => {
+          if (opts.showErrorToast) {
+            showToast(
+              err instanceof Error
+                ? `Could not open ${deepLinkRef}: ${err.message}`
+                : `Could not open ${deepLinkRef}`,
+            );
+          }
+          if (!selectedRefCurrent.current && opts.fallbackPr) {
+            const first = opts.fallbackPr;
+            setSelectedRef({
+              kind: 'pr',
+              owner: first.owner,
+              repo: first.repo,
+              number: first.number,
+              prId: first.id,
+            });
+          }
+        })
+        .finally(() => {
+          initialPrResolvingRef.current = false;
+        });
+    },
+    [showToast],
+  );
 
   const loadInbox = useCallback(
     async (
@@ -561,9 +681,35 @@ export function useReviewHub() {
         if (Array.isArray(res.watchedRepos)) {
           setWatchedRepos(res.watchedRepos);
         }
-        if (
+        const requestedPr = initialPrParamRef.current;
+        if (requestedPr && !initialLocalParamRef.current) {
+          initialPrParamRef.current = null;
+          if (!selectedRefCurrent.current) {
+            const matched = res.prs.find(
+              (p) =>
+                p.owner.toLowerCase() === requestedPr.owner.toLowerCase() &&
+                p.repo.toLowerCase() === requestedPr.repo.toLowerCase() &&
+                p.number === requestedPr.number,
+            );
+            if (matched) {
+              setSelectedRef({
+                kind: 'pr',
+                owner: matched.owner,
+                repo: matched.repo,
+                number: matched.number,
+                prId: matched.id,
+              });
+            } else {
+              resolveInitialPrDeepLink(requestedPr, {
+                fallbackPr: res.prs[0],
+                showErrorToast: true,
+              });
+            }
+          }
+        } else if (
           !selectedRefCurrent.current &&
           !initialLocalParamRef.current &&
+          !initialPrResolvingRef.current &&
           res.prs[0]
         ) {
           const first = res.prs[0];
@@ -576,8 +722,17 @@ export function useReviewHub() {
           });
         }
       } catch (err) {
-        if (inboxRequestIdRef.current === reqId && !opts.silent) {
-          showToast(err instanceof Error ? err.message : String(err));
+        if (inboxRequestIdRef.current === reqId) {
+          const requestedPr = initialPrParamRef.current;
+          if (requestedPr && !initialLocalParamRef.current && !selectedRefCurrent.current) {
+            initialPrParamRef.current = null;
+            resolveInitialPrDeepLink(requestedPr, {
+              showErrorToast: false,
+            });
+          }
+          if (!opts.silent) {
+            showToast(err instanceof Error ? err.message : String(err));
+          }
         }
       } finally {
         if (inboxRequestIdRef.current === reqId) {
@@ -585,7 +740,7 @@ export function useReviewHub() {
         }
       }
     },
-    [inboxScope, showToast],
+    [inboxScope, resolveInitialPrDeepLink, showToast],
   );
   const loadInboxRef = useRef(loadInbox);
   loadInboxRef.current = loadInbox;
@@ -851,6 +1006,34 @@ export function useReviewHub() {
     if (!selectedRef) return;
     void loadBundleForRef(selectedRef);
   }, [selectedRef, loadBundleForRef]);
+
+  useEffect(() => {
+    if (
+      !selectedRef ||
+      typeof window === 'undefined' ||
+      typeof window.history?.replaceState !== 'function'
+    ) {
+      return;
+    }
+    const shouldDropConsumedHash =
+      consumedNumericHashRef.current !== null &&
+      window.location.hash === consumedNumericHashRef.current;
+    if (shouldDropConsumedHash) {
+      consumedNumericHashRef.current = null;
+    }
+    const nextUrl = buildTargetDeepLinkUrl(
+      {
+        pathname: window.location.pathname,
+        search: window.location.search,
+        hash: shouldDropConsumedHash ? '' : window.location.hash,
+      },
+      selectedRef,
+    );
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl !== currentUrl) {
+      window.history.replaceState(window.history.state, '', nextUrl);
+    }
+  }, [selectedRef]);
 
   useEffect(() => {
     return subscribeEvents(

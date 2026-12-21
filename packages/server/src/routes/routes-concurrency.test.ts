@@ -1565,4 +1565,126 @@ describe('route concurrency, locking, and cancellation', () => {
       fallbackToFullDiff: false,
     });
   });
+
+  it('falls back to worktree git diff on GitHub HTTP 406 across PR detail, report.html, pending-review, and publish-review', async () => {
+    const baseCtx = makeBaseContext(tmpHome, store);
+    const fallbackDiff: PullRequestDiff = {
+      prId: 'github:acme/big#55',
+      baseSha: '1111111',
+      headSha: '2222222',
+      rawDiff: [
+        'diff --git a/src/app.ts b/src/app.ts',
+        '--- a/src/app.ts',
+        '+++ b/src/app.ts',
+        '@@ -1,1 +1,2 @@',
+        ' export const a = 1;',
+        '+export const b = 2;',
+      ].join('\n'),
+      files: [
+        {
+          path: 'src/app.ts',
+          status: 'modified',
+          additions: 1,
+          deletions: 0,
+          patch: [
+            'diff --git a/src/app.ts b/src/app.ts',
+            '--- a/src/app.ts',
+            '+++ b/src/app.ts',
+            '@@ -1,1 +1,2 @@',
+            ' export const a = 1;',
+            '+export const b = 2;',
+          ].join('\n'),
+          isBinary: false,
+        },
+      ],
+    };
+
+    let diffError: Error = new Error(
+      'GitHub REST HTTP 406 for /repos/acme/big/pulls/55: {"message":"Sorry, the diff exceeded the maximum number of lines (20000).","errors":[{"code":"too_large"}]}',
+    );
+    const getPrDiffFromWorktree = vi.fn(async () => fallbackDiff);
+    const savePendingReview = vi.fn(async () => ({
+      reviewId: 'rev-pending',
+      state: 'PENDING',
+      commentCount: 1,
+      resolvedThreadCount: 0,
+    }));
+    const publishReview = vi.fn(async () => ({
+      reviewId: 'rev-pub',
+      state: 'COMMENTED',
+      commentCount: 1,
+      resolvedThreadCount: 0,
+    }));
+
+    const ctx = makeBaseContext(tmpHome, store, {
+      forge: {
+        ...baseCtx.forge,
+        async getPullRequestDiff() {
+          throw diffError;
+        },
+        savePendingReview,
+        publishReview,
+      },
+      worktrees: {
+        ...baseCtx.worktrees,
+        getPrDiffFromWorktree,
+      } as unknown as WorktreeManager,
+    });
+
+    store.createDraft({
+      prId: 'github:acme/big#55',
+      file: 'src/app.ts',
+      line: 2,
+      side: 'RIGHT',
+      severity: 'nit',
+      body: 'nit: check export',
+      source: 'ai',
+      enabled: true,
+    });
+
+    // 1. GET /api/prs/:owner/:repo/:number
+    const detailRes = makeRes();
+    await handlePrRoutes(ctx, 'GET', '/api/prs/acme/big/55', makeReq(), detailRes.res);
+    expect(detailRes.status).toBe(200);
+    expect((detailRes.body as { diff: PullRequestDiff }).diff.files[0]?.path).toBe('src/app.ts');
+
+    // 2. GET /api/prs/:owner/:repo/:number/report.html
+    const reportRes = makeRes();
+    await handlePrRoutes(ctx, 'GET', '/api/prs/acme/big/55/report.html', makeReq(), reportRes.res);
+    expect(reportRes.status).toBe(200);
+    expect(String(reportRes.body)).toContain('src/app.ts');
+
+    // 3. POST /api/prs/:owner/:repo/:number/pending-review
+    const pendingRes = makeRes();
+    await handlePrRoutes(
+      ctx,
+      'POST',
+      '/api/prs/acme/big/55/pending-review',
+      makeReq({ body: 'Pending body' }),
+      pendingRes.res,
+    );
+    expect(pendingRes.status).toBe(200);
+    expect(savePendingReview).toHaveBeenCalledTimes(1);
+
+    // 4. POST /api/prs/:owner/:repo/:number/publish-review
+    const publishRes = makeRes();
+    await handlePrRoutes(
+      ctx,
+      'POST',
+      '/api/prs/acme/big/55/publish-review',
+      makeReq({ action: 'COMMENT', body: 'Publish body' }),
+      publishRes.res,
+    );
+    expect(publishRes.status).toBe(200);
+    expect(publishReview).toHaveBeenCalledTimes(1);
+    expect(getPrDiffFromWorktree).toHaveBeenCalledTimes(4);
+
+    // Non-406 error must propagate without invoking worktree fallback
+    getPrDiffFromWorktree.mockClear();
+    diffError = new Error('GitHub REST HTTP 404 for /repos/acme/big/pulls/55: Not Found');
+    await expect(
+      handlePrRoutes(ctx, 'GET', '/api/prs/acme/big/55', makeReq(), makeRes().res),
+    ).rejects.toThrow(/HTTP 404/);
+    expect(getPrDiffFromWorktree).not.toHaveBeenCalled();
+  });
 });

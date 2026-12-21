@@ -3,7 +3,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { makePrId, PullRequestDiff } from '@review-hub/shared';
 import { getReviewHubHome } from '../config.js';
+import { parseUnifiedDiff } from '../forge/diff-parser.js';
 import {
   assertValidPrNumber,
   assertValidSha,
@@ -13,10 +15,75 @@ import {
 
 const execFileAsync = promisify(nodeExecFile);
 const GIT_FETCH_TIMEOUT_MS = 120_000;
+const GIT_DIFF_TIMEOUT_MS = 60_000;
+const GIT_DIFF_MAX_BUFFER = 25 * 1024 * 1024;
 const GIT_REMOTE_INSPECT_TIMEOUT_MS = 3_000;
 const LOCAL_REPO_REMOTE_CACHE_TTL_MS = 60_000;
 const LOCAL_REPO_REMOTE_CACHE_MAX_SIZE = 500;
 const SLUG_SEGMENT_REGEX = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * Matches GitHub REST 406 / diff-too-large errors without catching unrelated
+ * HTTP errors such as 401/403/404/500.
+ */
+export function isGitHubDiffTooLargeError(err: unknown): boolean {
+  if (!err) {
+    return false;
+  }
+  if (typeof err === 'object') {
+    const status = (err as { status?: unknown; statusCode?: unknown }).status ??
+      (err as { statusCode?: unknown }).statusCode;
+    if (status === 406) {
+      return true;
+    }
+    if (typeof status === 'number' && status !== 406) {
+      return false;
+    }
+  }
+
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+        ? err
+        : typeof (err as { message?: unknown })?.message === 'string'
+          ? (err as { message: string }).message
+          : '';
+  if (!message) {
+    return false;
+  }
+
+  if (/\bHTTP\s+406\b/i.test(message)) {
+    return true;
+  }
+  if (/\bHTTP\s+(?!406\b)\d{3}\b/i.test(message)) {
+    return false;
+  }
+
+  return (
+    /\btoo_large\b/i.test(message) ||
+    /diff\s+exceeded\s+the\s+maximum/i.test(message) ||
+    /diff\s+is\s+too\s+large/i.test(message) ||
+    /maximum\s+number\s+of\s+(?:lines|files)\b/i.test(message)
+  );
+}
+
+function isUnrelatedHistoriesDiffError(err: unknown): boolean {
+  const parts: string[] = [];
+  if (err instanceof Error) {
+    parts.push(err.message);
+  }
+  if (err && typeof err === 'object') {
+    const stderr = (err as { stderr?: unknown }).stderr;
+    if (typeof stderr === 'string') {
+      parts.push(stderr);
+    }
+  }
+  const combined = parts.join('\n');
+  return /no merge base|unrelated histories|not something we can merge/i.test(
+    combined,
+  );
+}
 
 interface LocalRepoRemoteCacheEntry {
   slug: string | null;
@@ -251,6 +318,17 @@ export interface EnsurePrWorktreeResult {
   source: 'existing' | 'cache' | 'local' | 'remote';
 }
 
+export interface GetPrDiffFromWorktreeInput {
+  owner: string;
+  repo: string;
+  prNumber: number;
+  baseSha: string;
+  headSha: string;
+  localRepoPath?: string;
+  remoteUrl?: string;
+  existingWorktreePath?: string;
+}
+
 export interface ManagedWorktreeInfo {
   owner: string;
   repo: string;
@@ -365,7 +443,12 @@ export class WorktreeManager {
 
   private async git(
     args: string[],
-    opts?: { withAuth?: boolean; remoteUrl?: string; timeout?: number },
+    opts?: {
+      withAuth?: boolean;
+      remoteUrl?: string;
+      timeout?: number;
+      maxBuffer?: number;
+    },
   ): Promise<{ stdout: string; stderr: string }> {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -404,6 +487,7 @@ export class WorktreeManager {
     return this.execFileFn('git', args, {
       env,
       ...(opts?.timeout !== undefined ? { timeout: opts.timeout } : {}),
+      ...(opts?.maxBuffer !== undefined ? { maxBuffer: opts.maxBuffer } : {}),
     });
   }
 
@@ -716,6 +800,283 @@ export class WorktreeManager {
           };
         }),
       );
+    } finally {
+      releaseActive();
+    }
+  }
+
+  private async fetchCommitIntoBareRepo(opts: {
+    bareRepoPath: string;
+    checkRepoPath: string;
+    sha: string;
+    localRepoPath?: string;
+    remoteUrl: string;
+    unshallow?: boolean;
+  }): Promise<boolean> {
+    await this.ensureBareRepo(opts.bareRepoPath);
+    const shallowFile = path.join(opts.bareRepoPath, 'shallow');
+    const isReady = async (): Promise<boolean> =>
+      (await this.hasCommit(opts.checkRepoPath, opts.sha)) &&
+      (!opts.unshallow || !(await this.pathExists(shallowFile)));
+
+    if (opts.localRepoPath) {
+      const localHasCommit = await this.hasCommit(opts.localRepoPath, opts.sha);
+      if (localHasCommit) {
+        const localStillShallow = await this.pathExists(shallowFile);
+        await this.git(
+          [
+            '-C',
+            opts.bareRepoPath,
+            'fetch',
+            '--no-tags',
+            '--force',
+            ...(localStillShallow ? ['--unshallow'] : []),
+            opts.localRepoPath,
+            'refs/heads/*:refs/local-mirror/*',
+            'HEAD:refs/local-mirror/HEAD',
+          ],
+          { timeout: GIT_FETCH_TIMEOUT_MS },
+        ).catch(() => undefined);
+
+        if (await isReady()) {
+          return true;
+        }
+
+        const localStillShallowAfterMirror = await this.pathExists(shallowFile);
+        await this.git(
+          [
+            '-C',
+            opts.bareRepoPath,
+            'fetch',
+            '--no-tags',
+            '--force',
+            ...(localStillShallowAfterMirror ? ['--unshallow'] : []),
+            opts.localRepoPath,
+            opts.sha,
+          ],
+          { timeout: GIT_FETCH_TIMEOUT_MS },
+        ).catch(() => undefined);
+
+        if (await isReady()) {
+          return true;
+        }
+      }
+    }
+
+    const tryRemoteFetch = async (refspecs: string[]): Promise<void> => {
+      const stillShallow = await this.pathExists(shallowFile);
+      if (stillShallow) {
+        try {
+          await this.git(
+            [
+              '-C',
+              opts.bareRepoPath,
+              'fetch',
+              '--no-tags',
+              '--force',
+              '--unshallow',
+              opts.remoteUrl,
+              ...refspecs,
+            ],
+            {
+              withAuth: true,
+              remoteUrl: opts.remoteUrl,
+              timeout: GIT_FETCH_TIMEOUT_MS,
+            },
+          );
+          return;
+        } catch {
+          // Fall back to regular fetch when remote/repo rejects --unshallow
+        }
+      }
+
+      await this.git(
+        [
+          '-C',
+          opts.bareRepoPath,
+          'fetch',
+          '--no-tags',
+          '--force',
+          opts.remoteUrl,
+          ...refspecs,
+        ],
+        {
+          withAuth: true,
+          remoteUrl: opts.remoteUrl,
+          timeout: GIT_FETCH_TIMEOUT_MS,
+        },
+      );
+    };
+
+    await tryRemoteFetch([opts.sha]).catch(() => undefined);
+    if (await isReady()) {
+      return true;
+    }
+
+    await tryRemoteFetch([
+      'refs/heads/*:refs/remotes/origin/*',
+      'HEAD:refs/remotes/origin/HEAD',
+    ]).catch(() => undefined);
+
+    return this.hasCommit(opts.checkRepoPath, opts.sha);
+  }
+
+  /**
+   * Computes a PR's unified diff locally from its detached worktree. Used as a
+   * fallback when GitHub's REST diff API rejects oversized PRs with HTTP 406.
+   */
+  async getPrDiffFromWorktree(
+    input: GetPrDiffFromWorktreeInput,
+  ): Promise<PullRequestDiff> {
+    const owner = assertValidSlug(input.owner, 'owner');
+    const repo = assertValidSlug(input.repo, 'repo');
+    const prNumber = assertValidPrNumber(input.prNumber);
+    const baseSha = assertValidSha(input.baseSha, 'baseSha');
+    const headSha = assertValidSha(input.headSha, 'headSha');
+    const localRepoPath = input.localRepoPath
+      ? expandHomePath(input.localRepoPath.trim())
+      : undefined;
+    const bareRepoPath = this.getBareRepoPath(owner, repo);
+    const remoteUrl =
+      input.remoteUrl ?? `https://${this.host}/${owner}/${repo}.git`;
+
+    let worktreePath = input.existingWorktreePath?.trim() || '';
+    if (worktreePath) {
+      const usable =
+        (await this.pathExists(worktreePath)) &&
+        (await this.hasCommit(worktreePath, headSha));
+      if (!usable) {
+        worktreePath = '';
+      }
+    }
+
+    if (!worktreePath) {
+      const wt = await this.ensurePrWorktree({
+        owner,
+        repo,
+        prNumber,
+        headSha,
+        localRepoPath,
+        remoteUrl: input.remoteUrl,
+      });
+      worktreePath = wt.worktreePath;
+    }
+
+    const releaseActive = this.markWorktreeActive(worktreePath);
+    try {
+      if (!(await this.hasCommit(worktreePath, baseSha))) {
+        await this.withLock(this.bareRepoLocks, bareRepoPath, async () => {
+          if (await this.hasCommit(worktreePath, baseSha)) {
+            return;
+          }
+          const ready = await this.fetchCommitIntoBareRepo({
+            bareRepoPath,
+            checkRepoPath: worktreePath,
+            sha: baseSha,
+            localRepoPath,
+            remoteUrl,
+          });
+          if (!ready) {
+            throw new Error(
+              `Base commit ${baseSha} could not be fetched for ${owner}/${repo}#${prNumber}`,
+            );
+          }
+        });
+      }
+
+      const runThreeDotDiff = (): Promise<{ stdout: string; stderr: string }> =>
+        this.git(
+          [
+            '-C',
+            worktreePath,
+            'diff',
+            '--no-color',
+            '--unified=3',
+            `${baseSha}...${headSha}`,
+          ],
+          {
+            timeout: GIT_DIFF_TIMEOUT_MS,
+            maxBuffer: GIT_DIFF_MAX_BUFFER,
+          },
+        );
+
+      let rawDiff: string;
+      try {
+        const res = await runThreeDotDiff();
+        rawDiff = res.stdout;
+      } catch (err) {
+        if (!isUnrelatedHistoriesDiffError(err)) {
+          throw err;
+        }
+
+        // If the bare cache was shallow-cloned (--depth=1), unshallow once and retry three-dot diff.
+        const isShallow = await this.pathExists(
+          path.join(bareRepoPath, 'shallow'),
+        );
+        if (isShallow) {
+          await this.withLock(this.bareRepoLocks, bareRepoPath, async () => {
+            if (await this.pathExists(path.join(bareRepoPath, 'shallow'))) {
+              await this.fetchCommitIntoBareRepo({
+                bareRepoPath,
+                checkRepoPath: worktreePath,
+                sha: baseSha,
+                localRepoPath,
+                remoteUrl,
+                unshallow: true,
+              });
+            }
+          });
+          try {
+            const retried = await runThreeDotDiff();
+            rawDiff = retried.stdout;
+          } catch (retryErr) {
+            if (!isUnrelatedHistoriesDiffError(retryErr)) {
+              throw retryErr;
+            }
+            const fallback = await this.git(
+              [
+                '-C',
+                worktreePath,
+                'diff',
+                '--no-color',
+                '--unified=3',
+                baseSha,
+                headSha,
+              ],
+              {
+                timeout: GIT_DIFF_TIMEOUT_MS,
+                maxBuffer: GIT_DIFF_MAX_BUFFER,
+              },
+            );
+            rawDiff = fallback.stdout;
+          }
+        } else {
+          const fallback = await this.git(
+            [
+              '-C',
+              worktreePath,
+              'diff',
+              '--no-color',
+              '--unified=3',
+              baseSha,
+              headSha,
+            ],
+            {
+              timeout: GIT_DIFF_TIMEOUT_MS,
+              maxBuffer: GIT_DIFF_MAX_BUFFER,
+            },
+          );
+          rawDiff = fallback.stdout;
+        }
+      }
+
+      return {
+        prId: makePrId(owner, repo, prNumber),
+        baseSha,
+        headSha,
+        rawDiff,
+        files: parseUnifiedDiff(rawDiff),
+      };
     } finally {
       releaseActive();
     }
