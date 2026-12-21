@@ -135,6 +135,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
       } else if (
         (e.metaKey || e.ctrlKey) &&
         e.key === 'Enter' &&
+        !e.isComposing &&
         !e.defaultPrevented
       ) {
         if (!confirmActionRef.current.disabled) {
@@ -634,7 +635,12 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
                             <span
-                              className={`shrink-0 font-mono text-[11px] tabular-nums ${
+                              title={`${d.file}:${d.line}`}
+                              className={`font-mono text-[11px] tabular-nums ${
+                                isExpanded
+                                  ? 'min-w-0 break-all'
+                                  : 'max-w-[60%] shrink-0 truncate'
+                              } ${
                                 isOut
                                   ? 'font-semibold text-rose-600 dark:text-rose-400'
                                   : 'text-[var(--rh-accent)]'
@@ -759,7 +765,10 @@ export const PublishModal: React.FC<PublishModalProps> = ({
               </div>
               <textarea
                 value={body}
-                onChange={(e) => setBody(e.target.value)}
+                onChange={(e) => {
+                  setNoteExpanded(true);
+                  setBody(e.target.value);
+                }}
                 rows={noteRequired ? 3 : 2}
                 autoFocus={noteExpanded && !noteRequired}
                 placeholder={
