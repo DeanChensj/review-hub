@@ -8,6 +8,8 @@ import type {
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   ExternalLink,
   Languages,
   Lock,
@@ -16,7 +18,7 @@ import {
   Send,
   X,
 } from 'lucide-react';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { analyzeDraftPlacements, MAX_SNAP_DISTANCE } from '../lib/diff.js';
 import { sanitizeUrl } from '../lib/markdown.js';
 import {
@@ -78,9 +80,19 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   onConfirmPublish,
   onClose,
 }) => {
+  const [initialEnabledIds] = useState<Set<string>>(
+    () => new Set(drafts.filter((d) => d.enabled).map((d) => d.id)),
+  );
   const enabledDrafts = useMemo(
     () => drafts.filter((d) => d.enabled),
     [drafts],
+  );
+  const modalDrafts = useMemo(
+    () => drafts.filter((d) => d.enabled || initialEnabledIds.has(d.id)),
+    [drafts, initialEnabledIds],
+  );
+  const [expandedDraftIds, setExpandedDraftIds] = useState<Set<string>>(
+    () => new Set(),
   );
   const unresolvedThreads = threads.filter((t) => !t.isResolved);
   const suggestedSet = new Set(suggestedResolveThreadIds);
@@ -108,12 +120,26 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const confirmActionRef = useRef<{ disabled: boolean; submit: () => Promise<void> }>({
+    disabled: true,
+    submit: async () => {},
+  });
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
         if (!submitting && !refreshing) {
           onClose();
+        }
+      } else if (
+        (e.metaKey || e.ctrlKey) &&
+        e.key === 'Enter' &&
+        !e.defaultPrevented
+      ) {
+        if (!confirmActionRef.current.disabled) {
+          e.preventDefault();
+          void confirmActionRef.current.submit();
         }
       }
     };
@@ -208,12 +234,24 @@ export const PublishModal: React.FC<PublishModalProps> = ({
     }
   };
 
-  const handleDisableDraft = async (draftId: string) => {
+  const toggleExpandDraft = (id: string) => {
+    setExpandedDraftIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleDraftEnabled = async (draft: DraftComment) => {
     if (!onUpdateDraft) return;
-    setSnappingId(draftId);
+    setSnappingId(draft.id);
     setError(null);
     try {
-      await onUpdateDraft(draftId, { enabled: false });
+      await onUpdateDraft(draft.id, { enabled: !draft.enabled });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -234,22 +272,29 @@ export const PublishModal: React.FC<PublishModalProps> = ({
     }
   };
 
+  const confirmDisabled =
+    submitting ||
+    refreshing ||
+    snappingId !== null ||
+    Boolean(headMismatch) ||
+    missingRequiredNote ||
+    (requiresBlockingAck && !ackBlockingApprove) ||
+    (requiresPendingReplaceAck && !ackReplacePending);
+
   const handleConfirm = async () => {
-    if (headMismatch) return;
-    if (missingRequiredNote) return;
-    if (requiresBlockingAck && !ackBlockingApprove) return;
-    if (requiresPendingReplaceAck && !ackReplacePending) return;
+    if (confirmDisabled) return;
     setSubmitting(true);
     setError(null);
     try {
       const draftIds = enabledDrafts.map((d) => d.id);
       const replaceExistingPending = ackReplacePending || undefined;
+      const trimmedBody = body.trim();
       if (mode === 'pending') {
-        await onConfirmPending(body, draftIds, { replaceExistingPending });
+        await onConfirmPending(trimmedBody, draftIds, { replaceExistingPending });
       } else {
         await onConfirmPublish({
           action,
-          body,
+          body: trimmedBody,
           draftIds,
           resolveThreadIds: resolveIds,
           replaceExistingPending,
@@ -275,6 +320,8 @@ export const PublishModal: React.FC<PublishModalProps> = ({
       setSubmitting(false);
     }
   };
+
+  confirmActionRef.current = { disabled: confirmDisabled, submit: handleConfirm };
 
   const cjkWhere =
     cjkInfo.bodyHasCjk && cjkInfo.draftCjkCount > 0
@@ -304,17 +351,22 @@ export const PublishModal: React.FC<PublishModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex shrink-0 items-center justify-between border-b border-[var(--rh-border)] pb-3">
-          <div className="flex items-center gap-2 text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
+          <div className="flex min-w-0 items-center gap-2 text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--rh-text)]">
             {mode === 'pending' ? (
               <>
-                <Lock className="h-4 w-4 text-amber-500" />
-                Save Private GitHub Pending Review
+                <Lock className="h-4 w-4 shrink-0 text-amber-500" />
+                <span>Save Private GitHub Pending Review</span>
               </>
             ) : (
               <>
-                <Send className="h-4 w-4 text-[var(--rh-accent)]" />
-                Publish GitHub Review
+                <Send className="h-4 w-4 shrink-0 text-[var(--rh-accent)]" />
+                <span>Publish GitHub Review</span>
               </>
+            )}
+            {headSha && (
+              <span className="shrink-0 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10.5px] font-normal text-[var(--rh-text-secondary)]">
+                @{headSha.slice(0, 7)}
+              </span>
             )}
           </div>
           <button
@@ -329,15 +381,8 @@ export const PublishModal: React.FC<PublishModalProps> = ({
         </div>
 
         <div className="mt-3.5 min-h-0 flex-1 space-y-3.5 overflow-y-auto pr-1 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--rh-muted)]">
-            <span className="min-w-0">
-              Target PR: <strong className="text-[var(--rh-text)]">{prTitle}</strong>
-            </span>
-            {headSha && (
-              <span className="shrink-0 rounded bg-[var(--rh-surface-2)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--rh-text-secondary)]">
-                @{headSha.slice(0, 7)}
-              </span>
-            )}
+          <div className="text-[var(--rh-muted)]">
+            Target PR: <strong className="text-[var(--rh-text)]">{prTitle}</strong>
           </div>
 
           {headMismatch && (
@@ -463,7 +508,11 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                             : 'border-[var(--rh-border)] bg-[var(--rh-bg)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text)]'
                         }`}
                       >
-                        {opt === 'REQUEST_CHANGES' ? 'Request Changes' : opt}
+                        {opt === 'APPROVE'
+                          ? 'Approve'
+                          : opt === 'REQUEST_CHANGES'
+                            ? 'Request Changes'
+                            : 'Comment'}
                       </button>
                     );
                   })}
@@ -504,12 +553,168 @@ export const PublishModal: React.FC<PublishModalProps> = ({
             </div>
           )}
 
+          <div>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <div className="text-[11px] font-medium tabular-nums text-[var(--rh-text-secondary)]">
+                {modalDrafts.length > 0 && enabledDrafts.length !== modalDrafts.length
+                  ? `Inline Comments (${enabledDrafts.length}/${modalDrafts.length})`
+                  : `Inline Comments (${enabledDrafts.length})`}
+              </div>
+              {outOfHunkDrafts.length > 0 && (
+                <span className="text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
+                  {outOfHunkDrafts.length} outside diff
+                </span>
+              )}
+            </div>
+
+            {outOfHunkDrafts.length > 0 && (
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+                <span>
+                  {outOfHunkDrafts.length} comment(s) target lines outside diff hunks.
+                  Snap nearby lines (±{MAX_SNAP_DISTANCE}) or confirm to automatically include them in the review body.
+                </span>
+                {snappableDrafts.length > 0 && onUpdateDraft && (
+                  <button
+                    type="button"
+                    disabled={snappingId !== null}
+                    onClick={() => void handleSnapAll()}
+                    className="shrink-0 rounded border border-amber-500/40 bg-[var(--rh-bg)] px-2 py-0.5 text-[10.5px] font-medium text-amber-800 transition hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-200"
+                  >
+                    {snappingId === '__all__'
+                      ? 'Snapping...'
+                      : `Snap all (${snappableDrafts.length})`}
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="max-h-48 divide-y divide-[var(--rh-border)] overflow-y-auto rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)]">
+              {modalDrafts.length === 0 ? (
+                <div className="p-2.5 text-[var(--rh-muted)]">
+                  No inline comments selected.
+                </div>
+              ) : (
+                modalDrafts.map((d) => {
+                  const placement = d.enabled ? placements.get(d.id) : undefined;
+                  const isOut = placement?.inHunk === false;
+                  const canSnap =
+                    isOut && placement?.nearestLine !== undefined && Boolean(onUpdateDraft);
+                  const isExpanded = expandedDraftIds.has(d.id);
+                  const snapPreview = placement?.nearestLineContent?.trim()
+                    ? `L${placement.nearestLine}: ${placement.nearestLineContent.trim()}`
+                    : `Snap to line ${placement?.nearestLine}`;
+                  return (
+                    <div
+                      key={d.id}
+                      className={`flex items-start gap-2 px-2.5 py-2 transition-opacity ${
+                        isOut ? 'bg-rose-500/8' : ''
+                      } ${!d.enabled ? 'opacity-55' : ''}`}
+                    >
+                      {onUpdateDraft && (
+                        <input
+                          type="checkbox"
+                          checked={d.enabled}
+                          disabled={snappingId !== null}
+                          onChange={() => void handleToggleDraftEnabled(d)}
+                          aria-label={`Include comment at ${d.file}:${d.line}`}
+                          className="mt-0.5 shrink-0 cursor-pointer accent-[var(--rh-accent)]"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => toggleExpandDraft(d.id)}
+                        aria-expanded={isExpanded}
+                        className="flex min-w-0 flex-1 items-start gap-1.5 text-left"
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-muted)]" />
+                        ) : (
+                          <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-muted)]" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`shrink-0 font-mono text-[11px] tabular-nums ${
+                                isOut
+                                  ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                  : 'text-[var(--rh-accent)]'
+                              }`}
+                            >
+                              {d.file}:{d.line}
+                            </span>
+                            {isOut && (
+                              <span className="shrink-0 rounded bg-rose-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-rose-700 dark:text-rose-300">
+                                {placement?.reason === 'file_not_in_diff'
+                                  ? 'File not in diff'
+                                  : 'Outside hunk → body'}
+                              </span>
+                            )}
+                            {!isExpanded && (
+                              <span className="min-w-0 flex-1 truncate text-[var(--rh-text-secondary)]">
+                                {d.body}
+                              </span>
+                            )}
+                          </div>
+                          {isExpanded && (
+                            <div className="mt-1 whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-[var(--rh-text-secondary)]">
+                              {d.body}
+                            </div>
+                          )}
+                        </div>
+                      </button>
+                      {canSnap && (
+                        <button
+                          type="button"
+                          disabled={snappingId !== null}
+                          title={snapPreview}
+                          onClick={() => void handleSnapDraft(d)}
+                          className="shrink-0 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800 transition hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-200"
+                        >
+                          Snap → L{placement.nearestLine}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {mode === 'publish' && unresolvedThreads.length > 0 && (
+            <div>
+              <div className="mb-1.5 text-[11px] font-medium tabular-nums text-[var(--rh-text-secondary)]">
+                Resolve Existing Threads ({resolveIds.length}/{unresolvedThreads.length})
+              </div>
+              <div className="max-h-24 space-y-1 overflow-y-auto rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] p-2">
+                {unresolvedThreads.map((t) => (
+                  <label key={t.id} className="flex items-center gap-2 text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={resolveIds.includes(t.id)}
+                      onChange={() => toggleThread(t.id)}
+                      className="accent-[var(--rh-accent)]"
+                    />
+                    <span className="font-mono tabular-nums">{t.path}:{t.line ?? t.originalLine ?? '?'}</span>
+                    {suggestedSet.has(t.id) && (
+                      <span className="shrink-0 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                        AI verified fixed
+                      </span>
+                    )}
+                    <span className="truncate text-[var(--rh-muted)]">
+                      {t.comments[0]?.body ?? ''}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
           {!showNoteInput ? (
             <div>
               <button
                 type="button"
                 onClick={() => setNoteExpanded(true)}
-                className="inline-flex items-center gap-1.5 rounded-md px-1 py-0.5 text-[11px] font-medium text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+                className="flex w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-[var(--rh-border-strong)] bg-[var(--rh-bg)]/50 px-3 py-2 text-[11px] font-medium text-[var(--rh-muted)] transition hover:border-[var(--rh-accent-border)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>Add overall note (optional)</span>
@@ -526,14 +731,30 @@ export const PublishModal: React.FC<PublishModalProps> = ({
                       : '(optional)'}
                   </span>
                 </label>
-                {!noteRequired && !body.trim() && (
+                {body.length > 0 ? (
                   <button
                     type="button"
-                    onClick={() => setNoteExpanded(false)}
+                    onClick={() => {
+                      setBody('');
+                      if (!noteRequired) setNoteExpanded(false);
+                    }}
                     className="text-[10.5px] font-medium text-[var(--rh-muted)] transition hover:text-[var(--rh-text)]"
                   >
-                    Hide
+                    Clear
                   </button>
+                ) : (
+                  !noteRequired && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBody('');
+                        setNoteExpanded(false);
+                      }}
+                      className="text-[10.5px] font-medium text-[var(--rh-muted)] transition hover:text-[var(--rh-text)]"
+                    >
+                      Hide
+                    </button>
+                  )
                 )}
               </div>
               <textarea
@@ -572,138 +793,6 @@ export const PublishModal: React.FC<PublishModalProps> = ({
             </div>
           )}
 
-          <div>
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <div className="text-[11px] font-medium tabular-nums text-[var(--rh-text-secondary)]">
-                Enabled Inline Comments ({enabledDrafts.length})
-              </div>
-              {outOfHunkDrafts.length > 0 && (
-                <span className="text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
-                  {outOfHunkDrafts.length} outside diff
-                </span>
-              )}
-            </div>
-
-            {outOfHunkDrafts.length > 0 && (
-              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
-                <span>
-                  {outOfHunkDrafts.length} comment(s) target lines outside diff hunks.
-                  Snap nearby lines (±{MAX_SNAP_DISTANCE}) or confirm to automatically include them in the review body.
-                </span>
-                {snappableDrafts.length > 0 && onUpdateDraft && (
-                  <button
-                    type="button"
-                    disabled={snappingId !== null}
-                    onClick={() => void handleSnapAll()}
-                    className="shrink-0 rounded border border-amber-500/40 bg-[var(--rh-bg)] px-2 py-0.5 text-[10.5px] font-medium text-amber-800 transition hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-200"
-                  >
-                    {snappingId === '__all__'
-                      ? 'Snapping...'
-                      : `Snap all (${snappableDrafts.length})`}
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className="max-h-36 divide-y divide-[var(--rh-border)] overflow-y-auto rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)]">
-              {enabledDrafts.length === 0 ? (
-                <div className="p-2.5 text-[var(--rh-muted)]">
-                  No inline comments selected.
-                </div>
-              ) : (
-                enabledDrafts.map((d) => {
-                  const placement = placements.get(d.id);
-                  const isOut = placement?.inHunk === false;
-                  const canSnap =
-                    isOut && placement?.nearestLine !== undefined && Boolean(onUpdateDraft);
-                  const snapPreview = placement?.nearestLineContent?.trim()
-                    ? `L${placement.nearestLine}: ${placement.nearestLineContent.trim()}`
-                    : `Snap to line ${placement?.nearestLine}`;
-                  return (
-                    <div
-                      key={d.id}
-                      className={`flex flex-wrap items-center gap-2 px-2.5 py-1.5 ${
-                        isOut ? 'bg-rose-500/8' : ''
-                      }`}
-                    >
-                      <span
-                        className={`shrink-0 font-mono text-[11px] tabular-nums ${
-                          isOut
-                            ? 'font-semibold text-rose-600 dark:text-rose-400'
-                            : 'text-[var(--rh-accent)]'
-                        }`}
-                      >
-                        {d.file}:{d.line}
-                      </span>
-                      {isOut && (
-                        <span className="shrink-0 rounded bg-rose-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-rose-700 dark:text-rose-300">
-                          {placement?.reason === 'file_not_in_diff'
-                            ? 'File not in diff'
-                            : 'Outside hunk → body'}
-                        </span>
-                      )}
-                      <span className="min-w-0 flex-1 truncate text-[var(--rh-text-secondary)]">
-                        {d.body}
-                      </span>
-                      {isOut && onUpdateDraft && (
-                        <div className="flex shrink-0 items-center gap-1">
-                          {canSnap && (
-                            <button
-                              type="button"
-                              disabled={snappingId !== null}
-                              title={snapPreview}
-                              onClick={() => void handleSnapDraft(d)}
-                              className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800 transition hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-200"
-                            >
-                              Snap → L{placement.nearestLine}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={snappingId !== null}
-                            onClick={() => void handleDisableDraft(d.id)}
-                            className="rounded border border-[var(--rh-border-strong)] px-1.5 py-0.5 text-[10px] text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)] disabled:opacity-50"
-                          >
-                            Disable
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-
-          {mode === 'publish' && unresolvedThreads.length > 0 && (
-            <div>
-              <div className="mb-1.5 text-[11px] font-medium tabular-nums text-[var(--rh-text-secondary)]">
-                Resolve Existing Threads ({resolveIds.length}/{unresolvedThreads.length})
-              </div>
-              <div className="max-h-24 space-y-1 overflow-y-auto rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] p-2">
-                {unresolvedThreads.map((t) => (
-                  <label key={t.id} className="flex items-center gap-2 text-[11px]">
-                    <input
-                      type="checkbox"
-                      checked={resolveIds.includes(t.id)}
-                      onChange={() => toggleThread(t.id)}
-                      className="accent-[var(--rh-accent)]"
-                    />
-                    <span className="font-mono tabular-nums">{t.path}:{t.line ?? t.originalLine ?? '?'}</span>
-                    {suggestedSet.has(t.id) && (
-                      <span className="shrink-0 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-                        AI verified fixed
-                      </span>
-                    )}
-                    <span className="truncate text-[var(--rh-muted)]">
-                      {t.comments[0]?.body ?? ''}
-                    </span>
-                  </label>
-                ))}
-              </div>
-            </div>
-          )}
-
           {error && (
             <div className="rounded-md border border-rose-500/35 bg-rose-500/10 p-2 text-rose-600 dark:text-rose-400">
               {error}
@@ -722,20 +811,19 @@ export const PublishModal: React.FC<PublishModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={
-              submitting ||
-              refreshing ||
-              snappingId !== null ||
-              Boolean(headMismatch) ||
-              missingRequiredNote ||
-              (requiresBlockingAck && !ackBlockingApprove) ||
-              (requiresPendingReplaceAck && !ackReplacePending)
+            disabled={confirmDisabled}
+            title={
+              missingRequiredNote
+                ? 'Add a review note or select an inline comment to publish'
+                : 'Submit (⌘Enter / Ctrl+Enter)'
             }
             onClick={() => void handleConfirm()}
             className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition active:translate-y-[0.5px] disabled:opacity-40 ${
-              mode === 'publish'
+              mode === 'publish' && action === 'APPROVE'
                 ? 'bg-[var(--rh-btn-publish-bg)] text-[var(--rh-btn-publish-text)] hover:bg-[var(--rh-btn-publish-hover)]'
-                : 'bg-[var(--rh-btn-primary-bg)] text-[var(--rh-btn-primary-text)] hover:bg-[var(--rh-btn-primary-hover)]'
+                : mode === 'publish' && action === 'REQUEST_CHANGES'
+                  ? 'bg-rose-600 text-white hover:bg-rose-700 dark:bg-rose-600 dark:hover:bg-rose-500'
+                  : 'bg-[var(--rh-btn-primary-bg)] text-[var(--rh-btn-primary-text)] hover:bg-[var(--rh-btn-primary-hover)]'
             }`}
           >
             <CheckCircle2 className="h-3.5 w-3.5" />
