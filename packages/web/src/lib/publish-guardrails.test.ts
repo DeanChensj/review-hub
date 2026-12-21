@@ -3,8 +3,8 @@ import {
   containsCjk,
   countCjkItems,
   getStaleReportInfo,
-  initialPublishBody,
   parsePublishConflict,
+  requiresReviewNote,
 } from './publish-guardrails.js';
 
 describe('publish-guardrails', () => {
@@ -27,17 +27,16 @@ describe('publish-guardrails', () => {
     });
   });
 
-  it('clears default AI summary body only for publish APPROVE', () => {
-    expect(initialPublishBody('publish', 'APPROVE', 'AI summary')).toBe('');
-    expect(initialPublishBody('publish', 'COMMENT', 'AI summary')).toBe(
-      'AI summary',
-    );
-    expect(
-      initialPublishBody('publish', 'REQUEST_CHANGES', 'AI summary'),
-    ).toBe('AI summary');
-    expect(initialPublishBody('pending', 'APPROVE', 'AI summary')).toBe(
-      'AI summary',
-    );
+  it('requires a review note only when publishing COMMENT or REQUEST_CHANGES without inline comments', () => {
+    expect(requiresReviewNote('publish', 'COMMENT', 0)).toBe(true);
+    expect(requiresReviewNote('publish', 'COMMENT', 1)).toBe(false);
+    expect(requiresReviewNote('publish', 'REQUEST_CHANGES', 0)).toBe(true);
+    expect(requiresReviewNote('publish', 'REQUEST_CHANGES', 2)).toBe(false);
+    expect(requiresReviewNote('publish', 'APPROVE', 0)).toBe(false);
+    expect(requiresReviewNote('publish', 'APPROVE', 1)).toBe(false);
+    expect(requiresReviewNote('pending', 'COMMENT', 0)).toBe(false);
+    expect(requiresReviewNote('pending', 'REQUEST_CHANGES', 0)).toBe(false);
+    expect(requiresReviewNote('pending', 'APPROVE', 0)).toBe(false);
   });
 
   it('parses structured 409 publish conflicts and ignores non-conflict errors', () => {

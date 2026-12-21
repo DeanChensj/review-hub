@@ -11,17 +11,18 @@ import {
   ExternalLink,
   Languages,
   Lock,
+  Plus,
   RefreshCw,
   Send,
   X,
 } from 'lucide-react';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { analyzeDraftPlacements, MAX_SNAP_DISTANCE } from '../lib/diff.js';
 import { sanitizeUrl } from '../lib/markdown.js';
 import {
   countCjkItems,
-  initialPublishBody,
   parsePublishConflict,
+  requiresReviewNote,
 } from '../lib/publish-guardrails.js';
 
 interface PublishModalProps {
@@ -33,7 +34,6 @@ interface PublishModalProps {
   diffFiles?: DiffFile[];
   threads: ReviewThread[];
   suggestedResolveThreadIds?: string[];
-  defaultBody?: string;
   canApprove?: boolean;
   defaultAction?: Exclude<PublishReviewAction, 'PENDING'>;
   onRefreshPr?: () => Promise<void>;
@@ -70,7 +70,6 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   diffFiles = [],
   threads,
   suggestedResolveThreadIds = [],
-  defaultBody = '',
   canApprove = true,
   defaultAction = 'COMMENT',
   onRefreshPr,
@@ -90,10 +89,8 @@ export const PublishModal: React.FC<PublishModalProps> = ({
     !canApprove && defaultAction === 'APPROVE' ? 'COMMENT' : defaultAction;
   const [action, setAction] =
     useState<Exclude<PublishReviewAction, 'PENDING'>>(initialAction);
-  const bodyTouchedRef = useRef(false);
-  const [body, setBody] = useState(() =>
-    initialPublishBody(mode, initialAction, defaultBody),
-  );
+  const [body, setBody] = useState('');
+  const [noteExpanded, setNoteExpanded] = useState(false);
   const [resolveIds, setResolveIds] = useState<string[]>(() =>
     unresolvedThreads.filter((t) => suggestedSet.has(t.id)).map((t) => t.id),
   );
@@ -151,6 +148,10 @@ export const PublishModal: React.FC<PublishModalProps> = ({
     ? sanitizeUrl(detectedPendingReview.url)
     : undefined;
 
+  const noteRequired = requiresReviewNote(mode, action, enabledDrafts.length);
+  const showNoteInput = noteRequired || noteExpanded || body.trim().length > 0;
+  const missingRequiredNote = noteRequired && !body.trim();
+
   const cjkInfo = useMemo(
     () => countCjkItems(body, enabledDrafts),
     [body, enabledDrafts],
@@ -167,9 +168,6 @@ export const PublishModal: React.FC<PublishModalProps> = ({
   ) => {
     setAction(opt);
     setAckBlockingApprove(false);
-    if (!bodyTouchedRef.current) {
-      setBody(initialPublishBody(mode, opt, defaultBody));
-    }
   };
 
   const handleSnapDraft = async (draft: DraftComment) => {
@@ -238,6 +236,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
 
   const handleConfirm = async () => {
     if (headMismatch) return;
+    if (missingRequiredNote) return;
     if (requiresBlockingAck && !ackBlockingApprove) return;
     if (requiresPendingReplaceAck && !ackReplacePending) return;
     setSubmitting(true);
@@ -505,42 +504,54 @@ export const PublishModal: React.FC<PublishModalProps> = ({
             </div>
           )}
 
-          <div>
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <label className="text-[11px] font-medium text-[var(--rh-text-secondary)]">
-                Review Summary Body
-              </label>
-              {mode === 'publish' &&
-                action === 'APPROVE' &&
-                !body.trim() &&
-                defaultBody.trim() && (
+          {!showNoteInput ? (
+            <div>
+              <button
+                type="button"
+                onClick={() => setNoteExpanded(true)}
+                className="inline-flex items-center gap-1.5 rounded-md px-1 py-0.5 text-[11px] font-medium text-[var(--rh-muted)] transition hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add overall note (optional)</span>
+              </button>
+            </div>
+          ) : (
+            <div>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label className="text-[11px] font-medium text-[var(--rh-text-secondary)]">
+                  Review Note{' '}
+                  <span className="font-normal text-[var(--rh-muted)]">
+                    {noteRequired
+                      ? '(required without inline comments)'
+                      : '(optional)'}
+                  </span>
+                </label>
+                {!noteRequired && !body.trim() && (
                   <button
                     type="button"
-                    onClick={() => {
-                      bodyTouchedRef.current = true;
-                      setBody(defaultBody);
-                    }}
-                    className="text-[10.5px] font-medium text-[var(--rh-accent)] hover:underline"
+                    onClick={() => setNoteExpanded(false)}
+                    className="text-[10.5px] font-medium text-[var(--rh-muted)] transition hover:text-[var(--rh-text)]"
                   >
-                    Insert AI summary
+                    Hide
                   </button>
                 )}
+              </div>
+              <textarea
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+                rows={noteRequired ? 3 : 2}
+                autoFocus={noteExpanded && !noteRequired}
+                placeholder={
+                  noteRequired
+                    ? 'Write a review note (required without inline comments)...'
+                    : mode === 'publish' && action === 'APPROVE'
+                      ? 'Optional approval note...'
+                      : 'Optional overall note...'
+                }
+                className="w-full rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] p-2.5 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)]"
+              />
             </div>
-            <textarea
-              value={body}
-              onChange={(e) => {
-                bodyTouchedRef.current = true;
-                setBody(e.target.value);
-              }}
-              rows={3}
-              placeholder={
-                mode === 'publish' && action === 'APPROVE'
-                  ? 'Optional approval note (left blank by default)...'
-                  : 'Optional summary comment...'
-              }
-              className="w-full rounded-md border border-[var(--rh-border-strong)] bg-[var(--rh-bg)] p-2.5 text-xs text-[var(--rh-text)] placeholder:text-[var(--rh-muted)] focus:border-[var(--rh-accent)]"
-            />
-          </div>
+          )}
 
           {cjkInfo.total > 0 && !dismissedCjkWarning && (
             <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
@@ -577,7 +588,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
                 <span>
                   {outOfHunkDrafts.length} comment(s) target lines outside diff hunks.
-                  Snap nearby lines (±{MAX_SNAP_DISTANCE}) or confirm to automatically merge them into the Review Summary Body.
+                  Snap nearby lines (±{MAX_SNAP_DISTANCE}) or confirm to automatically include them in the review body.
                 </span>
                 {snappableDrafts.length > 0 && onUpdateDraft && (
                   <button
@@ -716,6 +727,7 @@ export const PublishModal: React.FC<PublishModalProps> = ({
               refreshing ||
               snappingId !== null ||
               Boolean(headMismatch) ||
+              missingRequiredNote ||
               (requiresBlockingAck && !ackBlockingApprove) ||
               (requiresPendingReplaceAck && !ackReplacePending)
             }

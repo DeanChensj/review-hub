@@ -839,7 +839,6 @@ export function App() {
           diffFiles={prBundle.diff.files}
           threads={prBundle.threads}
           suggestedResolveThreadIds={prBundle.suggestedResolveThreadIds}
-          defaultBody={hub.reportSession?.summary ?? hub.activeSession?.summary ?? ''}
           canApprove={hub.capabilities.canApprove}
           defaultAction={defaultPublishAction}
           onRefreshPr={hub.handleRefreshCurrentPr}
