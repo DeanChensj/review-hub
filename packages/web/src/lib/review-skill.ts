@@ -76,10 +76,28 @@ export function partitionReviewSkills(
 export function formatAutoSkillSummary(skills: ReviewSkillCatalogItem[]): string {
   const relevant = skills.filter((s) => s.reviewRelevant);
   if (relevant.length === 0) return 'Built-in rubric + repo rules';
-  if (relevant.length <= 2) {
-    return `Built-in + ${relevant.map((s) => s.label).join(', ')}`;
+  const sourcesByLabel = new Map<string, Set<'repo' | 'local'>>();
+  for (const s of relevant) {
+    const key = s.label.toLowerCase();
+    let sources = sourcesByLabel.get(key);
+    if (!sources) {
+      sources = new Set();
+      sourcesByLabel.set(key, sources);
+    }
+    sources.add(s.source);
   }
-  return `Built-in + ${relevant.slice(0, 2).map((s) => s.label).join(', ')} (+${relevant.length - 2})`;
+  const labels = Array.from(
+    new Set(
+      relevant.map((s) => {
+        const sources = sourcesByLabel.get(s.label.toLowerCase());
+        return sources && sources.size > 1 ? `${s.label} [${s.source}]` : s.label;
+      }),
+    ),
+  );
+  if (labels.length <= 2) {
+    return `Built-in + ${labels.join(', ')}`;
+  }
+  return `Built-in + ${labels.slice(0, 2).join(', ')} (+${labels.length - 2})`;
 }
 
 export function mergeLocalSkillsIntoCatalog(

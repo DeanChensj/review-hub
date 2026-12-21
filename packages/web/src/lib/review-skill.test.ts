@@ -183,6 +183,44 @@ describe('review-skill helpers', () => {
         },
       ]),
     ).toBe('Built-in + REVIEW, review-agent (+2)');
+    expect(
+      formatAutoSkillSummary([
+        {
+          source: 'repo',
+          path: 'REVIEW.md',
+          label: 'REVIEW',
+          reviewRelevant: true,
+        },
+        {
+          source: 'local',
+          path: '~/.review-hub/REVIEW.md',
+          label: 'REVIEW',
+          reviewRelevant: true,
+        },
+        {
+          source: 'local',
+          path: '~/.claude/skills/security-code-review/SKILL.md',
+          label: 'security-code-review',
+          reviewRelevant: true,
+        },
+      ]),
+    ).toBe('Built-in + REVIEW [repo], REVIEW [local] (+1)');
+    expect(
+      formatAutoSkillSummary([
+        {
+          source: 'local',
+          path: '~/.review-hub/REVIEW.md',
+          label: 'REVIEW',
+          reviewRelevant: true,
+        },
+        {
+          source: 'local',
+          path: '~/team/REVIEW.md',
+          label: 'REVIEW',
+          reviewRelevant: true,
+        },
+      ]),
+    ).toBe('Built-in + REVIEW');
   });
 
   it('merges fresh local skills without dropping cached repo skills', () => {
