@@ -10,7 +10,7 @@ export const SEO_DESCRIPTION =
 export const SOCIAL_DESCRIPTION =
   'Reuse your local Claude Code, Codex, Antigravity, Copilot, Gemini, OpenCode & DeepSeek CLIs for private GitHub PR and local self-review. 100% local SQLite, zero bot spam.';
 export const OG_IMAGE_ALT =
-  'Review Hub local-first AI PR and self-review cockpit showing a two-column report, flow diagram, confidence-scored drafts, and multi-agent Cross-Check';
+  'Review Hub local-first AI PR and self-review cockpit showing a syntax-highlighted diff, confidence-scored multi-agent Cross-Check consensus drafts, and private publish controls';
 
 export interface SeoFaqItem {
   question: string;
@@ -167,8 +167,8 @@ export function buildSeoHeadTags(opts: {
     `<meta property="og:url" content="${SITE_URL}" />`,
     `<meta property="og:image" content="${OG_IMAGE_URL}" />`,
     '<meta property="og:image:type" content="image/png" />',
-    '<meta property="og:image:width" content="1280" />',
-    '<meta property="og:image:height" content="640" />',
+    '<meta property="og:image:width" content="2560" />',
+    '<meta property="og:image:height" content="1280" />',
     `<meta property="og:image:alt" content="${escapeHtml(OG_IMAGE_ALT)}" />`,
     '<meta name="twitter:card" content="summary_large_image" />',
     '<meta name="twitter:creator" content="@deanchensj" />',
