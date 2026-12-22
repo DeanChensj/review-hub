@@ -2,7 +2,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export function getPackageVersion(fallback = '0.2.0'): string {
+export function getPackageVersion(fallback = '0.3.0'): string {
   try {
     const thisDir = path.dirname(fileURLToPath(import.meta.url));
     const pkgPath = path.resolve(thisDir, '../package.json');
