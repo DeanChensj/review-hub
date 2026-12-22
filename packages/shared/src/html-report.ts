@@ -1739,6 +1739,15 @@ a:hover { text-decoration: underline; }
 .rh-footer-sep {
   opacity: 0.5;
 }
+@media (max-width: 640px) {
+  .rh-footer {
+    flex-direction: column;
+    gap: 4px;
+  }
+  .rh-footer-sep {
+    display: none;
+  }
+}
 .rh-footer a {
   color: inherit;
   font-weight: 500;

@@ -160,6 +160,7 @@ describe('html-report', () => {
     expect(html).toContain('95%');
     expect(html).toContain('82%');
     expect(html).toContain('class="rh-layout rh-layout-compact"');
+    expect(html).toContain('class="rh-footer rh-footer-compact"');
     expect(html).not.toContain('class="rh-sidebar"');
     expect(html).not.toContain('class="rh-filter-bar"');
     expect(html).toContain('Consensus · codex+agy');
