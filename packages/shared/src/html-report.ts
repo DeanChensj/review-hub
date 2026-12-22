@@ -1722,13 +1722,22 @@ a:hover { text-decoration: underline; }
 .rh-footer {
   max-width: 1240px;
   margin: 0 auto;
-  padding: 0 20px 30px;
+  padding: 18px 20px 36px;
+  border-top: 1px solid var(--rh-border);
   font-size: 11.5px;
   color: var(--rh-muted);
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 10px;
+  text-align: center;
+}
+.rh-footer.rh-footer-compact {
+  max-width: 860px;
+}
+.rh-footer-sep {
+  opacity: 0.5;
 }
 .rh-footer a {
   color: inherit;
@@ -2258,8 +2267,9 @@ export function renderHtmlReviewReport(input: HtmlReviewReportInput): string {
     </main>
   </div>
 
-  <footer class="rh-footer">
+  <footer class="rh-footer${isCompactLayout ? ' rh-footer-compact' : ''}">
     <span>Reviewed locally with <a href="${REVIEW_HUB_REPO_URL}" target="_blank" rel="noopener noreferrer">Review Hub</a> — 100% offline, zero external telemetry.</span>
+    <span class="rh-footer-sep" aria-hidden="true">·</span>
     <span class="rh-mono">${escapeHtml(generatedAt)}</span>
   </footer>
 
