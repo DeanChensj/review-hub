@@ -71,24 +71,6 @@
         <img src="./docs/assets/diff-drafts.png" width="420" alt="Diff 视图：Consensus 草稿（96%）、红绿 Suggested change 块、codex 与 agy 原话对比，底部挂载 #1/#2 引用卡片" />
       </td>
     </tr>
-    <tr valign="top">
-      <td align="center" width="50%">
-        <strong>离线 HTML 报告</strong><br />
-        <sub>导出单个 <code>.html</code> 文件分享，支持深色模式和打印 PDF</sub>
-      </td>
-      <td align="center" width="50%">
-        <strong>核对修复与安全发布</strong><br />
-        <sub>校验 head SHA、<code>Suggestion</code> 标记，未勾选草稿可保留在本地</sub>
-      </td>
-    </tr>
-    <tr valign="middle">
-      <td align="center" width="50%">
-        <img src="./docs/assets/html-report.png" width="420" alt="导出的离线单文件 HTML 报告：深色模式、PDF 打印、统计数字、Diff 上下文与 suggestion 代码块" />
-      </td>
-      <td align="center" width="50%">
-        <img src="./docs/assets/delta-publish.png" width="420" alt="发布 GitHub Review 弹窗：显示 head SHA、Suggestion 徽章、Keep unchecked AI draft(s) locally 勾选项和 AI 已验证修复的线程" />
-      </td>
-    </tr>
   </tbody>
 </table>
 

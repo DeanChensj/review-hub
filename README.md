@@ -71,24 +71,6 @@
         <img src="./docs/assets/diff-drafts.png" width="420" alt="Diff view with a Consensus draft (96%), red/green Suggested change block, codex vs agy wording comparison, and #1/#2 quote cards" />
       </td>
     </tr>
-    <tr valign="top">
-      <td align="center" width="50%">
-        <strong>Offline HTML Report</strong><br />
-        <sub>Shareable single <code>.html</code> file with dark mode &amp; PDF print</sub>
-      </td>
-      <td align="center" width="50%">
-        <strong>Verify Fixes &amp; Safe Publish</strong><br />
-        <sub>Head SHA check, <code>Suggestion</code> badges &amp; keep unchecked drafts locally</sub>
-      </td>
-    </tr>
-    <tr valign="middle">
-      <td align="center" width="50%">
-        <img src="./docs/assets/html-report.png" width="420" alt="Exported standalone offline HTML report with dark mode, PDF print, summary stats, diff context, and suggestion blocks" />
-      </td>
-      <td align="center" width="50%">
-        <img src="./docs/assets/delta-publish.png" width="420" alt="Publish GitHub Review modal showing head SHA, Suggestion badge, Keep unchecked AI draft(s) locally checkbox, and AI-verified fixed thread" />
-      </td>
-    </tr>
   </tbody>
 </table>
 
