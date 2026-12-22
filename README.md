@@ -5,8 +5,8 @@
 <h1 align="center">Review Hub</h1>
 
 <p align="center">
-  <strong>Local-first AI code review cockpit for GitHub PRs and local git self-review.</strong><br />
-  Reuse your local Claude Code, OpenAI Codex, Antigravity, Gemini CLI, OpenCode, GitHub Copilot CLI, and DeepSeek CLIs to review team PRs or self-review local branches and uncommitted diffs — no SaaS accounts, no API markups, no bot spam, and every AI draft stays in local SQLite until you publish or copy a Fix Prompt.
+  <strong>One central, local-first AI cockpit for all your GitHub PRs and local git self-reviews.</strong><br />
+  Manage every PR across multiple repos, teams, and local worktrees in one inbox (<code>All</code> · <code>To Review</code> · <code>My PRs</code> · <code>My Repos</code>), and reuse your local Claude Code, OpenAI Codex, Antigravity, Gemini CLI, OpenCode, GitHub Copilot CLI, and DeepSeek CLIs — no SaaS accounts, no API markups, no bot spam, and every AI draft stays in local SQLite until you publish or copy a Fix Prompt.
 </p>
 
 <p align="center">
@@ -37,45 +37,56 @@
 </p>
 
 <p align="center">
-  <img src="./docs/assets/demo.gif" width="840" alt="Animated walkthrough of Review Hub: widescreen two-column report with a before/after flow diagram and confidence-scored Action Plan Checklist, quoting lines from a syntax-highlighted diff into AI chat, following up in the Conversation tab with terminal CLI resume, exporting a standalone offline HTML report, and confirming drafts before publishing to GitHub" />
+  <img src="./docs/assets/demo.gif" width="840" alt="Animated walkthrough of Review Hub: central multi-repo PR inbox with local workspaces and the + Sources menu, two-column report with before/after flow diagram and confidence-scored Action Plan Checklist, progressive CI failure log inspection with Diagnose, syntax-highlighted diff with Suggested change blocks, agent wording comparison and #1/#2 quote cards, Conversation tab with Turn Rail, standalone offline HTML report export, and safe partial-publish confirmation modal" />
 </p>
 
 <table>
   <tbody>
     <tr valign="top">
+      <td align="center" colspan="2" width="100%">
+        <strong>One Central Hub for All Your PRs &amp; Local Branches</strong><br />
+        <sub>Unified <code>All</code> / <code>To Review</code> / <code>My PRs</code> / <code>My Repos</code> inbox across watched repos &amp; local workspaces, per-repo review skills, structured <code>/</code> search, turn-taking triage pills, and batch review</sub>
+      </td>
+    </tr>
+    <tr valign="middle">
+      <td align="center" colspan="2" width="100%">
+        <img src="./docs/assets/central-inbox.png" width="840" alt="Review Hub central PR inbox showing streamlined scope tabs (All, To Review, My PRs, My Repos), single-line triage bar with turn-taking status pills and structured search, sidebar grouping a local git workspace alongside four GitHub repos with per-repo review skill badges, and the + Sources popover listing watched repos and local workspaces" />
+      </td>
+    </tr>
+    <tr valign="top">
       <td align="center" width="50%">
-        <strong>Two-Column Report, Flowchart &amp; Checklist</strong><br />
-        <sub>Widescreen walkthrough + before/after flow next to severity-sorted, confidence-scored drafts</sub>
+        <strong>Two-Column Report, Flowchart &amp; Action Plan</strong><br />
+        <sub>Widescreen walkthrough + before/after flow next to severity-sorted, confidence-scored drafts &amp; failed CI badge</sub>
       </td>
       <td align="center" width="50%">
-        <strong>Rich Diff, Consensus &amp; <code>#1/#2</code> Quote to AI</strong><br />
-        <sub>Syntax-highlighted diffs, agent wording comparison, confidence scores &amp; numbered quotes</sub>
+        <strong>Rich Diff, Suggestions, Consensus &amp; <code>#1/#2</code> Quotes</strong><br />
+        <sub>Syntax-highlighted diffs, visual red/green <code>Suggested change</code> blocks, agent comparison &amp; numbered quotes</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub widescreen two-column report with brand logo, PR inbox filter bar, Delta badge, linked issue, walkthrough, before/after Mermaid flow diagram, severity-sorted Action Plan Checklist with confidence badges (96%, 92%, 86%), HTML export menu, and unified bottom dock" />
+        <img src="./docs/assets/inbox-report.png" width="420" alt="Review Hub widescreen two-column report with multi-repo and local sidebar, 1 CI failed badge, linked issue #138, Cross-Check summary, walkthrough, before/after Mermaid flow diagram, and Action Plan Checklist with confidence badges (96%, 92%, 86%) and a Suggested change preview" />
       </td>
       <td align="center" width="50%">
-        <img src="./docs/assets/diff-drafts.png" width="420" alt="Syntax-highlighted diff with an inline Consensus private draft (96%) comparing codex and agy original wordings, a second blocking draft (92%), #1/#2 numbered quote cards with a question typed into the unified bottom AI chat dock" />
+        <img src="./docs/assets/diff-drafts.png" width="420" alt="Syntax-highlighted diff showing an inline Consensus private draft (96%) with a visual red/green Suggested change block, expanded comparison of codex and agy original wordings, #1/#2 numbered quote cards, and a follow-up question typed into the bottom AI chat dock" />
       </td>
     </tr>
     <tr valign="top">
       <td align="center" width="50%">
         <strong>Standalone Offline HTML Report</strong><br />
-        <sub>Zero-dependency shareable <code>.html</code> export (UI or <code>--html</code>) with dark mode &amp; diff context</sub>
+        <sub>Zero-dependency shareable <code>.html</code> export (UI or <code>--html</code>) with dark mode, diff context &amp; suggestions</sub>
       </td>
       <td align="center" width="50%">
-        <strong>Verify Fixes &amp; Safe Publish</strong><br />
-        <sub>Check enabled drafts, head SHA, AI-verified resolved threads &amp; guardrails before posting</sub>
+        <strong>Verify Fixes &amp; Safe Partial Publish</strong><br />
+        <sub>Check head SHA, <code>Suggestion</code> badges, keep unchecked drafts locally &amp; inspect AI-verified resolved threads</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="./docs/assets/html-report.png" width="420" alt="Standalone offline HTML review report exported from Review Hub with brand logo, dark mode and PDF buttons, snapshot metrics (2 blocking, 1 nit, 91% avg confidence), executive summary, and confidence-scored findings with inline diff snippets" />
+        <img src="./docs/assets/html-report.png" width="420" alt="Standalone offline HTML review report exported from Review Hub with dark mode and PDF buttons, snapshot metrics (2 blocking, 1 nit, 91% avg confidence), executive summary, and confidence-scored findings with inline diff snippets and suggestion blocks" />
       </td>
       <td align="center" width="50%">
-        <img src="./docs/assets/delta-publish.png" width="420" alt="Publish GitHub Review confirmation modal displaying target head SHA, enabled inline drafts, and an AI-verified fixed thread" />
+        <img src="./docs/assets/delta-publish.png" width="420" alt="Minimalist Publish GitHub Review confirmation modal displaying target head SHA, enabled inline drafts with a Suggestion badge, the Keep unchecked AI draft(s) locally checkbox, and an AI-verified fixed thread" />
       </td>
     </tr>
   </tbody>
@@ -85,21 +96,21 @@
 
 ## Why Review Hub?
 
-- **Private drafts by default** — AI summaries, inline comments, and follow-up chats stay strictly on your machine. Edit, trim, or rewrite them in your own voice—nothing reaches GitHub until you explicitly publish, keeping bot noise out of team PRs.
+- **One central place for all your PRs** — Stop juggling browser tabs across repositories. Triage `All`, `To Review` (including external PRs on your personal repos), `My PRs`, `My Repos`, watched repos, and local git workspaces side-by-side from one unified `+` Sources menu. Filter with turn-taking pills (`Needs Review`, `Waiting`, `Approved`, `★`), `/` structured search (`#PR`, `author:`, `repo:`, `is:delta`, `-is:bot`), repo/status grouping, size/priority sorting, batch review, clickable **failed CI check logs with one-click AI `Diagnose`**, and `?pr=` deep links.
+- **Private drafts, visual GitHub `Suggested change` blocks &amp; partial publish** — AI summaries, inline comments, and follow-up chats stay strictly in local SQLite until you publish. Preview red/green GitHub ```` ```suggestion ```` blocks inline, choose **Keep unchecked AI draft(s) locally** for partial publishes without marking deferred drafts as dropped, and rely on automatic code-block downgrade safety on `LEFT` or out-of-hunk lines.
 - **Local self-review before you push** — Review your own local git branches, linked worktrees, and uncommitted or staged changes (`review-hub local`) with zero GitHub auth required. Run Cross-Check, quote lines, verify fixes as you iterate, and click **Copy Fix Prompt** (which can also bundle unresolved GitHub reviewer threads on **My PRs**) to hand curated fixes straight back to your coding agent.
-- **High-signal defaults &amp; adaptive depth** — Ships with a built-in [default review skill](./docs/DEFAULT_REVIEW_SKILL.md) (override globally via `~/.review-hub/REVIEW.md`), an `80%` confidence gate that filters low-signal nitpicks, and automatic `Compact` / `Standard` / `Deep` walkthrough depth based on PR size and risk.
+- **Bring your own local CLIs &amp; models** — Runs directly on the local CLIs you already use (`claude`, `codex`, `agy`, `gemini`, `opencode`, `copilot`, `dsh`, or custom ACP agents) alongside your existing `gh` login. Switch engines/models per session or click **Set as default** in the lazy-loaded model picker — no third-party cloud accounts or extra API markups.
+- **Customizable per-repo &amp; global review skills** — Ships with a built-in [default review skill](./docs/DEFAULT_REVIEW_SKILL.md), an `80%` confidence gate (`minConfidence`), and automatic `Compact` / `Standard` / `Deep` walkthrough depth based on PR size and risk. Pick per-repo review skills right from the sidebar, customize `~/.review-hub/REVIEW.md`, or reuse existing `.claude/skills/`, `.agents/skills/`, `.cursor/rules/`, and `extraSkillDirs`.
+- **Isolated read-only worktrees &amp; oversized PR support** — Checks out each PR into a detached read-only worktree so your active branch stays untouched, with file writes and destructive commands blocked. Handles oversized PRs (`HTTP 406`) via local `git diff` fallback, prioritizes source files ahead of lockfiles/generated diffs in prompts, auto-collapses generated diffs, and provides a searchable file jump menu.
+- **Multi-agent cross-check** — Run two or more engines on the same PR at once. Issues they agree on merge to the top as **Consensus** drafts while preserving each engine's original wording so you can compare and switch inline.
+- **Incremental fix verification** — When an author pushes follow-up commits or force-pushes, Review Hub flags the update with a `Delta` badge, scopes verification to new commits and open discussions (falling back cleanly to the full diff after history rewrites), and pre-selects AI-verified resolved threads in the publish modal.
 - **Shareable offline HTML reports** — Export any PR or local self-review as a single zero-dependency interactive `.html` file (from the toolbar **HTML** menu or CLI `--html`) with embedded Mermaid diagrams, inline diff context, dark mode, and print/PDF support — no running server required.
-- **Bring your own tools** — Runs directly on the local CLIs you already use (`claude`, `codex`, `agy`, and other ACP agents) alongside your existing `gh` login. No third-party cloud accounts or extra API markups.
-- **Isolated read-only workspace** — Checks out each PR into a separate read-only copy in the background and loads your repo's review guidelines automatically. Your active branch and uncommitted work stay untouched, with file writes and destructive commands blocked.
-- **Stay on top of your queue and diffs** — Filter PRs by `Needs Review`, `Waiting`, or `Approved` and run reviews in parallel; read walkthroughs with before/after flow diagrams next to a severity-sorted Action Plan Checklist, inspect syntax-highlighted diffs, quote lines straight into chat, and follow up in a dedicated **`Conversation`** tab with one-click CLI resume.
-- **Multi-agent cross-check** — Run two or more engines on the same PR at once. Issues they agree on merge to the top while keeping each engine's original wording, making real bugs easy to separate from noise.
-- **Incremental fix verification** — When an author pushes follow-up commits, Review Hub highlights the update, scopes the check to new changes and open discussions, and verifies whether earlier feedback was actually resolved.
 
 ---
 
 ## How it works
 
-Review Hub runs a lightweight Node.js daemon strictly on `127.0.0.1` paired with a fast React cockpit UI. For GitHub PRs, it fetches the diff and threads through your local `gh` CLI and checks out the PR commit into an isolated read-only worktree. For **Local Self-Review** (`review-hub local` or auto-discovered git workspaces when starting `serve`), it reads your local branch, linked worktrees, or uncommitted diff directly with no `gh` login required. Your chosen coding agent CLI runs strictly read-only, streaming structured findings over SSE into local SQLite drafts — nothing touches GitHub until you click **Save Pending Review** or **Publish Review** (or **Copy Fix Prompt** for local/self-reviews).
+Review Hub runs a lightweight Node.js daemon strictly on `127.0.0.1` paired with a fast React cockpit UI. For GitHub PRs, it fetches your multi-repo inbox, diff, CI checks, and threads through your local `gh` CLI and checks out the PR commit into an isolated read-only worktree. For **Local Self-Review** (`review-hub local` or auto-discovered git workspaces when starting `serve`), it reads your local branch, linked worktrees, or uncommitted diff directly with no `gh` login required. Your chosen coding agent CLI runs strictly read-only, streaming structured findings over SSE into local SQLite drafts — nothing touches GitHub until you click **Save Pending Review** or **Publish Review** (or **Copy Fix Prompt** for local/self-reviews).
 
 ---
 
@@ -107,16 +118,16 @@ Review Hub runs a lightweight Node.js daemon strictly on `127.0.0.1` paired with
 
 | Integration | How It Connects | Capabilities | Status |
 | :--- | :--- | :--- | :--- |
-| **Claude Code** (`claude`) | Local CLI (`--permission-mode plan`) | Full repo read-only inspection, follow-up Q&A, Cross-Check, Delta Verify | **Ready** |
-| **OpenAI Codex** (`codex`) | Local CLI (`--sandbox read-only`) | Full repo read-only inspection, follow-up Q&A, Cross-Check, Delta Verify | **Ready** |
+| **Claude Code** (`claude`) | Local CLI (`--permission-mode dontAsk`) | Full repo read-only allowlist (`Read,Glob,Grep`), follow-up Q&amp;A, Cross-Check, Delta Verify | **Ready** |
+| **OpenAI Codex** (`codex`) | Local CLI (`--sandbox read-only`) | Full repo read-only inspection, follow-up Q&amp;A, Cross-Check, Delta Verify | **Ready** |
 | **Antigravity** (`agy acp`) | ACP JSON-RPC 2.0 over stdio | Interactive read-only tool trace, session resume, Cross-Check, Delta Verify | **Ready** |
-| **Gemini CLI** (`gemini --acp`) | Built-in ACP preset | Auto-detected read-only ACP review, Cross-Check, follow-up Q&A | **Ready** |
-| **OpenCode** (`opencode acp`) | Built-in ACP preset | Auto-detected read-only ACP review, Cross-Check, follow-up Q&A | **Ready** |
-| **GitHub Copilot CLI** (`copilot --acp`) | Built-in ACP preset | Auto-detected read-only ACP review, Cross-Check, follow-up Q&A | **Ready** |
-| **DeepSeek Harness** (`dsh --profile acp`) | Built-in ACP preset | Auto-detected read-only ACP review, Cross-Check, follow-up Q&A | **Ready** |
+| **Gemini CLI** (`gemini --acp`) | Built-in ACP preset | Auto-detected read-only ACP review, Cross-Check, follow-up Q&amp;A | **Ready** |
+| **OpenCode** (`opencode acp`) | Built-in ACP preset | Auto-detected read-only ACP review, Cross-Check, follow-up Q&amp;A | **Ready** |
+| **GitHub Copilot CLI** (`copilot --acp`) | Built-in ACP preset | Auto-detected read-only ACP review, Cross-Check, follow-up Q&amp;A | **Ready** |
+| **DeepSeek Harness** (`dsh --profile acp`) | Built-in ACP preset | Auto-detected read-only ACP review, Cross-Check, follow-up Q&amp;A | **Ready** |
 | **Custom ACP CLIs** | `customAcpHarnesses` in config | Plug in any ACP-compatible coding agent CLI | **Ready** |
-| **GitHub** | Local `gh` CLI auth + REST/GraphQL | Multi-repo inbox, diff hunks, `PENDING` & published reviews, thread resolution | **Ready** |
-| **Local Git & Worktrees** (`review-hub local`) | Direct local git diff (`branch` / `uncommitted` / `staged`) | Zero-`gh` self-review, auto-discovered dirty worktrees, Cross-Check, Delta Verify, **Copy Fix Prompt** | **Ready** |
+| **GitHub** | Local `gh` CLI auth + REST/GraphQL | Multi-repo inbox (`All`/`To Review`/`My PRs`/`My Repos` + watched repos), CI failure logs, `suggestion` blocks, `PENDING` &amp; partial/published reviews, thread resolution | **Ready** |
+| **Local Git &amp; Worktrees** (`review-hub local`) | Direct local git diff (`branch` / `uncommitted` / `staged`) | Zero-`gh` self-review, auto-discovered dirty worktrees, Cross-Check, Delta Verify, **Copy Fix Prompt** | **Ready** |
 | **GitLab / Bitbucket** | `ForgeProvider` abstraction | Core engine is forge-agnostic via `forge/provider.ts` | **Coming Soon** — Contributors Welcome |
 
 ---
@@ -132,7 +143,7 @@ npx @review-hub/cli serve --demo
 # Self-review your current local branch or uncommitted changes (no gh login required)
 npx @review-hub/cli local
 
-# Check gh authentication and auto-detected local agent harnesses
+# Check gh authentication, local review skills, and auto-detected agent harnesses
 npx @review-hub/cli doctor
 
 # Start the localhost cockpit on http://127.0.0.1:4317 (auto-opens browser on macOS and Linux)
@@ -162,9 +173,9 @@ Optional: link `review-hub` globally so you can run it from any repository: `npm
 
 | Command | Description |
 | :--- | :--- |
-| `review-hub [serve] [--port <n>] [--no-open] [--demo]` | Start localhost daemon & UI (default port: `4317`; auto-discovers the current git repo/worktrees when run inside a repository; auto-opens browser on macOS and Linux unless `--no-open`; `--demo` launches with simulated PRs & streams) |
+| `review-hub [serve] [--port <n>] [--no-open] [--demo]` | Start localhost daemon &amp; UI (default port: `4317`; auto-discovers the current git repo/worktrees when run inside a repository; auto-opens browser on macOS and Linux unless `--no-open`; `--demo` launches with simulated PRs &amp; streams) |
 | `review-hub local [path] [--base <ref>] [--branch\|--uncommitted\|--staged] [--cli] [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open] [--port <n>] [--no-open]` | Open Local Self-Review in the cockpit (or run headless in terminal with `--cli`) for a local repo/worktree — defaults to `Branch` on feature branches with commits ahead, or `Uncommitted` on the default branch |
-| `review-hub doctor` | Check `gh` auth and detected coding agent harnesses |
+| `review-hub doctor` | Check `gh` auth, detected coding agent harnesses, and local review skills/agent MDs |
 | `review-hub inbox [--limit <n>] [--scope <all\|requested\|my_repos\|authored>]` | List GitHub PRs in the terminal |
 | `review-hub pr <url\|owner/repo#num> [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open]` | Run a single-PR AI review (optionally export a standalone offline HTML report) |
 | `review-hub verify <url\|owner/repo#num> [--base <sha>] [--harness <id>] [--model <id>] [--html [path]] [--html-out <path>] [--open]` | Run incremental Delta Verify Fixes (optionally export a standalone offline HTML report) |
@@ -177,6 +188,7 @@ Optional: link `review-hub` globally so you can run it from any repository: `npm
 | Shortcut | Action |
 | :--- | :--- |
 | `j` / `k` | Next / Previous PR in visible inbox groups |
+| `/` | Focus Inbox Search (`#PR`, `author:`, `repo:`, `is:delta`, `-is:bot`) |
 | `r` | Run AI review on current PR |
 | `1` / `2` / `3` | Switch tabs (**Report** / **Files** / **Conversation**) |
 | `c` | Focus the bottom AI chat bar |
@@ -193,6 +205,9 @@ State, bare repo caches, detached worktrees, SQLite storage, and config live und
 ```json
 {
   "defaultHarness": "claude",
+  "defaultModels": {
+    "claude": "sonnet"
+  },
   "linkedRepos": {
     "owner/repo": "/path/to/local/clone"
   },
@@ -207,6 +222,20 @@ State, bare repo caches, detached worktrees, SQLite storage, and config live und
     "CLAUDE.md",
     ".github/review*.md"
   ],
+  "defaultReviewSkill": {
+    "mode": "auto"
+  },
+  "repoReviewSkills": {
+    "owner/repo": {
+      "mode": "skill",
+      "source": "repo",
+      "path": ".claude/skills/review/SKILL.md"
+    }
+  },
+  "extraSkillDirs": [
+    "~/team-review-skills"
+  ],
+  "minConfidence": 80,
   "customAcpHarnesses": [
     {
       "id": "my-agent",
@@ -233,26 +262,30 @@ npm run test:watch  # Run Vitest in watch mode
 
 ## Workflow
 
-1. **Pick what needs your attention** — Filter your queue by `Needs Review`, `Waiting`, or `Approved`, inspect local git workspaces, or kick off a batch review when PRs pile up.
-2. **Scan the walkthrough, diagram & checklist** — Optionally add a **Pre-Review Focus**, press `r` to review (or enable **Compare** for a second opinion), and read the summary, before/after flow diagram, and confidence-scored **Action Plan Checklist** side by side.
-3. **Tweak drafts & ask follow-ups in context** — Jump to `Files` for syntax-highlighted diffs, hover any line to quote it or jot down a private draft, compare wording on consensus findings, and keep multi-turn questions in the **`Conversation`** tab (with one-click CLI resume).
-4. **Export, copy a Fix Prompt, or publish safely** — Export a standalone offline `.html` report to share or archive, use **Copy Fix Prompt** for local self-reviews (or bundle unresolved GitHub threads on **My PRs**), or review enabled drafts, head SHA, and resolved threads before posting to GitHub.
+1. **Triage all PRs from one inbox** — Switch between `All`, `To Review`, `My PRs`, and `My Repos`, add watched repos or local workspaces via the `+` Sources menu, pick per-repo review skills from the sidebar, search with `/`, inspect failing CI logs with one-click **Diagnose**, or kick off a batch review when PRs pile up.
+2. **Scan the walkthrough, diagram &amp; checklist** — Optionally add a **Pre-Review Focus**, press `r` to review (or enable **Compare** for a second opinion), and read the summary, before/after flow diagram, and confidence-scored **Action Plan Checklist** side by side.
+3. **Tweak drafts, preview suggestions &amp; ask follow-ups** — Jump to `Files` for syntax-highlighted diffs with visual red/green `Suggested change` blocks, hover any line to quote it or jot down a private draft, compare wording on consensus findings, and keep multi-turn questions in the **`Conversation`** tab (with one-click CLI resume).
+4. **Export, copy a Fix Prompt, or partially publish safely** — Export a standalone offline `.html` report, use **Copy Fix Prompt** for local self-reviews (or bundle unresolved GitHub threads on **My PRs**), or open **Publish Review** to verify head SHA, `Suggestion` placements, optional **Keep unchecked AI draft(s) locally**, and AI-verified resolved threads before posting to GitHub.
 
 ---
 
-## Privacy & Security
+## Privacy &amp; Security
 
 Review Hub is designed to keep your code and review drafts on your own machine:
 
 - **Localhost only + per-session auth** — Binds strictly to `127.0.0.1` and guards every `/api/*` route with a random per-session Bearer token plus origin checks.
 - **Read-only agent execution** — Harnesses run read-only (in detached worktrees for GitHub PRs, or directly on your repo for local self-reviews), blocking file writes and destructive shell calls by default.
-- **Prompt & shell isolation** — External PR text and diffs are isolated from instructions to guard against prompt injection, and external CLIs run with argument arrays (`shell: false`) instead of shell interpolation.
-- **Publish safety guardrails** — Checks for PR head SHA drift before posting, warns before replacing an existing GitHub `PENDING` review, and flags outdated reports so you never publish stale feedback by accident.
-- **Safe timeouts & zero telemetry** — Hung runs time out cleanly so you can retry or switch engines with one click, and local precision stats (`review-hub stats`) never leave your SQLite database.
+- **Prompt &amp; shell isolation** — External PR text, CI metadata/logs, and diffs are isolated from instructions to guard against prompt injection, and external CLIs run with argument arrays (`shell: false`) instead of shell interpolation.
+- **Publish safety guardrails** — Checks for PR head SHA drift before posting, warns before replacing an existing GitHub `PENDING` review, flags outdated reports, and automatically downgrades ```` ```suggestion ```` blocks on `LEFT` or out-of-hunk lines into plain code fences so you never post broken suggestions.
+- **Safe timeouts &amp; zero telemetry** — Hung runs time out cleanly so you can retry or switch engines with one click, and local precision stats (`review-hub stats`) never leave your SQLite database.
 
 ---
 
 ## FAQ
+
+### How does Review Hub unify PRs across multiple repos and local workspaces?
+
+Review Hub pulls `To Review` (including external PRs opened on your personal repos), `My PRs`, `My Repos`, and any `watchedRepos` you add via the `+` Sources menu into one cursor-paginated inbox — with fair merging so high-volume repos never starve direct review requests. Auto-discovered or pinned local git repos and linked worktrees appear right beside them under **`LOCAL`**, so every PR and in-progress branch lives in a single searchable queue.
 
 ### Can I review my own local changes before opening a GitHub PR?
 
@@ -282,7 +315,7 @@ When you run two or more harnesses together, Review Hub groups overlapping findi
 
 ## Contributing
 
-Contributions are welcome — especially new `ForgeProvider` implementations (GitLab, Bitbucket), custom ACP presets, and cockpit UX polish. Please read [ARCHITECTURE.md](./ARCHITECTURE.md) for system contracts and [AGENTS.md](./AGENTS.md) for our mandatory worktree & PR workflow before opening a pull request.
+Contributions are welcome — especially new `ForgeProvider` implementations (GitLab, Bitbucket), custom ACP presets, and cockpit UX polish. Please read [ARCHITECTURE.md](./ARCHITECTURE.md) for system contracts and [AGENTS.md](./AGENTS.md) for our mandatory worktree &amp; PR workflow before opening a pull request.
 
 ---
 
