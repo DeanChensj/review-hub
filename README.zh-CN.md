@@ -40,40 +40,6 @@
   <img src="./docs/assets/demo.gif" width="840" alt="Review Hub 演示：多仓库 PR 列表与 + Sources 菜单、双栏报告与流程图、CI 失败日志与 Diagnose、Diff 代码建议块与多模型对比、Conversation 对话、离线 HTML 报告和发布弹窗" />
 </p>
 
-<table>
-  <tbody>
-    <tr valign="top">
-      <td align="center" colspan="2" width="100%">
-        <strong>一个列表管理所有 PR 和本地分支</strong><br />
-        <sub><code>All</code> / <code>To Review</code> / <code>My PRs</code> / <code>My Repos</code>、关注仓库、本地 worktree、仓库级 Skill 和 <code>/</code> 搜索</sub>
-      </td>
-    </tr>
-    <tr valign="middle">
-      <td align="center" colspan="2" width="100%">
-        <img src="./docs/assets/central-inbox.png" width="840" alt="Review Hub 统一 PR 列表：All / To Review / My PRs / My Repos 标签、搜索框、本地工作区和四个 GitHub 仓库并排显示，右上角展开 + Sources 菜单" />
-      </td>
-    </tr>
-    <tr valign="top">
-      <td align="center" width="50%">
-        <strong>报告、流程图与清单</strong><br />
-        <sub>总结与改动前后流程图，右侧为带置信度的草稿清单</sub>
-      </td>
-      <td align="center" width="50%">
-        <strong>Diff、代码建议与 <code>#1/#2</code> 引用</strong><br />
-        <sub>行内 <code>Suggested change</code> 块、对比模型原话、引用代码追问</sub>
-      </td>
-    </tr>
-    <tr valign="middle">
-      <td align="center" width="50%">
-        <img src="./docs/assets/inbox-report.png" width="420" alt="双栏报告视图：左侧多仓库侧边栏、1 CI failed 提醒、关联 Issue #138、改动前后 Mermaid 流程图，右侧 Action Plan Checklist" />
-      </td>
-      <td align="center" width="50%">
-        <img src="./docs/assets/diff-drafts.png" width="420" alt="Diff 视图：Consensus 草稿（96%）、红绿 Suggested change 块、codex 与 agy 原话对比，底部挂载 #1/#2 引用卡片" />
-      </td>
-    </tr>
-  </tbody>
-</table>
-
 ---
 
 ## 为什么做 Review Hub
@@ -241,10 +207,33 @@ npm run test:watch  # 以监听模式运行 Vitest
 
 ## 日常审阅流程
 
-1. **在一个列表中筛选 PR。** 切换 `All` / `To Review` / `My PRs` / `My Repos`，通过右上角 `+` 添加关注仓库或本地目录，在侧边栏按仓库选择 Skill，使用 `/` 搜索筛选，失败的 CI 可直接展开日志并 **Diagnose**；PR 堆积时也支持批量初审。
-2. **查看报告与清单。** 按需填写 **Pre-Review Focus**，按 `r` 开始审查（或开启 **Compare** 进行多模型互查）。左侧查看总结与改动前后流程图，右侧查看按严重度排序、带置信度的草稿清单。
-3. **在 Diff 中编辑草稿并追问。** 切换到 `Files` 查看语法高亮 Diff 和红绿 `Suggested change` 块，悬停代码行即可引用给 AI 或编写私人草稿；共识项可展开对比不同模型的原话，如需继续讨论可进入 **`Conversation`** 标签页（支持一键复制终端续聊命令）。
-4. **导出、本地修复或发布到 GitHub。** 导出离线 `.html` 报告分享；审查自己的代码时点击 **Copy Fix Prompt** 粘贴回 Agent（**My PRs** 中也可一并包含未解决线程）；审查团队 PR 时在 **Publish Review** 中核对 head SHA、`Suggestion` 标记、未勾选草稿是否本地保留以及已修复线程，确认后发布。
+### 1. 在一个列表中筛选 PR
+
+切换 `All` / `To Review` / `My PRs` / `My Repos`，通过右上角 `+` 添加关注仓库或本地 worktree，在侧边栏按仓库选择 Skill，使用 `/` 搜索筛选，失败的 CI 可直接展开日志并 **Diagnose**；PR 堆积时也支持批量初审。
+
+<p align="center">
+  <img src="./docs/assets/central-inbox.png" width="840" alt="Review Hub 统一 PR 列表：All / To Review / My PRs / My Repos 标签、搜索框、本地工作区和四个 GitHub 仓库并排显示，右上角展开 + Sources 菜单" />
+</p>
+
+### 2. 查看报告与清单
+
+按需填写 **Pre-Review Focus**，按 `r` 开始审查（或开启 **Compare** 进行多模型互查）。左侧查看总结与改动前后流程图，右侧查看按严重度排序、带置信度的草稿清单。
+
+<p align="center">
+  <img src="./docs/assets/inbox-report.png" width="840" alt="双栏报告视图：左侧多仓库侧边栏、1 CI failed 提醒、关联 Issue #138、改动前后 Mermaid 流程图，右侧 Action Plan Checklist" />
+</p>
+
+### 3. 在 Diff 中编辑草稿并追问
+
+切换到 `Files` 查看语法高亮 Diff 和红绿 `Suggested change` 块，悬停代码行即可引用（`#1/#2`）给 AI 或编写私人草稿；共识项可展开对比不同模型的原话，如需继续讨论可进入 **`Conversation`** 标签页（支持一键复制终端续聊命令）。
+
+<p align="center">
+  <img src="./docs/assets/diff-drafts.png" width="840" alt="Diff 视图：Consensus 草稿（96%）、红绿 Suggested change 块、codex 与 agy 原话对比，底部挂载 #1/#2 引用卡片" />
+</p>
+
+### 4. 导出、本地修复或发布到 GitHub
+
+导出离线 `.html` 报告分享；审查自己的代码时点击 **Copy Fix Prompt** 粘贴回 Agent（**My PRs** 中也可一并包含未解决线程）；审查团队 PR 时在 **Publish Review** 中核对 head SHA、`Suggestion` 标记、未勾选草稿是否本地保留以及已修复线程，确认后发布。
 
 ---
 
