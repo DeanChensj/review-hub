@@ -33,6 +33,7 @@ import { TargetDetailHeader } from './components/TargetDetailHeader.js';
 import { useInboxTriage } from './hooks/useInboxTriage.js';
 import { useReviewHub } from './hooks/useReviewHub.js';
 import { fetchCiCheckLog, isLocalBundle, isStaticDemoMode } from './lib/api.js';
+import { parsePrDeepLinkParam } from './lib/inbox-view.js';
 import { summarizeRunningJobs } from './lib/job-state.js';
 import { sanitizeUrl } from './lib/markdown.js';
 import {
@@ -71,6 +72,9 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const copiedDemoCliTimerRef = useRef<number | null>(null);
 
+  const localBundle = hub.bundle && isLocalBundle(hub.bundle) ? hub.bundle : null;
+  const prBundle = hub.bundle && !isLocalBundle(hub.bundle) ? hub.bundle : null;
+
   const runningJobsSummary = useMemo(
     () => summarizeRunningJobs(hub.jobStatusByPrId, hub.batchProgress),
     [hub.jobStatusByPrId, hub.batchProgress],
@@ -100,6 +104,22 @@ export function App() {
             }),
         };
       }
+      if (prBundle && prBundle.pr.id === prId) {
+        const currentPr = prBundle.pr;
+        return {
+          id: prId,
+          label: `#${currentPr.number} ${currentPr.title}`,
+          sublabel: `${currentPr.owner}/${currentPr.repo}`,
+          select: () =>
+            hub.setSelectedRef({
+              kind: 'pr',
+              owner: currentPr.owner,
+              repo: currentPr.repo,
+              number: currentPr.number,
+              prId: currentPr.id,
+            }),
+        };
+      }
       const local = hub.localTargets.find((t) => t.id === prId);
       if (local) {
         return {
@@ -114,6 +134,38 @@ export function App() {
             }),
         };
       }
+      if (localBundle && localBundle.target.id === prId) {
+        const currentLocal = localBundle.target;
+        return {
+          id: prId,
+          label: currentLocal.repoName,
+          sublabel: `Local · ${currentLocal.branch}`,
+          select: () =>
+            hub.setSelectedRef({
+              kind: 'local',
+              workspaceId: currentLocal.workspaceId,
+              prId: currentLocal.id,
+            }),
+        };
+      }
+      if (prId.startsWith('github:')) {
+        const parsed = parsePrDeepLinkParam(prId.slice('github:'.length));
+        if (parsed) {
+          return {
+            id: prId,
+            label: `${parsed.owner}/${parsed.repo}#${parsed.number}`,
+            sublabel: 'Open PR',
+            select: () =>
+              hub.setSelectedRef({
+                kind: 'pr',
+                owner: parsed.owner,
+                repo: parsed.repo,
+                number: parsed.number,
+                prId: parsed.prId,
+              }),
+          };
+        }
+      }
       return {
         id: prId,
         label: prId,
@@ -121,7 +173,14 @@ export function App() {
         select: () => {},
       };
     });
-  }, [runningJobsSummary, hub.inbox, hub.localTargets, hub.setSelectedRef]);
+  }, [
+    runningJobsSummary,
+    hub.inbox,
+    prBundle,
+    hub.localTargets,
+    localBundle,
+    hub.setSelectedRef,
+  ]);
 
   useEffect(() => {
     if (!runningJobsSummary) {
@@ -170,11 +229,14 @@ export function App() {
         hub.publishMode ||
         hub.showShortcuts ||
         hub.showPrecisionStats ||
-        hub.showReviewSkillsModal
+        hub.showReviewSkillsModal ||
+        Boolean(document.querySelector('[role="dialog"]'))
       ) {
         return;
       }
       e.preventDefault();
+      setJobsMenuOpen(false);
+      triage.setOpenBoxVisible(false);
       hub.setFocusDiff(false);
       hub.setSidebarOpen(true);
       requestAnimationFrame(() => {
@@ -190,6 +252,7 @@ export function App() {
     hub.showReviewSkillsModal,
     hub.setFocusDiff,
     hub.setSidebarOpen,
+    triage.setOpenBoxVisible,
   ]);
   useEffect(() => {
     return () => {
@@ -214,8 +277,6 @@ export function App() {
       navigator.clipboard.writeText(cmd).then(markCopied).catch(() => {});
     }
   };
-  const localBundle = hub.bundle && isLocalBundle(hub.bundle) ? hub.bundle : null;
-  const prBundle = hub.bundle && !isLocalBundle(hub.bundle) ? hub.bundle : null;
   const activeBundleId = localBundle
     ? localBundle.target.id
     : prBundle
@@ -570,16 +631,6 @@ export function App() {
           totalPrCount={triage.totalPrCount}
           loading={hub.inboxLoading || hub.localTargetsLoading}
           batchRunning={hub.batchRunning}
-          batchProgress={
-            hub.batchProgress
-              ? {
-                  completed: hub.batchProgress.completedPrIds.length,
-                  failed: hub.batchProgress.failedPrIds.length,
-                  skipped: hub.batchProgress.skippedPrIds?.length ?? 0,
-                  total: hub.batchProgress.total,
-                }
-              : null
-          }
           selectedHarnessId={hub.selectedHarnessId}
           onRefresh={() => {
             void hub.loadInbox();

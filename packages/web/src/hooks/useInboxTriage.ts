@@ -254,26 +254,18 @@ export function useInboxTriage({
     return counts;
   }, [basePrsForStatusCounts, viewerLogin]);
 
-  const availableFilters = useMemo(
-    () =>
-      FILTERS.filter(
-        (f) =>
-          f === 'Needs Review' ||
-          f === 'Waiting' ||
-          f === 'Approved' ||
-          f === 'All' ||
-          f === filter ||
-          filterCounts[f] > 0,
-      ),
-    [filter, filterCounts],
-  );
-
   const statusToggleFilters = useMemo(
     () =>
-      availableFilters.filter(
-        (f): f is Exclude<InboxFilter, 'All'> => f !== 'All',
+      FILTERS.filter(
+        (f): f is Exclude<InboxFilter, 'All'> =>
+          f !== 'All' &&
+          (f === 'Needs Review' ||
+            f === 'Waiting' ||
+            f === 'Approved' ||
+            f === filter ||
+            filterCounts[f] > 0),
       ),
-    [availableFilters],
+    [filter, filterCounts],
   );
 
   const filteredSorted = useMemo(() => {
@@ -366,14 +358,6 @@ export function useInboxTriage({
     [unreviewedFiltered],
   );
 
-  const hasCustomView =
-    scope !== 'all' ||
-    groupBy !== 'repo' ||
-    sortBy !== 'updated' ||
-    hideDrafts ||
-    hideBots ||
-    effectiveRepoFilter !== null;
-
   const hasAnyFilter =
     scope !== 'all' ||
     Boolean(search.trim()) ||
@@ -403,15 +387,6 @@ export function useInboxTriage({
     setHideDrafts(false);
     setHideBots(false);
   }, []);
-
-  const resetView = useCallback(() => {
-    onChangeScope('all');
-    setGroupBy('repo');
-    setSortBy('updated');
-    setHideDrafts(false);
-    setHideBots(false);
-    setRepoFilter(null);
-  }, [onChangeScope]);
 
   const resetAllFilters = useCallback(() => {
     onChangeScope('all');
@@ -503,7 +478,6 @@ export function useInboxTriage({
     botCount,
     stackMap,
     filterCounts,
-    availableFilters,
     statusToggleFilters,
     filteredSorted,
     filteredLocalTargets,
@@ -517,11 +491,9 @@ export function useInboxTriage({
     showRepoEyebrow,
     unreviewedFiltered,
     unreviewedTop,
-    hasCustomView,
     hasAnyFilter,
     activeSecondaryFilterCount,
     resetSecondaryFilters,
-    resetView,
     resetAllFilters,
     openBoxVisible,
     setOpenBoxVisible,

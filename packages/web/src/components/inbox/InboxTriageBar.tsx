@@ -90,12 +90,6 @@ interface InboxTriageBarProps {
   totalPrCount: number;
   loading: boolean;
   batchRunning: boolean;
-  batchProgress?: {
-    completed: number;
-    failed: number;
-    skipped?: number;
-    total: number;
-  } | null;
   selectedHarnessId: string;
   onRefresh: () => void;
   filter: InboxStatusFilter;
@@ -142,7 +136,6 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
   totalPrCount,
   loading,
   batchRunning,
-  batchProgress = null,
   selectedHarnessId,
   onRefresh,
   filter,
@@ -214,19 +207,15 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
   }, [openDropdown]);
 
   useEffect(() => {
-    if (batchRunning && openDropdown === 'batch') {
+    if ((batchRunning || unreviewedFilteredCount <= 1) && openDropdown === 'batch') {
       setOpenDropdown(null);
     }
-  }, [batchRunning, openDropdown]);
+  }, [batchRunning, unreviewedFilteredCount, openDropdown]);
 
   const showSearchAction =
     searchRefKind === 'pr' ||
     searchRefKind === 'local' ||
     (searchRefKind === 'repo' && !searchAlreadyWatched);
-  const batchSkipped = batchProgress?.skipped ?? 0;
-  const batchDone = batchProgress
-    ? batchProgress.completed + batchProgress.failed + batchSkipped
-    : 0;
   const isSizeSorted = sortBy === 'smallest' || sortBy === 'largest';
 
   return (
@@ -676,40 +665,27 @@ export const InboxTriageBar: React.FC<InboxTriageBarProps> = ({
           </div>
 
           {/* 4. Batch Review trigger with preview confirmation */}
-          {(batchRunning || unreviewedFilteredCount > 1) && (
+          {!batchRunning && unreviewedFilteredCount > 1 && (
             <div className="relative shrink-0">
               <button
                 type="button"
-                disabled={batchRunning}
-                aria-expanded={!batchRunning && openDropdown === 'batch'}
-                onClick={() => {
-                  if (batchRunning) return;
-                  setOpenDropdown((cur) => (cur === 'batch' ? null : 'batch'));
-                }}
-                title={
-                  batchRunning && batchProgress
-                    ? `Batch review progress: ${batchProgress.completed} succeeded${
-                        batchSkipped > 0 ? `, ${batchSkipped} skipped` : ''
-                      }, ${batchProgress.failed} failed of ${batchProgress.total}`
-                    : `Preview and AI review top ${unreviewedTop.length} unreviewed PRs`
+                aria-expanded={openDropdown === 'batch'}
+                onClick={() =>
+                  setOpenDropdown((cur) => (cur === 'batch' ? null : 'batch'))
                 }
-                className={`inline-flex h-[27px] shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium tabular-nums transition disabled:opacity-70 ${
+                title={`Preview and AI review top ${unreviewedTop.length} unreviewed PRs`}
+                className={`inline-flex h-[27px] shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium tabular-nums transition ${
                   openDropdown === 'batch'
                     ? 'border-[var(--rh-accent-border)] bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
                     : 'border-[var(--rh-border)] bg-[var(--rh-surface-2)] text-[var(--rh-text)] hover:bg-[var(--rh-surface-active)]'
                 }`}
               >
                 <Play className="h-2.5 w-2.5 opacity-75" />
-                <span>
-                  {batchRunning
-                    ? batchProgress
-                      ? `Reviewing ${batchDone}/${batchProgress.total}...`
-                      : 'Running...'
-                    : `${unreviewedTop.length}`}
-                </span>
+                <span className="hidden sm:inline">Review</span>
+                <span>{unreviewedTop.length}</span>
               </button>
 
-              {openDropdown === 'batch' && !batchRunning && (
+              {openDropdown === 'batch' && (
                 <div className="rh-popover-in absolute right-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-3 text-xs shadow-[var(--rh-shadow-popover)]">
                   <div className="flex items-center justify-between">
                     <span className="text-[12px] font-semibold text-[var(--rh-text)]">
