@@ -23,6 +23,7 @@ interface SettingsMenuProps {
   onOpenStats?: () => void;
   onOpenReviewSkills?: () => void;
   defaultSkillLabel?: string;
+  isDemo?: boolean;
 }
 
 const THEME_OPTIONS: Array<{
@@ -44,6 +45,7 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
   onOpenStats,
   onOpenReviewSkills,
   defaultSkillLabel = 'Auto',
+  isDemo = false,
 }) => {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -70,22 +72,46 @@ export const SettingsMenu: React.FC<SettingsMenuProps> = ({
 
   const version = health?.version ?? APP_VERSION;
   const harnesses = health?.harnesses ?? [];
+  const attentionReason =
+    !isDemo && health
+      ? !health.auth.authenticated
+        ? 'GitHub is not signed in'
+        : harnesses.length > 0 && harnesses.every((h) => !h.available)
+          ? 'No AI engine available'
+          : harnesses.some((h) => !h.available && h.authenticated === false)
+            ? 'An AI engine needs sign-in'
+            : null
+      : null;
 
   return (
     <div className="relative" ref={rootRef}>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        title="Settings & About"
-        aria-label="Settings & About"
+        title={
+          attentionReason
+            ? `Settings & About — ${attentionReason}`
+            : 'Settings & About'
+        }
+        aria-label={
+          attentionReason
+            ? `Settings & About (${attentionReason})`
+            : 'Settings & About'
+        }
         aria-expanded={open}
-        className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+        className={`relative inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
           open
             ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
             : 'text-[var(--rh-muted)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
         }`}
       >
         <Settings className="h-4 w-4" />
+        {attentionReason && (
+          <span
+            aria-hidden="true"
+            className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-amber-500 ring-1 ring-[var(--rh-surface)]"
+          />
+        )}
       </button>
 
       {open && (

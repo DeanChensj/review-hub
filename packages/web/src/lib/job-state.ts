@@ -436,3 +436,54 @@ export function isMatchingSavedEngineDefault(input: {
   const savedModel = (input.savedDefaultModels[currentHarness] ?? '').trim();
   return currentModel === savedModel;
 }
+
+export interface RunningJobsSummary {
+  runningPrIds: string[];
+  count: number;
+  batchDone: number;
+  batchTotal: number;
+  isBatch: boolean;
+  label: string;
+}
+
+/**
+ * Summarizes active background review/chat/batch jobs for the conditional
+ * Global Bar status pill. Returns `null` when idle.
+ */
+export function summarizeRunningJobs(
+  jobStatusByPrId: Record<string, PrCardJobStatus>,
+  batchProgress: BatchProgressState | null,
+): RunningJobsSummary | null {
+  const runningPrIds = Object.entries(jobStatusByPrId)
+    .filter(([, info]) => info.status === 'running')
+    .map(([prId]) => prId);
+
+  if (batchProgress) {
+    const batchDone =
+      batchProgress.completedPrIds.length +
+      batchProgress.failedPrIds.length +
+      (batchProgress.skippedPrIds?.length ?? 0);
+    const batchTotal = batchProgress.total;
+    return {
+      runningPrIds,
+      count: Math.max(runningPrIds.length, 1),
+      batchDone,
+      batchTotal,
+      isBatch: true,
+      label: batchTotal > 0 ? `Reviewing ${batchDone}/${batchTotal}` : 'Reviewing...',
+    };
+  }
+
+  if (runningPrIds.length > 0) {
+    return {
+      runningPrIds,
+      count: runningPrIds.length,
+      batchDone: 0,
+      batchTotal: 0,
+      isBatch: false,
+      label: `Running ${runningPrIds.length}`,
+    };
+  }
+
+  return null;
+}

@@ -10,6 +10,7 @@ import {
   isMatchingSavedEngineDefault,
   reconcileJobsWithActiveList,
   resolveEffectiveCrossCheckResult,
+  summarizeRunningJobs,
   updatePrJob,
 } from './job-state.js';
 
@@ -702,5 +703,85 @@ describe('job-state helpers', () => {
         savedDefaultModels: {},
       }),
     ).toBe(false);
+  });
+
+  it('summarizes running jobs and batch progress for the global status pill', () => {
+    expect(summarizeRunningJobs({}, null)).toBeNull();
+    expect(
+      summarizeRunningJobs({ 'o/r#1': { status: 'failed', error: 'boom' } }, null),
+    ).toBeNull();
+
+    expect(
+      summarizeRunningJobs(
+        { 'o/r#1': { status: 'running', kind: 'review' } },
+        null,
+      ),
+    ).toEqual({
+      runningPrIds: ['o/r#1'],
+      count: 1,
+      batchDone: 0,
+      batchTotal: 0,
+      isBatch: false,
+      label: 'Running 1',
+    });
+
+    expect(
+      summarizeRunningJobs(
+        {
+          'o/r#1': { status: 'running', kind: 'review' },
+          'o/r#2': { status: 'running', kind: 'chat' },
+          'o/r#3': { status: 'failed' },
+        },
+        null,
+      ),
+    ).toEqual({
+      runningPrIds: ['o/r#1', 'o/r#2'],
+      count: 2,
+      batchDone: 0,
+      batchTotal: 0,
+      isBatch: false,
+      label: 'Running 2',
+    });
+
+    expect(
+      summarizeRunningJobs(
+        { 'o/r#3': { status: 'running', kind: 'batch' } },
+        {
+          batchId: 'b1',
+          total: 4,
+          completedPrIds: ['o/r#1'],
+          failedPrIds: ['o/r#2'],
+          skippedPrIds: ['o/r#4'],
+          prIds: ['o/r#1', 'o/r#2', 'o/r#3', 'o/r#4'],
+        },
+      ),
+    ).toEqual({
+      runningPrIds: ['o/r#3'],
+      count: 1,
+      batchDone: 3,
+      batchTotal: 4,
+      isBatch: true,
+      label: 'Reviewing 3/4',
+    });
+
+    expect(
+      summarizeRunningJobs(
+        {},
+        {
+          batchId: 'b2',
+          total: 0,
+          completedPrIds: [],
+          failedPrIds: [],
+          prIds: [],
+        },
+      ),
+    ).toEqual({
+      runningPrIds: [],
+      count: 1,
+      batchDone: 0,
+      batchTotal: 0,
+      isBatch: true,
+      label: 'Reviewing...',
+    });
   });
 });

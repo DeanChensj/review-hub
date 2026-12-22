@@ -8,8 +8,11 @@ import {
   classifyPrTurnStatus,
   collectExpandedOrderedPrs,
   computePrStackMap,
+  countActiveSecondaryFilters,
   filterInboxPrs,
   findNextNeedsReviewPr,
+  formatInboxGroupLabel,
+  formatInboxSortLabel,
   formatPrDeepLinkParam,
   groupInboxPrs,
   INBOX_DEFAULT_LIMIT,
@@ -24,6 +27,8 @@ import {
   resolveScopeAfterWatchRepo,
   shouldShowWatchedRepoZeroCount,
   sortInboxPrs,
+  toggleInboxStatusFilter,
+  toggleSizeSort,
 } from './inbox-view.js';
 
 function makePr(overrides: Partial<InboxPullRequest> & {
@@ -900,5 +905,51 @@ describe('inbox-view helpers', () => {
       number: 7,
       prId: 'github:acme/app#7',
     });
+  });
+
+  it('counts only active secondary filters for the pure Filter popover badge', () => {
+    expect(
+      countActiveSecondaryFilters({
+        aiVerdictFilter: null,
+        sizeFilter: null,
+        repoFilter: null,
+        hideDrafts: false,
+        hideBots: false,
+      }),
+    ).toBe(0);
+
+    expect(
+      countActiveSecondaryFilters({
+        aiVerdictFilter: 'Needs Work',
+        sizeFilter: 'S',
+        repoFilter: 'acme/app',
+        hideDrafts: true,
+        hideBots: true,
+      }),
+    ).toBe(5);
+  });
+
+  it('toggles status pills back to All and flips size sort direction cleanly', () => {
+    expect(toggleInboxStatusFilter('All', 'Needs Review')).toBe('Needs Review');
+    expect(toggleInboxStatusFilter('Needs Review', 'Needs Review')).toBe('All');
+    expect(toggleInboxStatusFilter('Waiting', 'Starred')).toBe('Starred');
+    expect(toggleInboxStatusFilter('Starred', 'Starred')).toBe('All');
+
+    expect(toggleSizeSort('updated')).toBe('smallest');
+    expect(toggleSizeSort('priority')).toBe('smallest');
+    expect(toggleSizeSort('smallest')).toBe('largest');
+    expect(toggleSizeSort('largest')).toBe('smallest');
+  });
+
+  it('formats compact labels for Group By and Sort By triggers', () => {
+    expect(formatInboxGroupLabel('repo')).toBe('Repo');
+    expect(formatInboxGroupLabel('status')).toBe('Status');
+    expect(formatInboxGroupLabel('none')).toBe('Flat');
+
+    expect(formatInboxSortLabel('updated')).toBe('Updated');
+    expect(formatInboxSortLabel('priority')).toBe('Priority');
+    expect(formatInboxSortLabel('ai_verdict')).toBe('AI Verdict');
+    expect(formatInboxSortLabel('smallest')).toBe('Size ↑');
+    expect(formatInboxSortLabel('largest')).toBe('Size ↓');
   });
 });

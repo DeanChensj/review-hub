@@ -7,6 +7,7 @@ import {
   classifyPrTurnStatus,
   collectExpandedOrderedPrs,
   computePrStackMap,
+  countActiveSecondaryFilters,
   filterInboxPrs,
   groupInboxPrs,
   type InboxAiVerdictFilter,
@@ -253,16 +254,16 @@ export function useInboxTriage({
     return counts;
   }, [basePrsForStatusCounts, viewerLogin]);
 
-  const availableFilters = useMemo(
+  const statusToggleFilters = useMemo(
     () =>
       FILTERS.filter(
-        (f) =>
-          f === 'Needs Review' ||
-          f === 'Waiting' ||
-          f === 'Approved' ||
-          f === 'All' ||
-          f === filter ||
-          filterCounts[f] > 0,
+        (f): f is Exclude<InboxFilter, 'All'> =>
+          f !== 'All' &&
+          (f === 'Needs Review' ||
+            f === 'Waiting' ||
+            f === 'Approved' ||
+            f === filter ||
+            filterCounts[f] > 0),
       ),
     [filter, filterCounts],
   );
@@ -357,14 +358,6 @@ export function useInboxTriage({
     [unreviewedFiltered],
   );
 
-  const hasCustomView =
-    scope !== 'all' ||
-    groupBy !== 'repo' ||
-    sortBy !== 'updated' ||
-    hideDrafts ||
-    hideBots ||
-    effectiveRepoFilter !== null;
-
   const hasAnyFilter =
     scope !== 'all' ||
     Boolean(search.trim()) ||
@@ -375,14 +368,25 @@ export function useInboxTriage({
     aiVerdictFilter !== null ||
     effectiveRepoFilter !== null;
 
-  const resetView = useCallback(() => {
-    onChangeScope('all');
-    setGroupBy('repo');
-    setSortBy('updated');
+  const activeSecondaryFilterCount = useMemo(
+    () =>
+      countActiveSecondaryFilters({
+        aiVerdictFilter,
+        sizeFilter,
+        repoFilter: effectiveRepoFilter,
+        hideDrafts,
+        hideBots,
+      }),
+    [aiVerdictFilter, sizeFilter, effectiveRepoFilter, hideDrafts, hideBots],
+  );
+
+  const resetSecondaryFilters = useCallback(() => {
+    setAiVerdictFilter(null);
+    setSizeFilter(null);
+    setRepoFilter(null);
     setHideDrafts(false);
     setHideBots(false);
-    setRepoFilter(null);
-  }, [onChangeScope]);
+  }, []);
 
   const resetAllFilters = useCallback(() => {
     onChangeScope('all');
@@ -474,7 +478,7 @@ export function useInboxTriage({
     botCount,
     stackMap,
     filterCounts,
-    availableFilters,
+    statusToggleFilters,
     filteredSorted,
     filteredLocalTargets,
     groups,
@@ -487,9 +491,9 @@ export function useInboxTriage({
     showRepoEyebrow,
     unreviewedFiltered,
     unreviewedTop,
-    hasCustomView,
     hasAnyFilter,
-    resetView,
+    activeSecondaryFilterCount,
+    resetSecondaryFilters,
     resetAllFilters,
     openBoxVisible,
     setOpenBoxVisible,
