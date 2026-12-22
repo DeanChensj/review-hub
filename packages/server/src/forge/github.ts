@@ -1649,6 +1649,77 @@ export class GitHubForgeProvider implements ForgeProvider {
     return { prs: results, hasMore };
   }
 
+  private async fetchTieredReviewRequests(opts: {
+    tier1Queries: string[];
+    tier2Queries: string[];
+    limit: number;
+    excludeViewerAuthoredTier2?: boolean;
+  }): Promise<ReviewRequestPage> {
+    const {
+      tier1Queries,
+      tier2Queries,
+      limit,
+      excludeViewerAuthoredTier2 = false,
+    } = opts;
+    const fairFetchTarget = Math.max(limit, MAX_SEARCH_PAGE_SIZE);
+
+    const [tier1Batches, tier2Batches] = await Promise.all([
+      Promise.all(tier1Queries.map((q) => this.searchPullRequests(q, limit))),
+      Promise.all(
+        tier2Queries.map((q) => this.searchPullRequests(q, fairFetchTarget)),
+      ),
+    ]);
+
+    let anyHasMore = false;
+    const tier1ById = new Map<string, PullRequestSummary>();
+    for (const batch of tier1Batches) {
+      if (batch.hasMore) {
+        anyHasMore = true;
+      }
+      for (const pr of batch.prs) {
+        if (!tier1ById.has(pr.id)) {
+          tier1ById.set(pr.id, pr);
+        }
+      }
+    }
+
+    const viewerLower = excludeViewerAuthoredTier2
+      ? this.cachedViewerLogin?.trim().toLowerCase() || ''
+      : '';
+    const tier2OnlyById = new Map<string, PullRequestSummary>();
+    for (const batch of tier2Batches) {
+      if (batch.hasMore) {
+        anyHasMore = true;
+      }
+      for (const pr of batch.prs) {
+        if (viewerLower && pr.author.login.toLowerCase() === viewerLower) {
+          continue;
+        }
+        if (!tier1ById.has(pr.id) && !tier2OnlyById.has(pr.id)) {
+          tier2OnlyById.set(pr.id, pr);
+        }
+      }
+    }
+
+    const tier1Selected = Array.from(tier1ById.values())
+      .sort(compareByUpdatedAtDesc)
+      .slice(0, limit);
+    const remainingSlots = Math.max(0, limit - tier1Selected.length);
+    const tier2Selected = selectRoundRobinByRepo(
+      Array.from(tier2OnlyById.values()),
+      remainingSlots,
+    );
+    const selected = [...tier1Selected, ...tier2Selected].sort(
+      compareByUpdatedAtDesc,
+    );
+    const totalUniqueCount = tier1ById.size + tier2OnlyById.size;
+
+    return {
+      prs: selected,
+      hasMore: anyHasMore || totalUniqueCount > limit,
+    };
+  }
+
   async listReviewRequestsPage(
     opts: ListReviewRequestsOptions = {},
   ): Promise<ReviewRequestPage> {
@@ -1659,12 +1730,11 @@ export class GitHubForgeProvider implements ForgeProvider {
     const scope: InboxScope = opts.scope ?? 'all';
     const fairFetchTarget = Math.max(limit, MAX_SEARCH_PAGE_SIZE);
 
-    if (scope === 'requested' || scope === 'authored') {
-      const query =
-        scope === 'requested'
-          ? 'is:pr is:open review-requested:@me archived:false sort:updated-desc'
-          : 'is:pr is:open author:@me archived:false sort:updated-desc';
-      const batch = await this.searchPullRequests(query, limit);
+    if (scope === 'authored') {
+      const batch = await this.searchPullRequests(
+        'is:pr is:open author:@me archived:false sort:updated-desc',
+        limit,
+      );
       const byId = new Map<string, PullRequestSummary>();
       for (const pr of batch.prs) {
         if (!byId.has(pr.id)) {
@@ -1676,6 +1746,21 @@ export class GitHubForgeProvider implements ForgeProvider {
         prs: unique.slice(0, limit),
         hasMore: batch.hasMore || unique.length > limit,
       };
+    }
+
+    if (scope === 'requested') {
+      // Tier 1 (never starved): review-requested:@me
+      // Tier 2 (fair round-robin across personal repos): external PRs in user:@me (excluding watchedRepos)
+      return this.fetchTieredReviewRequests({
+        tier1Queries: [
+          'is:pr is:open review-requested:@me archived:false sort:updated-desc',
+        ],
+        tier2Queries: [
+          'is:pr is:open user:@me -author:@me archived:false sort:updated-desc',
+        ],
+        limit,
+        excludeViewerAuthoredTier2: true,
+      });
     }
 
     if (scope === 'my_repos') {
@@ -1711,64 +1796,18 @@ export class GitHubForgeProvider implements ForgeProvider {
     // scope === 'all':
     // Priority Tier 1 (never starved): review-requested:@me + author:@me
     // Priority Tier 2 (fair round-robin across repos): user:@me + chunked watchedRepos
-    const tier1Queries = [
-      'is:pr is:open review-requested:@me archived:false sort:updated-desc',
-      'is:pr is:open author:@me archived:false sort:updated-desc',
-    ];
-    const tier2Queries = [
-      'is:pr is:open user:@me archived:false sort:updated-desc',
-      ...buildWatchedRepoQueries(opts.watchedRepos),
-    ];
-
-    const [tier1Batches, tier2Batches] = await Promise.all([
-      Promise.all(tier1Queries.map((q) => this.searchPullRequests(q, limit))),
-      Promise.all(
-        tier2Queries.map((q) => this.searchPullRequests(q, fairFetchTarget)),
-      ),
-    ]);
-
-    let anyHasMore = false;
-    const tier1ById = new Map<string, PullRequestSummary>();
-    for (const batch of tier1Batches) {
-      if (batch.hasMore) {
-        anyHasMore = true;
-      }
-      for (const pr of batch.prs) {
-        if (!tier1ById.has(pr.id)) {
-          tier1ById.set(pr.id, pr);
-        }
-      }
-    }
-
-    const tier2OnlyById = new Map<string, PullRequestSummary>();
-    for (const batch of tier2Batches) {
-      if (batch.hasMore) {
-        anyHasMore = true;
-      }
-      for (const pr of batch.prs) {
-        if (!tier1ById.has(pr.id) && !tier2OnlyById.has(pr.id)) {
-          tier2OnlyById.set(pr.id, pr);
-        }
-      }
-    }
-
-    const tier1Selected = Array.from(tier1ById.values())
-      .sort(compareByUpdatedAtDesc)
-      .slice(0, limit);
-    const remainingSlots = Math.max(0, limit - tier1Selected.length);
-    const tier2Selected = selectRoundRobinByRepo(
-      Array.from(tier2OnlyById.values()),
-      remainingSlots,
-    );
-    const selected = [...tier1Selected, ...tier2Selected].sort(
-      compareByUpdatedAtDesc,
-    );
-    const totalUniqueCount = tier1ById.size + tier2OnlyById.size;
-
-    return {
-      prs: selected,
-      hasMore: anyHasMore || totalUniqueCount > limit,
-    };
+    return this.fetchTieredReviewRequests({
+      tier1Queries: [
+        'is:pr is:open review-requested:@me archived:false sort:updated-desc',
+        'is:pr is:open author:@me archived:false sort:updated-desc',
+      ],
+      tier2Queries: [
+        'is:pr is:open user:@me archived:false sort:updated-desc',
+        ...buildWatchedRepoQueries(opts.watchedRepos),
+      ],
+      limit,
+      excludeViewerAuthoredTier2: false,
+    });
   }
 
   async listReviewRequests(

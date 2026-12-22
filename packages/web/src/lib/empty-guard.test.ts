@@ -63,7 +63,7 @@ describe('describeEmptyInboxState', () => {
   it('reports narrow_scope with tailored guidance per scope', () => {
     expect(describeEmptyInboxState({ ...base, scope: 'requested' })).toMatchObject({
       kind: 'narrow_scope',
-      title: 'No review requests right now',
+      title: 'No PRs to review right now',
       canSwitchToAll: true,
       canResetFilters: false,
     });

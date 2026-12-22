@@ -75,7 +75,7 @@ export function describeEmptyInboxState(
 
   if (input.scope !== 'all') {
     const scopeTitles: Record<Exclude<InboxScope, 'all'>, string> = {
-      requested: 'No review requests right now',
+      requested: 'No PRs to review right now',
       authored: 'No open PRs authored by you',
       my_repos: 'No open PRs in your repositories',
     };
