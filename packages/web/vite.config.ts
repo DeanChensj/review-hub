@@ -16,7 +16,7 @@ const webPkg = JSON.parse(
 const appVersion =
   typeof webPkg.version === 'string' && webPkg.version.trim()
     ? webPkg.version.trim()
-    : '0.2.0';
+    : '0.3.0';
 const isDemoBuild = process.env.VITE_DEMO_MODE === 'true';
 const basePath = process.env.VITE_BASE_PATH || '/';
 
