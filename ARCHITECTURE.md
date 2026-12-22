@@ -100,9 +100,10 @@ packages/
     │   └── tool-trace.ts       # Collapsible 1-line tool/permission trace formatter
     └── components/
         ├── ReviewInbox.tsx     # Pure collapsible PR & Local workspace queue sidebar (incl. truncation banner, Load more & per-repo skill picker triggers)
-        ├── inbox/              # `InboxTriageBar` (human turn-taking pills `Needs Review`/`Waiting`/`Approved`/`All`, structured search, `Verdict`/`Size` filters, view/watched-repos popover, open/refresh), `EmptyResultGuard`, `InboxLocalCard`, `InboxPrCard` (size, age, stack badge, `Approved` & `AI:` badges), `RepoSkillPopover` (minimal per-repo review skill selector)
+        ├── inbox/              # Slim single-line `InboxTriageBar` (toggleable turn-taking pills `Needs Review`/`Waiting`/`Approved`/`★`, `/` structured search, lightweight `Group by` & `Sort by` triggers with merged `Size ↑/↓`, pure `Filter` popover with secondary-filter chips, batch review preview confirmation, refresh), `EmptyResultGuard`, `InboxLocalCard`, `InboxPrCard` (size, age, stack badge, `Approved` & `AI:` badges), `RepoSkillPopover` (minimal per-repo review skill selector)
+        ├── SourcesMenu.tsx     # Unified Global Bar `+` popover for opening PRs and managing watched repos & pinned local workspaces
         ├── TargetDetailHeader.tsx # Calm 2-row PR/Local triage header (size, `Conflict` & clickable failed CI checks, metadata strip, session copy, Star)
-        ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, HTML export menu, Copy report, Local context pill, single Engine/Model/Review Skill/Pre-Review Focus/Compare popover, Run Review / Verify Fixes
+        ├── HarnessToolbar.tsx  # Report/Files/Conversation tabs, `Files`-scoped `Focus Diff` toggle, HTML export menu, Copy report, Local context pill, single Engine/Model/Review Skill/Pre-Review Focus/Compare popover, Run Review / Verify Fixes
         ├── ModelSelector.tsx   # Lazy-loaded native model select with L2 Custom model fallback
         ├── ReviewSkillSelector.tsx # Single Run Config per-PR review skill selector (Auto summary, folded other skills, Reset to repo/global default, custom path & built-in rubric toggle)
         ├── ReviewSkillsModal.tsx   # Global Review Skills settings modal (global default cards, per-repo overrides, extraSkillDirs, discovered local skills)
@@ -119,8 +120,8 @@ packages/
         ├── PrivateStickyBar.tsx# Capability-driven bar (`Copy Fix Prompt` + optional unresolved GH threads toggle for self-review PRs, Pending/Publish for PRs)
         ├── PublishModal.tsx    # Confirm Pending or Publish/Approve + AI-suggested thread resolution
         ├── PrecisionStatsPanel.tsx # 100% local per-harness acceptance telemetry modal
-        ├── ShortcutsModal.tsx  # Keyboard shortcuts overlay
-        └── SettingsMenu.tsx    # Theme (`Light`/`Dark`/`System`), health, detected harnesses, shortcuts, stats
+        ├── ShortcutsModal.tsx  # Keyboard shortcuts overlay (incl. `/` to focus inbox search)
+        └── SettingsMenu.tsx    # Theme (`Light`/`Dark`/`System`), health, detected harnesses, attention dot when auth/engines need action, shortcuts, stats
 ```
 
 ---

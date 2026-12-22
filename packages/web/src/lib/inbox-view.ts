@@ -989,3 +989,74 @@ export function findNextNeedsReviewPr(
   }
   return null;
 }
+
+/**
+ * Counts active secondary inbox filters stored inside the pure Filter popover.
+ * Excludes visible controls (scope, status pills, search, groupBy, sortBy).
+ */
+export function countActiveSecondaryFilters(opts: {
+  aiVerdictFilter: InboxAiVerdictFilter | null;
+  sizeFilter: PrSizeTier | null;
+  repoFilter: string | null;
+  hideDrafts: boolean;
+  hideBots: boolean;
+}): number {
+  let count = 0;
+  if (opts.aiVerdictFilter) count += 1;
+  if (opts.sizeFilter) count += 1;
+  if (opts.repoFilter) count += 1;
+  if (opts.hideDrafts) count += 1;
+  if (opts.hideBots) count += 1;
+  return count;
+}
+
+/**
+ * Toggles a human turn-status pill: clicking the already-active status clears
+ * it back to `'All'`.
+ */
+export function toggleInboxStatusFilter(
+  current: InboxStatusFilter,
+  clicked: Exclude<InboxStatusFilter, 'All'>,
+): InboxStatusFilter {
+  return current === clicked ? 'All' : clicked;
+}
+
+/**
+ * Merges `smallest` / `largest` into one size-sort toggle: first click sorts
+ * smallest-first, clicking again flips to largest-first.
+ */
+export function toggleSizeSort(current: InboxSortBy): InboxSortBy {
+  return current === 'smallest' ? 'largest' : 'smallest';
+}
+
+/**
+ * Compact display label for the inbox Group By trigger.
+ */
+export function formatInboxGroupLabel(groupBy: InboxGroupBy): string {
+  switch (groupBy) {
+    case 'repo':
+      return 'Repo';
+    case 'status':
+      return 'Status';
+    case 'none':
+      return 'Flat';
+  }
+}
+
+/**
+ * Compact display label for the inbox Sort By trigger.
+ */
+export function formatInboxSortLabel(sortBy: InboxSortBy): string {
+  switch (sortBy) {
+    case 'updated':
+      return 'Updated';
+    case 'priority':
+      return 'Priority';
+    case 'ai_verdict':
+      return 'AI Verdict';
+    case 'smallest':
+      return 'Size ↑';
+    case 'largest':
+      return 'Size ↓';
+  }
+}

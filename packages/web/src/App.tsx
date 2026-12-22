@@ -7,14 +7,13 @@ import {
   ExternalLink,
   GitBranch,
   GitPullRequest,
-  Maximize2,
+  Loader2,
   Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
   Send,
   Star,
   WifiOff,
-  X,
 } from 'lucide-react';
 import { ChatPane } from './components/ChatPane.js';
 import { ConversationView } from './components/ConversationView.js';
@@ -28,11 +27,13 @@ import { ReviewReportView } from './components/ReviewReportView.js';
 import { ReviewSkillsModal } from './components/ReviewSkillsModal.js';
 import { SettingsMenu } from './components/SettingsMenu.js';
 import { ShortcutsModal } from './components/ShortcutsModal.js';
+import { SourcesMenu } from './components/SourcesMenu.js';
 import { SplitView } from './components/SplitView.js';
 import { TargetDetailHeader } from './components/TargetDetailHeader.js';
 import { useInboxTriage } from './hooks/useInboxTriage.js';
 import { useReviewHub } from './hooks/useReviewHub.js';
 import { fetchCiCheckLog, isLocalBundle, isStaticDemoMode } from './lib/api.js';
+import { summarizeRunningJobs } from './lib/job-state.js';
 import { sanitizeUrl } from './lib/markdown.js';
 import {
   hasReviewReportContent,
@@ -44,6 +45,7 @@ const HEADER_SCOPES: Array<{ value: InboxScope; label: string }> = [
   { value: 'all', label: 'All' },
   { value: 'requested', label: 'To Review' },
   { value: 'authored', label: 'My PRs' },
+  { value: 'my_repos', label: 'My Repos' },
 ];
 
 export function App() {
@@ -64,7 +66,131 @@ export function App() {
   const isDemo = isStaticDemoMode() || Boolean(hub.health?.demoMode);
   const [copiedDemoCli, setCopiedDemoCli] = useState(false);
   const [runConfigOpenSeq, setRunConfigOpenSeq] = useState(0);
+  const [jobsMenuOpen, setJobsMenuOpen] = useState(false);
+  const jobsMenuRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const copiedDemoCliTimerRef = useRef<number | null>(null);
+
+  const runningJobsSummary = useMemo(
+    () => summarizeRunningJobs(hub.jobStatusByPrId, hub.batchProgress),
+    [hub.jobStatusByPrId, hub.batchProgress],
+  );
+
+  const pinnedLocalTargets = useMemo(
+    () => hub.localTargets.filter((t) => t.pinned),
+    [hub.localTargets],
+  );
+
+  const runningJobItems = useMemo(() => {
+    if (!runningJobsSummary) return [];
+    return runningJobsSummary.runningPrIds.map((prId) => {
+      const pr = hub.inbox.find((p) => p.id === prId);
+      if (pr) {
+        return {
+          id: prId,
+          label: `#${pr.number} ${pr.title}`,
+          sublabel: `${pr.owner}/${pr.repo}`,
+          select: () =>
+            hub.setSelectedRef({
+              kind: 'pr',
+              owner: pr.owner,
+              repo: pr.repo,
+              number: pr.number,
+              prId: pr.id,
+            }),
+        };
+      }
+      const local = hub.localTargets.find((t) => t.id === prId);
+      if (local) {
+        return {
+          id: prId,
+          label: local.repoName,
+          sublabel: `Local · ${local.branch}`,
+          select: () =>
+            hub.setSelectedRef({
+              kind: 'local',
+              workspaceId: local.workspaceId,
+              prId: local.id,
+            }),
+        };
+      }
+      return {
+        id: prId,
+        label: prId,
+        sublabel: 'Active job',
+        select: () => {},
+      };
+    });
+  }, [runningJobsSummary, hub.inbox, hub.localTargets, hub.setSelectedRef]);
+
+  useEffect(() => {
+    if (!runningJobsSummary) {
+      setJobsMenuOpen(false);
+    }
+  }, [runningJobsSummary]);
+
+  useEffect(() => {
+    if (!jobsMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        jobsMenuRef.current &&
+        e.target instanceof Node &&
+        !jobsMenuRef.current.contains(e.target)
+      ) {
+        setJobsMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setJobsMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [jobsMenuOpen]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        hub.publishMode ||
+        hub.showShortcuts ||
+        hub.showPrecisionStats ||
+        hub.showReviewSkillsModal
+      ) {
+        return;
+      }
+      e.preventDefault();
+      hub.setFocusDiff(false);
+      hub.setSidebarOpen(true);
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+      });
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    hub.publishMode,
+    hub.showShortcuts,
+    hub.showPrecisionStats,
+    hub.showReviewSkillsModal,
+    hub.setFocusDiff,
+    hub.setSidebarOpen,
+  ]);
   useEffect(() => {
     return () => {
       if (copiedDemoCliTimerRef.current !== null) {
@@ -268,7 +394,7 @@ export function App() {
                     role="tab"
                     aria-selected={active}
                     onClick={() => hub.setInboxScope(opt.value)}
-                    className={`rounded-md px-3 py-1 text-[11.5px] font-medium transition ${
+                    className={`whitespace-nowrap rounded-md px-2.5 py-1 text-[11.5px] font-medium transition ${
                       active
                         ? 'bg-[var(--rh-surface)] text-[var(--rh-text)] shadow-xs'
                         : 'text-[var(--rh-muted)] hover:text-[var(--rh-text)]'
@@ -279,19 +405,6 @@ export function App() {
                 );
               })}
             </div>
-            {hub.inboxScope === 'my_repos' && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-[var(--rh-accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--rh-accent)]">
-                <span>My Repos</span>
-                <button
-                  type="button"
-                  onClick={() => hub.setInboxScope('all')}
-                  aria-label="Reset scope to All"
-                  className="hover:opacity-75"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </span>
-            )}
           </div>
         )}
 
@@ -306,35 +419,98 @@ export function App() {
             </span>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              const next = !hub.focusDiff;
-              hub.setFocusDiff(next);
-              if (next) {
-                hub.switchTab('files');
-              }
-            }}
-            title="Toggle Diff Focus Mode (d)"
-            aria-label="Toggle Diff Focus Mode"
-            className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
-              hub.focusDiff
-                ? 'bg-[var(--rh-accent-soft)] text-[var(--rh-accent)]'
-                : 'text-[var(--rh-muted)] hover:bg-[var(--rh-surface-hover)] hover:text-[var(--rh-text)]'
-            }`}
-          >
-            {hub.focusDiff ? (
+          {runningJobsSummary && (
+            <div className="relative mr-1" ref={jobsMenuRef}>
+              <button
+                type="button"
+                onClick={() => setJobsMenuOpen((open) => !open)}
+                aria-expanded={jobsMenuOpen}
+                title="View active review jobs"
+                className="inline-flex h-6 items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/12 px-2.5 text-[11px] font-medium tabular-nums text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+              >
+                <Loader2 className="h-3 w-3 animate-spin" />
+                <span>{runningJobsSummary.label}</span>
+              </button>
+              {jobsMenuOpen && (
+                <div className="rh-popover-in absolute right-0 top-full z-50 mt-1.5 w-72 rounded-xl border border-[var(--rh-border-strong)] bg-[var(--rh-elevated)] p-2.5 text-xs shadow-[var(--rh-shadow-popover)]">
+                  <div className="mb-1.5 flex items-center justify-between px-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--rh-muted)]">
+                    <span>
+                      {runningJobsSummary.isBatch
+                        ? 'Batch Review Progress'
+                        : 'Running Jobs'}
+                    </span>
+                    <span className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                      {runningJobsSummary.label}
+                    </span>
+                  </div>
+                  {runningJobItems.length > 0 ? (
+                    <div className="space-y-1">
+                      {runningJobItems.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            item.select();
+                            setJobsMenuOpen(false);
+                          }}
+                          className="flex w-full flex-col rounded-md border border-[var(--rh-border)] bg-[var(--rh-bg)] px-2.5 py-1.5 text-left transition hover:border-[var(--rh-border-strong)] hover:bg-[var(--rh-surface-hover)]"
+                        >
+                          <span className="truncate text-[11.5px] font-medium text-[var(--rh-text)]">
+                            {item.label}
+                          </span>
+                          <span className="truncate font-mono text-[10px] text-[var(--rh-muted)]">
+                            {item.sublabel}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="px-1 py-1 text-[11px] text-[var(--rh-muted)]">
+                      Preparing next review job...
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          <SourcesMenu
+            open={triage.openBoxVisible}
+            onToggleOpen={triage.setOpenBoxVisible}
+            prRefInput={triage.prRefInput}
+            onChangePrRefInput={triage.setPrRefInput}
+            inputRefKind={triage.inputRefKind}
+            resolvingRef={triage.resolvingRef}
+            refError={triage.refError}
+            onClearRefError={() => triage.setRefError(null)}
+            onSubmit={() => void triage.submitRef(triage.prRefInput)}
+            watchedRepos={hub.watchedRepos}
+            onRemoveWatchedRepo={hub.handleRemoveWatchedRepo}
+            repoOptions={triage.repoOptions}
+            scope={hub.inboxScope}
+            loading={hub.inboxLoading || hub.localTargetsLoading}
+            pinnedLocalTargets={pinnedLocalTargets}
+            onRemoveLocalRepo={hub.handleRemoveLocalRepo}
+          />
+
+          {hub.focusDiff && (
+            <button
+              type="button"
+              onClick={() => hub.setFocusDiff(false)}
+              title="Exit Diff Focus Mode (d)"
+              aria-label="Exit Diff Focus Mode"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-[var(--rh-accent-soft)] text-[var(--rh-accent)] transition hover:opacity-90"
+            >
               <Minimize2 className="h-4 w-4" />
-            ) : (
-              <Maximize2 className="h-4 w-4" />
-            )}
-          </button>
+            </button>
+          )}
 
           <SettingsMenu
             themePreference={hub.themePreference}
             onChangeThemePreference={hub.setThemePreference}
             health={hub.health}
             sseState={hub.sseState}
+            isDemo={isDemo}
             onOpenShortcuts={() => hub.setShowShortcuts(true)}
             onOpenStats={() => hub.setShowPrecisionStats(true)}
             onOpenReviewSkills={() => {
@@ -404,17 +580,17 @@ export function App() {
                 }
               : null
           }
+          selectedHarnessId={hub.selectedHarnessId}
           onRefresh={() => {
             void hub.loadInbox();
             void hub.loadLocalTargets();
           }}
-          scope={hub.inboxScope}
-          onChangeScope={hub.setInboxScope}
           filter={triage.filter}
           onChangeFilter={triage.setFilter}
-          availableFilters={triage.availableFilters}
+          statusToggleFilters={triage.statusToggleFilters}
           filterCounts={triage.filterCounts}
           search={triage.search}
+          searchInputRef={searchInputRef}
           onChangeSearch={triage.setSearch}
           searchRefKind={triage.searchRefKind}
           searchAlreadyWatched={triage.searchAlreadyWatched}
@@ -438,22 +614,15 @@ export function App() {
           aiVerdictFilter={triage.aiVerdictFilter}
           onChangeAiVerdictFilter={triage.setAiVerdictFilter}
           draftCount={triage.draftCount}
-          hasCustomView={triage.hasCustomView}
-          onResetView={triage.resetView}
-          watchedRepos={hub.watchedRepos}
-          onRemoveWatchedRepo={hub.handleRemoveWatchedRepo}
+          activeFilterCount={triage.activeSecondaryFilterCount}
+          onResetFilters={triage.resetSecondaryFilters}
           unreviewedFilteredCount={triage.unreviewedFiltered.length}
           unreviewedTop={triage.unreviewedTop}
           onBatchReviewTopN={hub.handleBatchReviewTopN}
           openBoxVisible={triage.openBoxVisible}
-          onToggleOpenBox={triage.setOpenBoxVisible}
-          prRefInput={triage.prRefInput}
-          onChangePrRefInput={triage.setPrRefInput}
-          inputRefKind={triage.inputRefKind}
           resolvingRef={triage.resolvingRef}
           refError={triage.refError}
           onClearRefError={() => triage.setRefError(null)}
-          onSubmitOpenBox={() => void triage.submitRef(triage.prRefInput)}
         />
       )}
 
@@ -633,6 +802,8 @@ export function App() {
               onCopyReport={hub.handleCopyReport}
               onOpenHtmlReport={hub.handleOpenHtmlReport}
               onDownloadHtmlReport={hub.handleDownloadHtmlReport}
+              focusDiff={hub.focusDiff}
+              onToggleFocusDiff={() => hub.setFocusDiff((v) => !v)}
             />
 
             <div className="relative flex min-h-0 flex-1 overflow-hidden">

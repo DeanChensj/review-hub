@@ -7,6 +7,7 @@ import {
   classifyPrTurnStatus,
   collectExpandedOrderedPrs,
   computePrStackMap,
+  countActiveSecondaryFilters,
   filterInboxPrs,
   groupInboxPrs,
   type InboxAiVerdictFilter,
@@ -267,6 +268,14 @@ export function useInboxTriage({
     [filter, filterCounts],
   );
 
+  const statusToggleFilters = useMemo(
+    () =>
+      availableFilters.filter(
+        (f): f is Exclude<InboxFilter, 'All'> => f !== 'All',
+      ),
+    [availableFilters],
+  );
+
   const filteredSorted = useMemo(() => {
     const matched = filterInboxPrs(prs, {
       search,
@@ -375,6 +384,26 @@ export function useInboxTriage({
     aiVerdictFilter !== null ||
     effectiveRepoFilter !== null;
 
+  const activeSecondaryFilterCount = useMemo(
+    () =>
+      countActiveSecondaryFilters({
+        aiVerdictFilter,
+        sizeFilter,
+        repoFilter: effectiveRepoFilter,
+        hideDrafts,
+        hideBots,
+      }),
+    [aiVerdictFilter, sizeFilter, effectiveRepoFilter, hideDrafts, hideBots],
+  );
+
+  const resetSecondaryFilters = useCallback(() => {
+    setAiVerdictFilter(null);
+    setSizeFilter(null);
+    setRepoFilter(null);
+    setHideDrafts(false);
+    setHideBots(false);
+  }, []);
+
   const resetView = useCallback(() => {
     onChangeScope('all');
     setGroupBy('repo');
@@ -475,6 +504,7 @@ export function useInboxTriage({
     stackMap,
     filterCounts,
     availableFilters,
+    statusToggleFilters,
     filteredSorted,
     filteredLocalTargets,
     groups,
@@ -489,6 +519,8 @@ export function useInboxTriage({
     unreviewedTop,
     hasCustomView,
     hasAnyFilter,
+    activeSecondaryFilterCount,
+    resetSecondaryFilters,
     resetView,
     resetAllFilters,
     openBoxVisible,
