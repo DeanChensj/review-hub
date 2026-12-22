@@ -40,40 +40,6 @@
   <img src="./docs/assets/demo.gif" width="840" alt="Review Hub walkthrough: multi-repo PR inbox and + Sources menu, two-column report with flowchart and Action Plan, failed CI logs with Diagnose, diff with Suggested change block and agent comparison, Conversation tab, offline HTML export, and publish modal" />
 </p>
 
-<table>
-  <tbody>
-    <tr valign="top">
-      <td align="center" colspan="2" width="100%">
-        <strong>One Inbox for All Your PRs &amp; Local Branches</strong><br />
-        <sub><code>All</code> / <code>To Review</code> / <code>My PRs</code> / <code>My Repos</code>, watched repos, local worktrees, per-repo skills, and <code>/</code> search</sub>
-      </td>
-    </tr>
-    <tr valign="middle">
-      <td align="center" colspan="2" width="100%">
-        <img src="./docs/assets/central-inbox.png" width="840" alt="Review Hub central inbox with All / To Review / My PRs / My Repos tabs, search bar, local workspace alongside four GitHub repos with skill badges, and the + Sources popover" />
-      </td>
-    </tr>
-    <tr valign="top">
-      <td align="center" width="50%">
-        <strong>Report, Flowchart &amp; Action Plan</strong><br />
-        <sub>Summary + before/after flow next to confidence-scored drafts</sub>
-      </td>
-      <td align="center" width="50%">
-        <strong>Diff, Suggestions &amp; <code>#1/#2</code> Quotes</strong><br />
-        <sub>Inline <code>Suggested change</code> blocks, model comparison &amp; line quotes</sub>
-      </td>
-    </tr>
-    <tr valign="middle">
-      <td align="center" width="50%">
-        <img src="./docs/assets/inbox-report.png" width="420" alt="Two-column report view with multi-repo sidebar, 1 CI failed badge, linked issue #138, before/after Mermaid flowchart, and Action Plan Checklist" />
-      </td>
-      <td align="center" width="50%">
-        <img src="./docs/assets/diff-drafts.png" width="420" alt="Diff view with a Consensus draft (96%), red/green Suggested change block, codex vs agy wording comparison, and #1/#2 quote cards" />
-      </td>
-    </tr>
-  </tbody>
-</table>
-
 ---
 
 ## Why Review Hub?
@@ -241,10 +207,33 @@ npm run test:watch  # Run Vitest in watch mode
 
 ## Workflow
 
-1. **Triage in one place.** Switch `All` / `To Review` / `My PRs` / `My Repos`, add watched repos or local folders via `+`, pick per-repo skills in the sidebar, search with `/`, inspect failed CI logs (**Diagnose**), or batch-review a backlog.
-2. **Read the report and Action Plan.** Optionally add a **Pre-Review Focus**, press `r` (or turn on **Compare** for 2+ models), and skim the summary, before/after flowchart, and confidence-scored checklist side by side.
-3. **Edit drafts and ask follow-ups.** Open `Files` to check syntax-highlighted diffs and `Suggested change` blocks, quote lines into chat, compare wording on consensus items, or continue in **`Conversation`** (with one-click terminal resume).
-4. **Export, fix locally, or publish.** Export an offline `.html` report, click **Copy Fix Prompt** for local changes (or **My PRs** with unresolved threads), or open **Publish Review** to double-check head SHA, `Suggestion` badges, partial-publish options, and resolved threads before posting to GitHub.
+### 1. Triage in one place
+
+Switch `All` / `To Review` / `My PRs` / `My Repos`, add watched repos or local worktrees via `+`, pick per-repo skills in the sidebar, search with `/`, inspect failed CI logs (**Diagnose**), or batch-review a backlog.
+
+<p align="center">
+  <img src="./docs/assets/central-inbox.png" width="840" alt="Review Hub central inbox with All / To Review / My PRs / My Repos tabs, search bar, local workspace alongside four GitHub repos with skill badges, and the + Sources popover" />
+</p>
+
+### 2. Read the report and Action Plan
+
+Optionally add a **Pre-Review Focus**, press `r` (or turn on **Compare** for 2+ models), and skim the summary, before/after flowchart, and confidence-scored checklist side by side.
+
+<p align="center">
+  <img src="./docs/assets/inbox-report.png" width="840" alt="Two-column report view with multi-repo sidebar, 1 CI failed badge, linked issue #138, before/after Mermaid flowchart, and Action Plan Checklist" />
+</p>
+
+### 3. Edit drafts and ask follow-ups
+
+Open `Files` to check syntax-highlighted diffs and `Suggested change` blocks, quote lines (`#1/#2`) into chat, compare wording on consensus items, or continue in **`Conversation`** (with one-click terminal resume).
+
+<p align="center">
+  <img src="./docs/assets/diff-drafts.png" width="840" alt="Diff view with a Consensus draft (96%), red/green Suggested change block, codex vs agy wording comparison, and #1/#2 quote cards" />
+</p>
+
+### 4. Export, fix locally, or publish
+
+Export an offline `.html` report, click **Copy Fix Prompt** for local changes (or **My PRs** with unresolved threads), or open **Publish Review** to double-check head SHA, `Suggestion` badges, partial-publish options, and resolved threads before posting to GitHub.
 
 ---
 
