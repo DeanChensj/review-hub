@@ -4,6 +4,7 @@ import {
   extractDiffSnippet,
   normalizeMermaidSource,
   renderHtmlReviewReport,
+  REVIEW_HUB_REPO_URL,
 } from './html-report.js';
 import type { DiffFile, DraftComment } from './types.js';
 
@@ -159,6 +160,7 @@ describe('html-report', () => {
     expect(html).toContain('95%');
     expect(html).toContain('82%');
     expect(html).toContain('class="rh-layout rh-layout-compact"');
+    expect(html).toContain('class="rh-footer rh-footer-compact"');
     expect(html).not.toContain('class="rh-sidebar"');
     expect(html).not.toContain('class="rh-filter-bar"');
     expect(html).toContain('Consensus · codex+agy');
@@ -172,6 +174,12 @@ describe('html-report', () => {
     // Inline brand logo and favicon, zero external CDN references
     expect(html).toContain('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,');
     expect(html).toContain('id="rh-brand-bg"');
+    expect(html).toContain(
+      `<a class="rh-logo" href="${REVIEW_HUB_REPO_URL}" target="_blank" rel="noopener noreferrer" title="Review Hub on GitHub" aria-label="Review Hub on GitHub">`,
+    );
+    expect(html).toContain(
+      `Reviewed locally with <a href="${REVIEW_HUB_REPO_URL}" target="_blank" rel="noopener noreferrer">Review Hub</a> — 100% offline, zero external telemetry.`,
+    );
     expect(html).not.toMatch(/<script[^>]+src=/i);
     expect(html).not.toMatch(/<link[^>]+href=(["'])(?!data:image\/svg\+xml,)[^"']*\1/i);
   });
