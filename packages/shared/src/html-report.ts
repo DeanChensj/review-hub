@@ -91,6 +91,8 @@ export function normalizeMermaidSource(code: string): string {
   return code.replace(/\r\n/g, '\n').trim();
 }
 
+export const REVIEW_HUB_REPO_URL = 'https://github.com/DeanChensj/review-hub';
+
 const BRAND_LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" fill="none">
   <defs>
     <linearGradient id="rh-brand-bg" x1="8" y1="4" x2="88" y2="92" gradientUnits="userSpaceOnUse">
@@ -1728,6 +1730,17 @@ a:hover { text-decoration: underline; }
   justify-content: space-between;
   gap: 8px;
 }
+.rh-footer a {
+  color: inherit;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--rh-border-strong);
+  text-underline-offset: 2px;
+}
+.rh-footer a:hover {
+  color: var(--rh-accent);
+  text-decoration-color: currentColor;
+}
 .rh-modal {
   position: fixed;
   inset: 0;
@@ -2126,7 +2139,7 @@ export function renderHtmlReviewReport(input: HtmlReviewReportInput): string {
   <header class="rh-topbar">
     <div class="rh-topbar-inner">
       <div class="rh-brand-row">
-        <span class="rh-logo" aria-hidden="true">${BRAND_LOGO_SVG}</span>
+        <a class="rh-logo" href="${REVIEW_HUB_REPO_URL}" target="_blank" rel="noopener noreferrer" title="Review Hub on GitHub" aria-label="Review Hub on GitHub">${BRAND_LOGO_SVG}</a>
         <div class="rh-title-wrap">
           <h1 class="rh-doc-title">${titleMarkup}</h1>
           <div class="rh-meta-line">
@@ -2246,7 +2259,7 @@ export function renderHtmlReviewReport(input: HtmlReviewReportInput): string {
   </div>
 
   <footer class="rh-footer">
-    <span>Generated locally by Review Hub — 100% offline, zero external telemetry.</span>
+    <span>Reviewed locally with <a href="${REVIEW_HUB_REPO_URL}" target="_blank" rel="noopener noreferrer">Review Hub</a> — 100% offline, zero external telemetry.</span>
     <span class="rh-mono">${escapeHtml(generatedAt)}</span>
   </footer>
 
